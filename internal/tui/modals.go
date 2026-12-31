@@ -388,7 +388,7 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 		m.busy = true
 		m.busyWhat = "refresh"
 		if m.liveInbox() {
-			return m, tea.Batch(m.spinner.Tick, m.loadThreadsCmd(m.query))
+			return m, tea.Batch(m.spinner.Tick, m.reloadThreadsCmd(m.query))
 		}
 		done := tea.Tick(800*time.Millisecond, func(time.Time) tea.Msg {
 			return refreshDoneMsg{}

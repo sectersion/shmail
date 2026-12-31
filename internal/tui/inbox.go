@@ -65,8 +65,14 @@ type SSHKeyInfo struct {
 type threadsLoadedMsg struct {
 	query   string
 	threads []Thread
+	poll    bool
+	keepSel bool
 	err     error
 }
+
+type pollTickMsg struct{}
+
+const pollInterval = 15 * time.Second
 
 type threadUnreadMsg struct {
 	id     string
@@ -100,7 +106,7 @@ func NewInboxSession(account Account, backend InboxBackend) Model {
 	m.inboxBackend = backend
 	m.selected = 0
 	m.query = ""
-	m.initCmd = tea.Batch(m.loadThreadsCmd(""), m.loadKeysCmd())
+	m.initCmd = tea.Batch(m.loadThreadsCmd(""), m.loadKeysCmd(), pollTickCmd())
 	return m
 }
 
@@ -115,6 +121,36 @@ func (m Model) loadThreadsCmd(query string) tea.Cmd {
 		threads, err := backend.LoadThreads(query)
 		return threadsLoadedMsg{query: query, threads: threads, err: err}
 	}
+}
+
+// reloadThreadsCmd reloads the timeline while keeping the selected thread.
+func (m Model) reloadThreadsCmd(query string) tea.Cmd {
+	backend := m.inboxBackend
+	if backend == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		threads, err := backend.LoadThreads(query)
+		return threadsLoadedMsg{query: query, threads: threads, keepSel: true, err: err}
+	}
+}
+
+// pollThreadsCmd reloads the timeline silently for the 15-second poll.
+func (m Model) pollThreadsCmd(query string) tea.Cmd {
+	backend := m.inboxBackend
+	if backend == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		threads, err := backend.LoadThreads(query)
+		return threadsLoadedMsg{query: query, threads: threads, poll: true, keepSel: true, err: err}
+	}
+}
+
+func pollTickCmd() tea.Cmd {
+	return tea.Tick(pollInterval, func(time.Time) tea.Msg {
+		return pollTickMsg{}
+	})
 }
 
 func (m Model) loadKeysCmd() tea.Cmd {
@@ -194,7 +230,7 @@ func (m Model) finishSendResult(msg sendResultMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.toastNow("Sent to "+to, false)
 		}
-		return m, tea.Batch(m.loadThreadsCmd(m.query), m.toastCmd())
+		return m, tea.Batch(m.reloadThreadsCmd(m.query), m.toastCmd())
 	}
 	cs := &m.compose
 	if msg.err != nil {
@@ -210,7 +246,7 @@ func (m Model) finishSendResult(msg sendResultMsg) (tea.Model, tea.Cmd) {
 			// sends the draft as a fresh message.
 			cs.retryID, cs.retryTo, cs.retrySubject, cs.retryBody = "", "", "", ""
 		}
-		return m, m.loadThreadsCmd(m.query)
+		return m, m.reloadThreadsCmd(m.query)
 	}
 	m.modal = modalNone
 	m.compose = composeState{}
@@ -219,10 +255,11 @@ func (m Model) finishSendResult(msg sendResultMsg) (tea.Model, tea.Cmd) {
 		m.query = ""
 		m.searchInput.SetValue("")
 		m.selected = 0
+		m.selectNewest = true
 		m.previewFor = ""
-		return m, tea.Batch(m.loadThreadsCmd(""), m.toastCmd())
+		return m, tea.Batch(m.reloadThreadsCmd(""), m.toastCmd())
 	}
-	return m, tea.Batch(m.loadThreadsCmd(m.query), m.toastCmd())
+	return m, tea.Batch(m.reloadThreadsCmd(m.query), m.toastCmd())
 }
 
 // selectedFailedMessage locates the newest failed message in the selected
@@ -268,10 +305,28 @@ func (m Model) finishThreadsLoaded(msg threadsLoadedMsg) (tea.Model, tea.Cmd) {
 		m.busyWhat = ""
 	}
 	if msg.err != nil {
+		if msg.poll {
+			return m, nil
+		}
 		m.toastNow("Couldn't load mail — try :refresh", true)
 		return m, m.toastCmd()
 	}
+	prevID := ""
+	if msg.keepSel && !m.selectNewest {
+		if i := m.selectedThreadIdx(); i >= 0 {
+			prevID = m.threads[i].ID
+		}
+	}
+	m.selectNewest = false
 	m.threads = msg.threads
+	if prevID != "" {
+		for j, ti := range m.visibleIdx() {
+			if m.threads[ti].ID == prevID {
+				m.selected = j
+				break
+			}
+		}
+	}
 	m.clampSelection()
 	m.refreshPreview()
 	if wasRefresh {

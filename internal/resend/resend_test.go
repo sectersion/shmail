@@ -236,3 +236,85 @@ func TestMessageIDLookup(t *testing.T) {
 		t.Fatalf("MessageID without key = %v, want ErrNoAPIKey", err)
 	}
 }
+
+func TestFetchReceived(t *testing.T) {
+	var method, path, auth string
+	fixture := `{
+	  "object": "email",
+	  "id": "4ef9a417-02e9-4d39-ad75-9611e0fcc33c",
+	  "to": ["oliver@shmail.test"],
+	  "from": "Maya Chen <maya@chen.dev>",
+	  "created_at": "2026-04-03T22:13:42.674Z",
+	  "subject": "Re: hello",
+	  "html": "<p>Hi <b>there</b></p>",
+	  "text": "Hi there",
+	  "headers": {
+	    "from": "Maya Chen <maya@chen.dev>",
+	    "in-reply-to": "<orig@shmail.test>",
+	    "references": "<orig@shmail.test>",
+	    "message-id": "<reply@chen.dev>"
+	  },
+	  "bcc": [],
+	  "cc": ["arjun@patel.codes"],
+	  "reply_to": [],
+	  "received_for": ["oliver@shmail.test"],
+	  "message_id": "<reply@chen.dev>",
+	  "attachments": []
+	}`
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		method, path, auth = r.Method, r.URL.Path, r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(fixture))
+	})
+	got, err := c.FetchReceived(context.Background(), "4ef9a417-02e9-4d39-ad75-9611e0fcc33c")
+	if err != nil {
+		t.Fatalf("FetchReceived: %v", err)
+	}
+	if method != http.MethodGet || path != "/emails/receiving/4ef9a417-02e9-4d39-ad75-9611e0fcc33c" || auth != "Bearer re_test_key" {
+		t.Fatalf("request = %s %s auth=%q", method, path, auth)
+	}
+	if got.ID != "4ef9a417-02e9-4d39-ad75-9611e0fcc33c" || got.From != "Maya Chen <maya@chen.dev>" || got.Subject != "Re: hello" {
+		t.Fatalf("received = %+v", got)
+	}
+	if got.Text != "Hi there" || got.HTML != "<p>Hi <b>there</b></p>" || got.MessageID != "<reply@chen.dev>" {
+		t.Fatalf("body fields = %+v", got)
+	}
+	if len(got.To) != 1 || got.To[0] != "oliver@shmail.test" || len(got.CC) != 1 || got.CC[0] != "arjun@patel.codes" {
+		t.Fatalf("addresses = %+v", got)
+	}
+	if got.Header("In-Reply-To") != "<orig@shmail.test>" || got.Header("REFERENCES") != "<orig@shmail.test>" {
+		t.Fatalf("header lookup = %q / %q", got.Header("In-Reply-To"), got.Header("References"))
+	}
+	if got.Header("missing") != "" {
+		t.Fatalf("missing header = %q", got.Header("missing"))
+	}
+
+	// Null text decodes to an empty string.
+	nullText := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"e1","text":null,"html":"<p>only html</p>"}`))
+	})
+	got, err = nullText.FetchReceived(context.Background(), "e1")
+	if err != nil {
+		t.Fatalf("FetchReceived null text: %v", err)
+	}
+	if got.Text != "" || got.HTML != "<p>only html</p>" {
+		t.Fatalf("null text received = %+v", got)
+	}
+
+	// Errors: API error, missing key, empty id.
+	failing := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"statusCode":404,"name":"not_found","message":"Email not found"}`))
+	})
+	var ae *APIError
+	if _, err := failing.FetchReceived(context.Background(), "nope"); !errors.As(err, &ae) || ae.StatusCode != http.StatusNotFound {
+		t.Fatalf("FetchReceived 404 = %v, want *APIError 404", err)
+	}
+	noKey := New("")
+	if _, err := noKey.FetchReceived(context.Background(), "e1"); !errors.Is(err, ErrNoAPIKey) {
+		t.Fatalf("FetchReceived without key = %v, want ErrNoAPIKey", err)
+	}
+	if _, err := failing.FetchReceived(context.Background(), "  "); err == nil {
+		t.Fatal("FetchReceived should reject an empty id")
+	}
+}

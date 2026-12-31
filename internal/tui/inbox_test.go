@@ -532,6 +532,9 @@ func TestLiveInboxComposeSends(t *testing.T) {
 	if len(m.threads) != 3 || m.threads[0].Subject != "hello over ssh" || m.threads[0].Messages[0].Status != "sent" {
 		t.Fatalf("threads after reload = %+v", m.threads)
 	}
+	if id := m.threads[m.selectedThreadIdx()].ID; id != "3" {
+		t.Fatalf("new send should select the new thread, selected=%q", id)
+	}
 
 	// Reply from the live inbox prefills the selected thread and sends with its id.
 	backend.sendCalls = nil
@@ -893,5 +896,58 @@ func TestCommandPaletteArrowNavigation(t *testing.T) {
 	_, cmd := press(t, live, "enter")
 	if !cmdHasQuit(cmd) {
 		t.Fatal("live :qa + enter should quit")
+	}
+}
+
+func TestLiveInboxPollReloadsSilently(t *testing.T) {
+	backend := &fakeInboxBackend{threads: liveThreads()}
+	m := newLiveInbox(t, backend, liveAccount(true))
+
+	// Select the older thread (arjun), then a new mail arrives at the top.
+	m, _ = press(t, m, "j")
+	if id := m.threads[m.selectedThreadIdx()].ID; id != "2" {
+		t.Fatalf("selected before poll = %q, want 2", id)
+	}
+	newMail := Thread{
+		ID: "3", FromName: "Arjun Patel", FromEmail: "arjun@patel.codes",
+		Subject: "new mail while connected", Time: "now", Unread: true,
+		Messages: []Message{{ID: "m3", FromName: "Arjun Patel", FromEmail: "arjun@patel.codes", To: "oliver@shmail.test", Date: "Dec 31, 2026 · 18:05", Body: "fresh mail"}},
+	}
+	backend.threads = append([]Thread{newMail}, backend.threads...)
+	before := backend.loadCalls
+
+	nm, cmd := m.Update(pollTickMsg{})
+	m = settleCmd(t, nm.(Model), cmd)
+	if backend.loadCalls != before+1 {
+		t.Fatalf("poll load calls = %d, want %d", backend.loadCalls, before+1)
+	}
+	if len(m.threads) != 3 || m.threads[0].ID != "3" {
+		t.Fatalf("threads after poll = %+v", m.threads)
+	}
+	if id := m.threads[m.selectedThreadIdx()].ID; id != "2" {
+		t.Fatalf("selection jumped after poll to %q, want 2", id)
+	}
+	if m.unreadCount() != 2 {
+		t.Fatalf("unread count after poll = %d, want 2", m.unreadCount())
+	}
+	if m.toast != "" {
+		t.Fatalf("poll should not toast, got %q", m.toast)
+	}
+
+	// A failing poll stays quiet and keeps the current timeline.
+	backend.loadErr = errors.New("db down")
+	nm, cmd = m.Update(pollTickMsg{})
+	m = settleCmd(t, nm.(Model), cmd)
+	if m.toast != "" || m.toastErr {
+		t.Fatalf("failed poll toasted: %q err=%v", m.toast, m.toastErr)
+	}
+	if len(m.threads) != 3 {
+		t.Fatalf("failed poll changed threads: %d", len(m.threads))
+	}
+
+	// Polling is not scheduled for the UI lab.
+	lab := newTestLab(120, 34)
+	if _, c := lab.Update(pollTickMsg{}); c != nil {
+		t.Fatal("lab poll tick should do nothing")
 	}
 }

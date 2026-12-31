@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	sshserver "github.com/sectersion/shmail/internal/ssh"
 	"github.com/sectersion/shmail/internal/store"
 	"github.com/sectersion/shmail/internal/tui"
+	"github.com/sectersion/shmail/internal/webhook"
 )
 
 // demoInviteCode is the known code SHMAIL_SEED_DEMO creates for local testing.
@@ -55,6 +57,20 @@ func main() {
 		os.Exit(1)
 	}
 
+	mux := http.NewServeMux()
+	mux.Handle("/webhooks/resend", webhook.NewHandler(webhook.Config{
+		Store:  st,
+		Mailer: resend.New(cfg.ResendAPIKey),
+		Secret: cfg.ResendWebhookSecret,
+		Domain: cfg.Domain,
+		Logger: logger,
+	}))
+	httpSrv := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
 	done := make(chan os.Signal, 1)
 	signal.Notify(done, os.Interrupt, syscall.SIGTERM)
 
@@ -65,12 +81,22 @@ func main() {
 			os.Exit(1)
 		}
 	}()
+	go func() {
+		logger.Info("shmail webhook server listening", "addr", cfg.HTTPAddr, "path", "/webhooks/resend")
+		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("webhook server stopped", "err", err)
+			os.Exit(1)
+		}
+	}()
 
 	<-done
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil && !errors.Is(err, ssh.ErrServerClosed) {
 		logger.Error("shutdown ssh server", "err", err)
+	}
+	if err := httpSrv.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		logger.Error("shutdown webhook server", "err", err)
 	}
 }
 

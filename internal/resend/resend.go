@@ -76,6 +76,34 @@ type SendResult struct {
 	MessageID string `json:"message_id"`
 }
 
+// ReceivedEmail is a received email fetched from Resend's Receiving API. The
+// webhook only carries metadata; this is where the body and headers come from.
+type ReceivedEmail struct {
+	ID          string            `json:"id"`
+	From        string            `json:"from"`
+	To          []string          `json:"to"`
+	CC          []string          `json:"cc"`
+	BCC         []string          `json:"bcc"`
+	ReplyTo     []string          `json:"reply_to"`
+	ReceivedFor []string          `json:"received_for"`
+	Subject     string            `json:"subject"`
+	Text        string            `json:"text"`
+	HTML        string            `json:"html"`
+	MessageID   string            `json:"message_id"`
+	Headers     map[string]string `json:"headers"`
+	CreatedAt   string            `json:"created_at"`
+}
+
+// Header returns the first header matching name case-insensitively.
+func (e ReceivedEmail) Header(name string) string {
+	for k, v := range e.Headers {
+		if strings.EqualFold(k, name) {
+			return v
+		}
+	}
+	return ""
+}
+
 type sendPayload struct {
 	From    string            `json:"from"`
 	To      []string          `json:"to"`
@@ -166,6 +194,45 @@ func (c *Client) Send(ctx context.Context, req SendRequest) (SendResult, error) 
 	}
 	if out.ID == "" {
 		return SendResult{}, errors.New("resend: send response had no id")
+	}
+	return out, nil
+}
+
+// FetchReceived retrieves a received email's headers, text, and HTML from
+// Resend's Receiving API.
+func (c *Client) FetchReceived(ctx context.Context, id string) (ReceivedEmail, error) {
+	if !c.Configured() {
+		return ReceivedEmail{}, ErrNoAPIKey
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ReceivedEmail{}, errors.New("resend: empty email id")
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL()+"/emails/receiving/"+url.PathEscape(id), nil)
+	if err != nil {
+		return ReceivedEmail{}, fmt.Errorf("resend: build received request: %w", err)
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
+	httpReq.Header.Set("Accept", "application/json")
+
+	resp, err := c.httpClient().Do(httpReq)
+	if err != nil {
+		return ReceivedEmail{}, fmt.Errorf("resend: fetch received: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := readLimited(resp.Body)
+	if err != nil {
+		return ReceivedEmail{}, fmt.Errorf("resend: read received response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return ReceivedEmail{}, parseAPIError(resp.StatusCode, raw)
+	}
+	var out ReceivedEmail
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return ReceivedEmail{}, fmt.Errorf("resend: decode received response: %w", err)
+	}
+	if out.ID == "" {
+		out.ID = id
 	}
 	return out, nil
 }

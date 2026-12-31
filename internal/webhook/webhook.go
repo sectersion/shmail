@@ -1,0 +1,323 @@
+// Package webhook is the only HTTP surface in shmail: Resend's email.received
+// webhook. It verifies the Svix signature, fetches the received message body,
+// dedupes on the Resend email id, and stores the mail in the recipient's inbox.
+package webhook
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/sectersion/shmail/internal/mail"
+	"github.com/sectersion/shmail/internal/resend"
+	"github.com/sectersion/shmail/internal/store"
+)
+
+const (
+	maxBodyBytes    = 1 << 20
+	webhookPathHint = "POST /webhooks/resend"
+)
+
+// Fetcher retrieves a received email's content from Resend.
+type Fetcher interface {
+	Configured() bool
+	FetchReceived(ctx context.Context, id string) (resend.ReceivedEmail, error)
+}
+
+// Config wires the webhook handler to the store and Resend.
+type Config struct {
+	Store  *store.Store
+	Mailer Fetcher
+	Secret string
+	Domain string
+	Logger *slog.Logger
+	Now    func() time.Time
+}
+
+// Handler serves the Resend email.received webhook.
+type Handler struct {
+	cfg Config
+}
+
+// NewHandler builds the webhook handler.
+func NewHandler(cfg Config) *Handler {
+	return &Handler{cfg: cfg}
+}
+
+type eventEnvelope struct {
+	Type string    `json:"type"`
+	Data eventData `json:"data"`
+}
+
+type eventData struct {
+	EmailID     string   `json:"email_id"`
+	From        string   `json:"from"`
+	To          []string `json:"to"`
+	CC          []string `json:"cc"`
+	BCC         []string `json:"bcc"`
+	ReceivedFor []string `json:"received_for"`
+	MessageID   string   `json:"message_id"`
+	Subject     string   `json:"subject"`
+	CreatedAt   string   `json:"created_at"`
+}
+
+func (d eventData) recipientAddrs() []string {
+	var out []string
+	out = append(out, d.To...)
+	out = append(out, d.CC...)
+	out = append(out, d.BCC...)
+	out = append(out, d.ReceivedFor...)
+	return out
+}
+
+func (h *Handler) logger() *slog.Logger {
+	if h.cfg.Logger != nil {
+		return h.cfg.Logger
+	}
+	return slog.Default()
+}
+
+func (h *Handler) now() time.Time {
+	if h.cfg.Now != nil {
+		return h.cfg.Now()
+	}
+	return time.Now()
+}
+
+// ServeHTTP implements http.Handler.
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if strings.TrimSpace(h.cfg.Secret) == "" {
+		h.logger().Error("resend webhook rejected: RESEND_WEBHOOK_SECRET is not configured", "path", webhookPathHint)
+		http.Error(w, "webhook not configured", http.StatusServiceUnavailable)
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		http.Error(w, "could not read body", http.StatusBadRequest)
+		return
+	}
+	if err := resend.VerifyWebhook(h.cfg.Secret, r.Header, body, h.now(), resend.DefaultWebhookTolerance); err != nil {
+		h.logger().Warn("resend webhook signature rejected", "err", err)
+		http.Error(w, "invalid signature", http.StatusUnauthorized)
+		return
+	}
+
+	var evt eventEnvelope
+	if err := json.Unmarshal(body, &evt); err != nil {
+		http.Error(w, "invalid payload", http.StatusBadRequest)
+		return
+	}
+	if evt.Type != "email.received" {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
+		return
+	}
+	emailID := strings.TrimSpace(evt.Data.EmailID)
+	if emailID == "" {
+		http.Error(w, "missing email_id", http.StatusBadRequest)
+		return
+	}
+
+	seen, err := h.cfg.Store.HasResendID(emailID)
+	if err != nil {
+		h.logger().Error("resend webhook duplicate check failed", "email_id", emailID, "err", err)
+		http.Error(w, "could not store email", http.StatusInternalServerError)
+		return
+	}
+	if seen {
+		h.logger().Info("resend webhook duplicate ignored", "email_id", emailID)
+		writeJSON(w, http.StatusOK, map[string]string{"status": "duplicate"})
+		return
+	}
+
+	user, ok := h.resolveRecipient(evt.Data.recipientAddrs())
+	if !ok {
+		h.logger().Info("resend webhook ignored: no local recipient", "email_id", emailID)
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
+		return
+	}
+
+	if h.cfg.Mailer == nil || !h.cfg.Mailer.Configured() {
+		h.logger().Error("resend webhook cannot fetch body: RESEND_API_KEY is not configured", "email_id", emailID)
+		http.Error(w, "resend is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	fetched, err := h.cfg.Mailer.FetchReceived(r.Context(), emailID)
+	if err != nil {
+		h.logger().Error("resend webhook fetch received failed", "email_id", emailID, "err", err)
+		if errors.Is(err, resend.ErrNoAPIKey) {
+			http.Error(w, "resend is not configured", http.StatusServiceUnavailable)
+		} else {
+			http.Error(w, "could not fetch received email", http.StatusBadGateway)
+		}
+		return
+	}
+
+	inbound := h.buildInbound(user, emailID, evt.Data, fetched)
+	msg, th, err := h.cfg.Store.InsertInbound(inbound)
+	if errors.Is(err, store.ErrDuplicateMessage) {
+		h.logger().Info("resend webhook duplicate ignored", "email_id", emailID)
+		writeJSON(w, http.StatusOK, map[string]string{"status": "duplicate"})
+		return
+	}
+	if err != nil {
+		h.logger().Error("resend webhook store failed", "email_id", emailID, "err", err)
+		http.Error(w, "could not store email", http.StatusInternalServerError)
+		return
+	}
+	h.logger().Info("stored received email", "email_id", emailID, "user", user.Username, "thread_id", th.ID, "message_id", msg.ID)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "received"})
+}
+
+func (h *Handler) resolveRecipient(addrs []string) (store.User, bool) {
+	domain := strings.ToLower(strings.TrimSpace(h.cfg.Domain))
+	if domain == "" {
+		return store.User{}, false
+	}
+	for _, raw := range addrs {
+		addr := parseAddr(raw)
+		if addr == "" {
+			continue
+		}
+		at := strings.LastIndex(addr, "@")
+		if at <= 0 || addr[at+1:] != domain {
+			continue
+		}
+		u, err := h.cfg.Store.UserByUsername(addr[:at])
+		if err == nil {
+			return u, true
+		}
+	}
+	return store.User{}, false
+}
+
+func (h *Handler) buildInbound(user store.User, emailID string, evt eventData, fetched resend.ReceivedEmail) store.InboundRequest {
+	subject := strings.TrimSpace(fetched.Subject)
+	if subject == "" {
+		subject = strings.TrimSpace(evt.Subject)
+	}
+	subject = mail.SanitizeText(subject)
+	if subject == "" {
+		subject = "(no subject)"
+	}
+
+	bodyText := mail.SanitizeText(fetched.Text)
+	if strings.TrimSpace(bodyText) == "" {
+		bodyText = mail.HTMLToText(fetched.HTML)
+	}
+	bodyHTML := mail.SanitizeText(fetched.HTML)
+
+	fromRaw := strings.TrimSpace(fetched.From)
+	if fromRaw == "" {
+		fromRaw = strings.TrimSpace(evt.From)
+	}
+	fromName, fromAddr := parseFrom(fromRaw)
+
+	toAddrs := normalizeAddrs(fetched.To, evt.To)
+	ccAddrs := normalizeAddrs(fetched.CC, evt.CC)
+
+	messageID := strings.TrimSpace(fetched.MessageID)
+	if messageID == "" {
+		messageID = strings.TrimSpace(fetched.Header("Message-ID"))
+	}
+	if messageID == "" {
+		messageID = strings.TrimSpace(evt.MessageID)
+	}
+
+	receivedAt := parseTimestamp(fetched.CreatedAt)
+	if receivedAt.IsZero() {
+		receivedAt = parseTimestamp(evt.CreatedAt)
+	}
+	if receivedAt.IsZero() {
+		receivedAt = h.now()
+	}
+
+	return store.InboundRequest{
+		UserID:          user.ID,
+		ResendID:        emailID,
+		MessageIDHeader: messageID,
+		InReplyTo:       strings.TrimSpace(fetched.Header("In-Reply-To")),
+		Refs:            strings.TrimSpace(fetched.Header("References")),
+		FromName:        fromName,
+		FromAddr:        fromAddr,
+		ToAddrs:         toAddrs,
+		CCAddrs:         ccAddrs,
+		Subject:         subject,
+		BodyText:        bodyText,
+		BodyHTML:        bodyHTML,
+		ReceivedAt:      receivedAt,
+	}
+}
+
+// parseAddr extracts a normalized addr-spec from "Name <addr>" or a bare
+// address, returning "" when it isn't a valid address.
+func parseAddr(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if a, err := mail.ParseAddress(raw); err == nil {
+		return mail.NormalizeAddress(a.Addr)
+	}
+	addr := mail.NormalizeAddress(raw)
+	if mail.ValidateAddress(addr) != nil {
+		return ""
+	}
+	return addr
+}
+
+func parseFrom(raw string) (name, addr string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", ""
+	}
+	if a, err := mail.ParseAddress(raw); err == nil {
+		return mail.SanitizeText(strings.TrimSpace(a.Name)), mail.NormalizeAddress(a.Addr)
+	}
+	return "", mail.SanitizeText(raw)
+}
+
+func normalizeAddrs(lists ...[]string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, list := range lists {
+		for _, raw := range list {
+			addr := parseAddr(raw)
+			if addr == "" || seen[addr] {
+				continue
+			}
+			seen[addr] = true
+			out = append(out, addr)
+		}
+	}
+	return out
+}
+
+func parseTimestamp(s string) time.Time {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t
+	}
+	return time.Time{}
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}

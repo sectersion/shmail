@@ -56,10 +56,11 @@ type Model struct {
 	screen screen
 	focus  focusKind
 
-	account  Account
-	threads  []Thread
-	selected int
-	query    string
+	account      Account
+	threads      []Thread
+	selected     int
+	selectNewest bool
+	query        string
 
 	modal modalKind
 
@@ -206,6 +207,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case registerDoneMsg:
 		return m.finishRegisterDone(msg), clearScreenCmd()
+
+	case pollTickMsg:
+		if m.screen != screenInbox || !m.liveInbox() {
+			return m, nil
+		}
+		return m, tea.Batch(m.pollThreadsCmd(m.query), pollTickCmd())
 
 	case threadsLoadedMsg:
 		return m.finishThreadsLoaded(msg)
