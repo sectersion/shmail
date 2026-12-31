@@ -3,6 +3,8 @@ package sshserver
 import (
 	"bytes"
 	"testing"
+
+	"github.com/charmbracelet/colorprofile"
 )
 
 func TestNewlineWriter(t *testing.T) {
@@ -28,6 +30,30 @@ func TestNewlineWriter(t *testing.T) {
 			}
 			if got := out.String(); got != tt.want {
 				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSessionColorProfile(t *testing.T) {
+	tests := []struct {
+		name string
+		env  []string
+		want colorprofile.Profile
+	}{
+		{"windows terminal over ssh", []string{"TERM=xterm-256color"}, colorprofile.TrueColor},
+		{"colorterm truecolor", []string{"TERM=xterm-256color", "COLORTERM=truecolor"}, colorprofile.TrueColor},
+		{"kitty", []string{"TERM=xterm-kitty"}, colorprofile.TrueColor},
+		{"dumb terminal", []string{"TERM=dumb"}, colorprofile.NoTTY},
+		{"no color wins", []string{"TERM=xterm-256color", "NO_COLOR=1"}, colorprofile.ASCII},
+		{"screen stays 256", []string{"TERM=screen-256color"}, colorprofile.ANSI256},
+		{"tmux stays 256", []string{"TERM=tmux-256color"}, colorprofile.ANSI256},
+		{"plain vt100 stays ansi", []string{"TERM=vt100"}, colorprofile.ANSI},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := sessionColorProfile(tt.env); got != tt.want {
+				t.Fatalf("sessionColorProfile(%v) = %v, want %v", tt.env, got, tt.want)
 			}
 		})
 	}

@@ -11,11 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/ssh"
 	"charm.land/wish/v2"
 	wishbtea "charm.land/wish/v2/bubbletea"
+	"github.com/charmbracelet/colorprofile"
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/sectersion/shmail/internal/config"
@@ -67,9 +69,17 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 			if m == nil {
 				return nil
 			}
-			all := make([]tea.ProgramOption, 0, len(opts)+6)
+			envs := s.Environ()
+			if pty, _, ok := s.Pty(); ok {
+				envs = append(envs, "TERM="+pty.Term)
+			}
+			all := make([]tea.ProgramOption, 0, len(opts)+7)
 			all = append(all, opts...)
 			all = append(all, wishbtea.MakeOptions(s)...)
+			// The SSH session is not an *os.File, so Bubble Tea's default
+			// detection sees no TTY and strips all color. Derive the profile
+			// from the client's environment instead.
+			all = append(all, tea.WithColorProfile(sessionColorProfile(envs)))
 			if runtime.GOOS == "windows" {
 				all = append(all, tea.WithOutput(newlineWriter{s}))
 			}
@@ -80,6 +90,31 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 		return nil, fmt.Errorf("create ssh server: %w", err)
 	}
 	return srv, nil
+}
+
+// sessionColorProfile picks the renderer color profile from the SSH client's
+// environment. It keeps colorprofile's NO_COLOR, dumb-terminal, screen, and
+// tmux handling, and upgrades xterm-256color clients to direct color: Windows
+// Terminal and iTerm2 report xterm-256color over SSH, speak 24-bit color, and
+// neither answer XTGETTCAP nor forward COLORTERM.
+func sessionColorProfile(envs []string) colorprofile.Profile {
+	profile := colorprofile.Env(envs)
+	if profile < colorprofile.ANSI256 || profile == colorprofile.TrueColor {
+		return profile
+	}
+	term := ""
+	for _, kv := range envs {
+		if v, ok := strings.CutPrefix(kv, "TERM="); ok {
+			term = v
+		}
+	}
+	if strings.HasPrefix(term, "screen") || strings.HasPrefix(term, "tmux") {
+		return profile
+	}
+	if strings.HasPrefix(term, "xterm") || strings.Contains(term, "256color") {
+		return colorprofile.TrueColor
+	}
+	return profile
 }
 
 // newlineWriter turns bare LF bytes into an explicit cursor-down move. On
