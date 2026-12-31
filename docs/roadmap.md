@@ -1,101 +1,113 @@
 # shmail roadmap — the 12-hour build
 
-The UI lab (`cmd/uilab`, `internal/tui`) is done and uses the Coolors palette
-(Light Coral, Baltic Blue, Ocean Mist, Turquoise, Sunlit Clay). Everything left
-is real engineering: server, database, mail, deploy, polish. This is the plan
-for turning the lab into the shipped product in deliberate sessions rather than
-one big burst — about 12 hours of agent work across ~8 sessions, each ending in
-something Oliver can run and show.
+The UI lab (`cmd/uilab`, `internal/tui`) and the Wish SSH baseline
+(`cmd/shmail`) are done and committed. What's left is the real product: server,
+database, mail in both directions, deploy to Nest, polish, and ship. This is the
+plan for about **12 hours of agent work across ~8 sessions**, each ending in
+something Oliver can run and show — deliberately paced instead of one-shot.
 
-Non-negotiables from [plan.md](plan.md) still apply at every step: SSH only, no
-web UI, public keys only, owner-minted single-use invite codes (15-minute TTL),
-one timeline, never trust client `From`, rate limits, idempotent webhook,
-sanitize inbound mail, store no private keys.
+Non-negotiables from [plan.md](plan.md) apply at every step: SSH only, no web
+UI, public keys only, owner-minted single-use invite codes (15-minute TTL), one
+timeline, never trust client `From`, rate limits (10/day + 3/min per user,
+60/day global), idempotent webhook, sanitize inbound mail, store no private
+keys.
+
+## Status
+
+| Piece | State |
+|-------|-------|
+| UI lab: Bubble Tea/Bubbles inbox, compose, search, help, `:invite`, keys, register wizard, Coolors palette | Done (`df413d8`) |
+| Wish v2 server on `:2222` serving a Hello World Bubble Tea app + PTY integration test | Done (`30e2308`) |
+| CI, README stub, `.env.example` | Todo (S0) |
+| Everything else (S1–S6) | Todo |
+
+## Time budget
+
+| Session | Scope | Est. |
+|---------|-------|------|
+| S0 | Commit hygiene, CI, README stub, `.env.example` | 0.5 h |
+| S1 | M0: config, SQLite, Wish pubkey auth, owner bootstrap, register wizard on real invites | 2 h |
+| S2 | M1: real inbox from SQLite, unread, search, owner `:invite`, `:keys`, demo seed | 2 h |
+| S3 | M2: Resend send, reply threading, rate limits, send states | 2 h |
+| S4 | M3: inbound webhook, Svix verify, fetch received, sanitize, dedupe, threading | 2.5 h |
+| S5 | M4: Nest deploy, systemd, Caddy site, Cloudflare AAAA, live try command | 2 h |
+| S6 | M5: backup keys, empty/error/reconnect states, screenshots + GIF, README, submission | 2 h |
+| **Total** | | **~13 h** |
+
+DNS/Resend verification waits happen inside S4/S5 and count as elapsed time; no
+padding needed.
 
 ## Sessions
 
-### S0 — Commit the lab (~15 min)
+### S0 — Repo hygiene (~0.5 h)
 
-- Commit the UI lab and docs as the first real milestone commit.
-- Repo hygiene: `.env.example`, README stub with the try command, GitHub Actions
-  running `gofmt`, `go vet`, `go build`, `go test`.
-- Done when: CI is green on the first commit and the lab still runs with
-  `go run ./cmd/uilab`.
+- [ ] `.github/workflows/ci.yml`: `gofmt -l`, `go vet ./...`, `go build ./...`, `go test ./...` on push/PR.
+- [ ] `.env.example` with the documented variables (`SHMAIL_DOMAIN`, `SHMAIL_OWNER`, `SHMAIL_DB`, `SHMAIL_SSH_ADDR`, `SHMAIL_HTTP_ADDR`, `SHMAIL_DAILY_SEND_BUDGET`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`, `SHMAIL_SEED_DEMO`, `SHMAIL_HOST_KEY`).
+- [ ] README stub: what it is, the try command, `go run ./cmd/uilab`, `go run ./cmd/shmail`, layout.
+- Done when: CI is green on `main` and the README explains how to run both binaries.
 
 ### S1 — M0: Skeleton + register over SSH (~2 h)
 
-- `internal/config`: env parsing/validation for the documented variables.
-- `internal/store`: SQLite schema + embedded migrations (users, ssh_keys,
-  invites, threads, messages), temp-DB tests.
-- `internal/ssh`: Wish server on `:2222` (dual-stack), public-key auth only,
-  reject password/keyboard-interactive, owner bootstrap on empty DB, routing
-  between `register@` and `<user>@`.
-- `internal/mail`: address validation, invite code format, sanitizer.
-- Register wizard wired to real invite checks (single-use, 15-minute expiry).
-- Done when: `ssh -p 2222 register@localhost` with a real invite creates an
-  account in SQLite, and `ssh oliver@localhost` opens the real session shell.
+- [ ] `internal/config`: parse/validate env; tests for defaults and bad values.
+- [ ] `internal/store`: pure-Go SQLite (`modernc.org/sqlite`), embedded migrations for `users`, `ssh_keys`, `invites`, `threads`, `messages`; temp-DB tests.
+- [ ] `internal/ssh`: Wish server on `:2222` (dual-stack), public-key auth against stored fingerprints, reject password/keyboard-interactive, owner bootstrap on empty DB (`SHMAIL_OWNER`, default `oliver`), route `register@` → wizard, `<user>@` → inbox shell.
+- [ ] `internal/mail`: address validation, invite code format/minting, sanitizer; table tests.
+- [ ] Wire the register wizard to real invites: single-use, 15-minute TTL, owner-only minting path ready for S2.
+- [ ] `cmd/shmail`: replace the hello model with config + store + SSH server; keep the PTY integration test green.
+- Done when: `ssh -p 2222 register@localhost` with a real invite creates a user in SQLite, `ssh -p 2222 oliver@localhost` opens a real session, unknown keys are rejected, and `go test ./...` passes.
 
 ### S2 — M1: Real inbox + owner `:invite` (~2 h)
 
-- Replace lab data with store queries: threads, messages, unread state,
-  search, reading pane.
-- `:invite` mints real single-use 15-minute codes (owner only); `:keys` lists
-  real keys; `SHMAIL_SEED_DEMO=1` seeds demo mail for dev.
-- Done when: Oliver logs in over SSH, reads seeded mail, mints a code, and a
-  second user registers with it.
+- [ ] Store queries for threads/messages/unread/search; thread ordering; mark-read.
+- [ ] Swap lab fake data for store data in `internal/tui` (keep `cmd/uilab` working as a demo harness if cheap).
+- [ ] Owner `:invite` mints real single-use 15-minute codes and shows the modal; non-owner gets "owner only".
+- [ ] `:keys` lists the account's real keys (label, type, fingerprint, added).
+- [ ] `SHMAIL_SEED_DEMO=1` seeds demo mail for dev.
+- Done when: Oliver logs in over SSH, reads mail, toggles unread, searches, mints a code, and a second user registers with it.
 
 ### S3 — M2: Outbound mail via Resend (~2 h)
 
-- `internal/resend`: `Send` over raw `net/http`, reply headers
-  (`In-Reply-To`/`References`), threading.
-- Compose/reply sends for real; queued/sent/error states in the TUI; retry.
-- Rate limits: 10/day and 3/min per user, global 60/day budget.
-- Done when: a real message from `oliver@shmail.vaultless.dev` lands in
-  Oliver's Gmail and a reply is threaded correctly.
+- [ ] `internal/resend`: raw `net/http` `Send` with `from` forced to the authenticated user's address; reply headers (`In-Reply-To`/`References`).
+- [ ] Compose/reply sends for real: queued → sent → failed states in the TUI, error text, retry.
+- [ ] Rate limits: 10/day and 3/min per user, global 60/day `SHMAIL_DAILY_SEND_BUDGET`; tests.
+- [ ] Store sent messages and append/prepend to the timeline as `to:` threads.
+- Done when: a real email from `oliver@shmail.vaultless.dev` lands in Oliver's Gmail, and a rate-limited send shows a clear error.
 
 ### S4 — M3: Inbound mail + webhook (~2.5 h)
 
-- Start Resend domain verification and Cloudflare records early so propagation
-  happens while other work continues.
-- `internal/webhook`: `email.received` handler, Svix signature verification
-  against a fixture, dedupe on Resend `email_id`.
-- Fetch received content from Resend, sanitize (strip ANSI/control chars),
-  store, thread, refresh (poll + `:refresh`).
-- Done when: a reply from Gmail appears threaded in the TUI.
+- [ ] Oliver: add + verify `shmail.vaultless.dev` in Resend; add MX/TXT/DKIM records in Cloudflare. (Flagged at the start of S4 so DNS propagates while the code lands.)
+- [ ] `internal/webhook`: `email.received` handler, Svix signature verification (fixture test), dedupe on Resend `email_id`.
+- [ ] `internal/resend`: `FetchReceived` for headers/text/HTML; `internal/mail`: HTML→text + strip ANSI/control chars; store + thread by `In-Reply-To`/`References` with normalized-subject fallback.
+- [ ] Refresh: periodic poll (15 s) + `:refresh`; new mail appears without reconnect.
+- Done when: a reply from Gmail shows up threaded in the TUI.
 
 ### S5 — M4: Deploy to Nest (~2 h)
 
-- Static `CGO_ENABLED=0` linux binary, `shmail.service`, Caddy site block for
-  `https://shmail.vaultless.dev` → local webhook port.
-- Cloudflare AAAA `shmail.vaultless.dev` → container IPv6 (DNS-only).
-- Resend webhook pointed at `https://shmail.vaultless.dev/webhooks/resend`.
-- Done when: `ssh register@shmail.vaultless.dev -p 2222` works for a stranger
-  on an IPv6 network with a fresh invite code.
+- [ ] `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o shmail ./cmd/shmail`.
+- [ ] `deploy/shmail.service` (systemd, `Restart=always`, `EnvironmentFile=~/shmail/.env`, `WorkingDirectory=~/shmail`).
+- [ ] Container Caddy site block `shmail.vaultless.dev` → `127.0.0.1:<HTTP_PORT>`; webhook bound to localhost only.
+- [ ] Cloudflare AAAA `shmail.vaultless.dev` → `2a01:4f9:3081:399c::1406` (DNS-only).
+- [ ] Resend webhook → `https://shmail.vaultless.dev/webhooks/resend`.
+- [ ] `SHMAIL_SSH_ADDR=:2222`, data in `~/shmail/data`; confirm container host key persisted.
+- Done when: `ssh register@shmail.vaultless.dev -p 2222` works from Oliver's phone on IPv6 with a fresh `:invite` code, and Gmail → shmail reply lands live.
 
-### S6 — M5: Polish, extras, ship (~2.5 h)
+### S6 — M5: Polish, extras, ship (~2 h)
 
-- `:keys add` / `:keys remove` backup-key flow (paste an authorized-key line,
-  validate, store public key + SHA-256 fingerprint only).
-- Empty states, no-results state, send-failure retry UI, reconnect/resume,
-  expiry countdown on `:invite`.
-- Real-TUI screenshots + `vhs` GIF, README as the landing page (try command
-  first, setup, architecture, "no password reset" honesty), Clanker submission.
-- Done when: repo public with a clean commit history, CI green, README + GIF
-  done, submission sent.
+- [ ] `:keys add` / `:keys remove` backup-key flow (paste authorized-key line, validate, store public key + SHA-256 fingerprint; refuse removing the last key).
+- [ ] Empty states, no-results, send-failure retry, reconnect/resume, invite expiry countdown.
+- [ ] Real-TUI screenshots + `vhs` GIF; README as the landing page (try command first, setup, architecture, "no password reset" honesty).
+- [ ] Clanker submission with live link + repo.
+- Done when: repo public with clean commits, CI green, README + GIF done, submission sent.
 
-## Extra craft (if time remains / to make it something to show off)
+## Extras that make it something to show off (folded into S3–S6 when cheap)
 
-- **Welcome email** on account creation: "you're in — `ssh <user>@…`".
-- **Key management**: list keys with fingerprints/last-used, rename, remove
-  (never remove the last key), clear errors for malformed pasted keys.
-- **Send queue**: optimistic send with visible pending → sent → failed states
-  and `:retry`.
-- **Search operators**: `from:`, `subject:`, `is:unread` plus match count.
+- **Welcome email** on account creation: "you're in — `ssh <user>@shmail.vaultless.dev -p 2222`".
+- **Key management**: fingerprints, added/last-used, rename, remove (never the last key), clear errors for malformed pasted keys.
+- **Send queue**: optimistic pending → sent → failed with `:retry`.
+- **Search operators**: `from:`, `subject:`, `is:unread`, match count.
 - **Reading pane**: long-thread jump, quote collapsing, link detection.
-- **Resilience tests**: fake Resend server (`httptest`) for send/fetch,
-  fixture-based Svix verification, rate-limit and invite-expiry tables.
-- **CI + release**: GitHub Actions for build/vet/test/gofmt and a release
-  binary artifact.
+- **Resilience tests**: fake Resend server (`httptest`), fixture-based Svix verify, rate-limit and invite-expiry tables.
+- **CI + release**: Actions for build/vet/test/gofmt, release binary artifact.
 
 ## Working rhythm
 
@@ -103,7 +115,7 @@ sanitize inbound mail, store no private keys.
   big-bang drop.
 - Oliver runs the result (lab, local SSH, or Nest) and reacts; fixes happen
   before the next session starts.
-- Small, focused commits, one per meaningful step; never commit secrets,
-  `.env`, or `design/*.html`.
-- Keep `go build ./...`, `go vet ./...`, `go test ./...`, `gofmt` green after
+- Small focused commits, one per meaningful step; never commit secrets, `.env`,
+  or `design/*.html`.
+- `gofmt`, `go build ./...`, `go vet ./...`, `go test ./...` stay green after
   every session.
