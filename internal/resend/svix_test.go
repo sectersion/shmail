@@ -12,7 +12,10 @@ import (
 	"time"
 )
 
-const testWebhookSecret = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+var (
+	testWebhookSecret  = "whsec_" + base64.StdEncoding.EncodeToString([]byte("shmail-svix-test-secret"))
+	wrongWebhookSecret = "whsec_" + base64.StdEncoding.EncodeToString([]byte("shmail-svix-wrong-secret"))
+)
 
 func signWebhook(secret, id string, ts int64, payload []byte) string {
 	key, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(secret, "whsec_"))
@@ -80,7 +83,7 @@ func TestVerifyWebhookRejections(t *testing.T) {
 	})
 
 	t.Run("wrong secret", func(t *testing.T) {
-		headers := webhookHeaders("whsec_b3RoZXJzZWNyZXRrZXlwYWRkZWQ=", "msg_1", now.Unix(), payload)
+		headers := webhookHeaders(wrongWebhookSecret, "msg_1", now.Unix(), payload)
 		if err := VerifyWebhook(testWebhookSecret, headers, payload, now, 5*time.Minute); !errors.Is(err, ErrWebhookSignature) {
 			t.Fatalf("err = %v, want ErrWebhookSignature", err)
 		}
