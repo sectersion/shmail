@@ -22,6 +22,7 @@ Built for **Hack Club Clanker** — open source, live link, ship by **January 15
 - **Owner bootstrap**: on first run (empty DB) the owner username (`SHMAIL_OWNER`, default `oliver`) can register without a code; after that every registration needs a code.
 - **Login over SSH**: `ssh <user>@shmail.vaultless.dev`, public-key auth checked against stored fingerprints.
 - **Owner minting**: `:invite` in the TUI (owner only) generates one single-use code valid for 15 minutes and shows it in a modal — no separate admin CLI.
+- **Backup keys**: `:keys` lists the keys on the account; `:keys add` enrolls a second public key (paste an authorized-key line) while logged in — the only recovery path in the MVP.
 - **Receive real email**: mail to `<user>@shmail.vaultless.dev` lands in the inbox (Resend Receiving + webhook).
 - **Send real email**: compose and reply in the TUI; delivered via Resend with DKIM for the domain.
 - **Threads**: replies grouped into conversations via `In-Reply-To`/`References` with a normalized-subject fallback; thread count shown in the list.
@@ -35,6 +36,7 @@ Built for **Hack Club Clanker** — open source, live link, ship by **January 15
 - **Linking existing inboxes (Gmail etc.)** — deferred. Leave room with a `source` column on accounts/messages and an importer interface so it can be added later without a migration.
 - **Self-hosted SMTP/MX** — a headache; Resend handles both directions now. Keep a `Mailer` interface (`Send`, `FetchReceived`) so a Postfix/SMTP backend can be dropped in later. The shmail *app* stays self-hostable (single binary + SQLite + Dockerfile).
 - **Folders/labels (Inbox/Sent/Spam), multiple inboxes per account, spam filters, attachments UI, vanity `shmail.sh` domain, key-rotation UI.** Cut from the MVP — one timeline for now; the data model keeps `direction` so folders can be layered on later.
+- **One-time recovery codes / `recover@` flow** — post-MVP fast-follow (see Account recovery). Email-based recovery is never in scope: you can't email someone locked out of their email.
 - **Normal email clients (IMAP/SMTP)** — keys aren't passwords; out of scope.
 - **Admin CLI** — codes are minted by the owner from the TUI, not from a command line.
 
@@ -129,17 +131,25 @@ func teaHandler(s ssh.Session) (tea.Model, []tea.ProgramOption) {
 - Never trust a `From` from the client: outbound mail is always sent from the authenticated user's address.
 - Rate limit: 30 outbound/day and 5/min per user (protect Resend quota and domain reputation).
 
+### Account recovery
+
+**MVP: backup keys only.** The schema already allows many keys per user. At registration the offered key is stored; from the inbox, `:keys add` enrolls a second public key (paste a line from `~/.ssh/id_ed25519.pub` or a fresh `ssh-keygen`), and `:keys remove` revokes one. That's a real recovery path — a lost laptop key doesn't lose the account — and it costs one modal. The register success screen warns that there is no password reset and points at `:keys add`. README states this plainly.
+
+**Post-MVP fast-follow (v0.2): one-time recovery codes.** At registration generate ~8 random codes, show them once, store only hashes. `ssh recover@shmail.vaultless.dev` asks for username + one code + a new key (the SSH handshake proves ownership of the new key), adds the key, and burns the code. ~1–2 h; add it only if M5 finishes early.
+
+**Never:** email-based recovery (you'd be emailing the mailbox that's locked), security questions, or password fallback — passwords are the thing this project removes.
+
 ### TUI (matches `design/tui-mockup.html`)
 
-An interactive mockup lives at `design/tui-mockup.html` (gitignored, local reference only): keyboard-navigable, covers the single-timeline inbox, reading pane, compose/reply, help, `:` command palette, search, SSH keys, `:invite`, and the register wizard. It's a browser stand-in for the Bubble Tea app — no mail is sent and data is simulated.
+Two interactive mockups live under `design/` (gitignored, local reference only): `tui-mockup.html` (inbox, reading pane, compose/reply, help, `:` command palette, search, SSH keys, `:invite`) and `register-mockup.html` (the full `ssh register@…` wizard: invite → username → done, with expired/used/taken states and the 15-minute countdown). Both are browser stand-ins for the Bubble Tea app — no mail is sent, no accounts are created, data is simulated.
 
 - **Layout**: account widget top-left (`oliver@shmail.vaultless.dev`, connection + unread count); a slim list header (`✉ all mail · n threads`); left column = threads (`from:` for incoming, `to:` for outgoing, subject, `(n)` thread count, unread dot, time); right = reading pane (headers + messages); `bubbles/help`-style key bar at the bottom.
 - **Keys**: `↑`/`k`, `↓`/`j`, `g`/`G`, `Enter` open, `Esc` back, `c` compose, `r` reply, `u` toggle read, `/` search, `:` command palette, `?` help, `q` quit.
-- **Commands**: `:compose`, `:refresh`, `:keys`, `:invite` (owner only), `:help`, `:quit`.
+- **Commands**: `:compose`, `:refresh`, `:keys`, `:keys add` (enroll a backup key), `:invite` (owner only), `:help`, `:quit`.
 - **`:invite`**: owner-only; mints a single-use code valid for 15 minutes and shows it in a modal (`SH-7K2Q-9FMA`, "single use · expires in 15 minutes"). Non-owners get an "owner only" error in the command bar.
 - **Compose**: `bubbles/textinput` (To, Subject) + `bubbles/textarea` (body); `Tab` cycles fields, `Ctrl+D` sends, `Esc` cancels; validation, sending spinner, error banner.
 - **Help**: `bubbles/help` full view, driven by the same `key.Binding` map as the handlers.
-- **Register wizard**: invite code (format, expiry, single-use) → username (validation + availability) → success screen showing `ssh <user>@shmail.vaultless.dev` and the key fingerprint.
+- **Register wizard** (`design/register-mockup.html`): shows the offered key (`ed25519 SHA256:…`) and a live 15-minute countdown; invite step rejects empty, malformed, expired, and already-used codes (`SH-7K2Q-9FMA` format) → username step with live validation, availability spinner, and a taken-name suggestion → success screen with the `ssh <user>@shmail.vaultless.dev` command, key added, invite used, and the backup-key reminder (`:keys add`).
 - **Colors** (Charm TUI, dark): indigo `#7571F9`, subtle indigo `#514DC1`, fuchsia `#EE6FF8`, cream `#FFFDF5`, green `#04B575`, red `#ED567A`, subtle `#5C5C5C`; logo = cream on `#5A56E0`.
 - **Safety**: strip ANSI/control characters from inbound mail before rendering (terminal escape injection); wrap and truncate long subjects.
 
@@ -148,11 +158,11 @@ An interactive mockup lives at `design/tui-mockup.html` (gitignored, local refer
 | # | Milestone | Days | Time | Done when |
 |---|-----------|------|------|-----------|
 | M0 | Skeleton + register | 1 | ~1.5 h | Plan + `.gitignore` pushed; SQLite schema; Wish server; pubkey auth; owner bootstrap; `register@` wizard validates invite codes (insert a test code in SQLite); login rejects unknown keys |
-| M1 | Inbox UI + `:invite` | 2–3 | ~2 h | Single-timeline layout, thread list, preview, help, `:` palette, vim keys; owner `:invite` mints a 15-minute single-use code shown in a modal; `SHMAIL_SEED_DEMO=1` inserts demo mail for dev |
+| M1 | Inbox UI + `:invite` | 2–3 | ~2 h | Single-timeline layout, thread list, preview, help, `:` palette, vim keys; owner `:invite` mints a 15-minute single-use code shown in a modal; register wizard polished to match `design/register-mockup.html`; `SHMAIL_SEED_DEMO=1` inserts demo mail for dev |
 | M2 | Outbound | 4–5 | ~1.5 h | Compose/reply sends via Resend; sent thread appears in the timeline as `to:`; errors shown; rate limit |
 | M3 | Inbound | 6–8 | ~2 h | MX + webhook + signature verify; real Gmail → shmail reply lands in the inbox and threads correctly |
 | M4 | Deploy + try command | 9–10 | ~1.5 h | VPS + Docker + Caddy (webhook TLS) + DNS + Resend domain/receiving; `ssh register@shmail.vaultless.dev` works from a phone/another network with a fresh `:invite` code; README leads with the try command + `vhs` demo GIF |
-| M5 | Polish + ship | 11–12 | ~1 h | Search, unread toggle, empty states; README complete; **real-TUI screenshot** captured; repo public with >1 commit; Clanker submission sent |
+| M5 | Polish + ship | 11–12 | ~1.5 h | Search, unread toggle, empty states; `:keys add`/`:keys remove` backup-key enrollment; README complete (incl. "no password reset"); **real-TUI screenshot** captured; repo public with >1 commit; Clanker submission sent |
 | — | Buffer | 13–15 | — | Fix what broke, final end-to-end test from a clean network |
 
 ## 5. Risks & mitigations
