@@ -1,6 +1,6 @@
 # shmail
 
-**Email over SSH.** `ssh register@shmail.vaultless.dev` with your SSH key to claim a username; `ssh oliver@shmail.vaultless.dev` to read and send real email from a Bubble Tea TUI. No passwords, no browser, no app install — and no web UI at all.
+**Email over SSH.** `ssh register@shmail.vaultless.dev -p <PORT>` with your SSH key to claim a username; `ssh oliver@shmail.vaultless.dev -p <PORT>` to read and send real email from a Bubble Tea TUI. No passwords, no browser, no app install — and no web UI at all. Hosted on Hack Club Nest, so the exact command carries the allocated port (published here once deployed).
 
 **Status:** in planning — the app isn't built yet.
 

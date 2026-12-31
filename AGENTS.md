@@ -4,7 +4,7 @@ Guide for coding agents and contributors working in this repo. Read [docs/plan.m
 
 ## What this is
 
-shmail is email over SSH: `ssh register@shmail.vaultless.dev` with any SSH key, enter a single-use invite code minted by the owner, pick a username, then `ssh <user>@shmail.vaultless.dev` to read and send real email from a Bubble Tea TUI. No passwords, no web UI. Built for Hack Club Clanker; ship by January 15.
+shmail is email over SSH: `ssh register@shmail.vaultless.dev -p <PORT>` with any SSH key, enter a single-use invite code minted by the owner, pick a username, then `ssh <user>@shmail.vaultless.dev -p <PORT>` to read and send real email from a Bubble Tea TUI. No passwords, no web UI. Built for Hack Club Clanker; ship by January 15. Runs on Hack Club Nest; mail goes through Resend's free tier.
 
 ## Current status
 
@@ -16,8 +16,8 @@ Decided in [docs/plan.md](docs/plan.md) § Stack; keep this list in sync when it
 
 - **Go** (module `github.com/sectersion/shmail`) + Charm v2: `charm.land/wish/v2`, `charm.land/ssh`, `charm.land/bubbletea/v2`, `charm.land/bubbles/v2`, `charm.land/lipgloss/v2`.
 - **SQLite**, pure Go (no CGO), embedded SQL migrations applied at startup.
-- **Resend** for outbound send and inbound receiving (`email.received` webhook). HTTP exists only for that webhook.
-- **Deploy:** Docker Compose on a VPS — shmail + Caddy (TLS for the webhook only).
+- **Resend (free tier)** for outbound send and inbound receiving (`email.received` webhook). HTTP exists only for that webhook. Sent + received share the 100/day, 3,000/month quota; free plan has 1 webhook endpoint.
+- **Hosting — Hack Club Nest** (container `oliverbigbee`, 2 CPU / 2 GB RAM / 16 GB disk, no sudo, nightly backups): static binary under systemd; Nest's shared Caddy provides HTTPS for the webhook via `domains-add`; allocate SSH and HTTP ports with `nest get_port` (port 22 is not available on Nest's shared IP). Optional `deploy/docker-compose.yml` is for self-hosting elsewhere.
 
 ## Non-negotiable product rules
 
@@ -26,7 +26,8 @@ Decided in [docs/plan.md](docs/plan.md) § Stack; keep this list in sync when it
 - **Invite codes:** owner-minted from the TUI with `:invite`, single-use, 15-minute TTL. No admin CLI.
 - **One timeline in the MVP:** no folders, labels, or spam actions. Incoming threads show `from:`, outgoing threads show `to:`.
 - **Never trust client-supplied sender data:** outbound `From` is always the authenticated user's address.
-- **Rate limit** outbound mail per user: 30/day, 5/min.
+- **Rate limit** outbound mail per user: 10/day, 3/min, plus a global 60/day send budget (`SHMAIL_DAILY_SEND_BUDGET`) — leaves headroom under Resend's 100/day free quota, which inbound mail also draws from.
+- **Webhook must be idempotent:** dedupe on Resend `email_id` before storing a received message.
 - **Sanitize inbound mail** (strip ANSI/control characters) before rendering in the TUI.
 - **Store only public keys + SHA-256 fingerprints**, never private keys.
 - **Deferred — do not build now:** linking Gmail/IMAP, self-hosted SMTP/MX, folders/labels, multiple inboxes, attachments UI, recovery codes/`recover@`, vanity `shmail.sh`, IMAP/SMTP access.
@@ -42,6 +43,7 @@ internal/tui/           # bubbletea: inbox, compose, help, keys, invite, registe
 internal/mail/          # message model, threading, sanitize, address validation
 internal/resend/        # send + fetch received + webhook verify
 internal/webhook/       # HTTP handler for Resend email.received (the only HTTP surface)
+deploy/                 # shmail.service (Nest systemd unit), optional docker-compose.yml for self-hosting
 docs/                   # plan and project docs
 design/                 # local mockups — gitignored
 ```
@@ -49,7 +51,7 @@ design/                 # local mockups — gitignored
 ## Conventions
 
 - **Go:** `gofmt`, `go vet ./...`, small focused packages, wrap errors with context (`fmt.Errorf("...: %w", err)`), structured logs with `log/slog`.
-- **Config:** env vars only (`SHMAIL_DOMAIN`, `SHMAIL_OWNER`, `SHMAIL_DB`, `SHMAIL_SSH_ADDR`, `SHMAIL_HTTP_ADDR`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`, `SHMAIL_SEED_DEMO`). Keep `.env.example` updated; never commit secrets or `.env`.
+- **Config:** env vars only (`SHMAIL_DOMAIN`, `SHMAIL_OWNER`, `SHMAIL_DB`, `SHMAIL_SSH_ADDR`, `SHMAIL_HTTP_ADDR`, `SHMAIL_DAILY_SEND_BUDGET`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`, `SHMAIL_SEED_DEMO`). Keep `.env.example` updated; never commit secrets or `.env`.
 - **TUI:** keep all lipgloss colors in one styles file with dark/light adaptive values, using the palette in [docs/plan.md](docs/plan.md) § TUI. Share one `key.Binding` map between handlers and `bubbles/help`.
 - **Tests:** `go test ./...`. Table tests for threading, address validation, sanitizer, invite single-use/15-minute expiry/owner-only minting, and webhook signature verification against a fixture. Store tests run against a temp SQLite DB.
 - **Commits:** small and focused, one per meaningful step or milestone, imperative mood.
@@ -63,6 +65,7 @@ go build ./...
 go test ./...
 go vet ./...
 SHMAIL_SEED_DEMO=1 go run ./cmd/shmail   # local server: ssh -p 2222 register@localhost
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o shmail ./cmd/shmail   # binary for Nest
 ```
 
 ## Docs
