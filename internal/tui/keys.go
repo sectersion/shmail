@@ -13,6 +13,9 @@ type KeyMap struct {
 	Back       key.Binding
 	Compose    key.Binding
 	Reply      key.Binding
+	ReplyAll   key.Binding
+	Forward    key.Binding
+	NextUnread key.Binding
 	ToggleRead key.Binding
 	Search     key.Binding
 	Command    key.Binding
@@ -35,6 +38,9 @@ func DefaultKeyMap() KeyMap {
 		Back:       key.NewBinding(key.WithKeys("esc", "h", "left"), key.WithHelp("esc", "back")),
 		Compose:    key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "compose")),
 		Reply:      key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "reply")),
+		ReplyAll:   key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "reply all")),
+		Forward:    key.NewBinding(key.WithKeys("f"), key.WithHelp("f", "forward")),
+		NextUnread: key.NewBinding(key.WithKeys("n"), key.WithHelp("n", "next unread")),
 		ToggleRead: key.NewBinding(key.WithKeys("u"), key.WithHelp("u", "unread")),
 		Search:     key.NewBinding(key.WithKeys("/"), key.WithHelp("/", "search")),
 		Command:    key.NewBinding(key.WithKeys(":"), key.WithHelp(":", "cmd")),
@@ -56,7 +62,7 @@ func (k KeyMap) ShortHelp() []key.Binding {
 func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.Top, k.Bottom, k.Open, k.Back},
-		{k.Compose, k.Reply, k.ToggleRead, k.Search, k.Command, k.Help, k.Quit},
+		{k.Compose, k.Reply, k.ReplyAll, k.Forward, k.NextUnread, k.ToggleRead, k.Search, k.Command, k.Help, k.Quit},
 		{k.Refresh, k.Retry, k.Keys, k.Invite},
 	}
 }
@@ -77,6 +83,14 @@ var commands = []command{
 	{"keys", "show SSH keys on this account"},
 	{"retry", "resend the failed message in this thread"},
 	{"invite", "mint a 15-minute invite code (owner)"},
+	{"reply-all", "reply to everyone on the selected thread"},
+	{"forward", "forward the selected thread"},
+	{"block", "block the selected sender (or :block <address>)"},
+	{"unblock", "unblock the selected sender (or :unblock <address>)"},
+	{"raw", "show headers and raw text of the selected message"},
+	{"read-all", "mark every conversation read"},
+	{"contacts", "show people you've exchanged mail with"},
+	{"drafts", "open saved compose drafts"},
 	{"help", "open the help menu"},
 	{"q", "close this SSH session"},
 	{"qa", "close this SSH session"},

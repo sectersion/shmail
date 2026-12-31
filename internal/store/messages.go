@@ -36,6 +36,7 @@ type Message struct {
 	FromAddr        string
 	ToAddrs         []string
 	CCAddrs         []string
+	BCCAddrs        []string
 	Subject         string
 	BodyText        string
 	BodyHTML        string
@@ -44,6 +45,8 @@ type Message struct {
 	Status          string // received, queued, sent, failed
 	ResendID        string
 	ErrorText       string
+	DeliveryStatus  string // "", delivered, bounced, complained, delayed, failed
+	DeliveryError   string
 }
 
 // dbtx is the query surface shared by *sql.DB and *sql.Tx.
@@ -127,53 +130,111 @@ func (s *Store) ListThreads(userID int64) ([]Thread, error) {
 }
 
 // SearchThreads returns the threads matching query in their subject,
-// participants, or any message's sender, recipients, subject, or body. An
-// empty query returns every thread.
+// participants, or any message's sender, recipients, subject, or body. It
+// understands from:, to:, subject:, is:unread/read, before:, and after:
+// operators; free-text terms match any of those fields. An empty query
+// returns every thread.
 func (s *Store) SearchThreads(userID int64, query string) ([]Thread, error) {
-	q := strings.TrimSpace(query)
-	if q == "" {
+	terms := mail.ParseSearchQuery(query)
+	if len(terms) == 0 {
 		return s.ListThreads(userID)
 	}
-	like := "%" + escapeLike(strings.ToLower(q)) + "%"
-	out, err := listThreads(s.db, `WHERE user_id = ? AND (
-		LOWER(subject) LIKE ? ESCAPE '\' OR
-		LOWER(participants) LIKE ? ESCAPE '\' OR
-		EXISTS (
-			SELECT 1 FROM messages m WHERE m.thread_id = threads.id AND (
-				LOWER(m.from_name) LIKE ? ESCAPE '\' OR
-				LOWER(m.from_addr) LIKE ? ESCAPE '\' OR
+	where := "WHERE user_id = ?"
+	args := []any{userID}
+	for _, term := range terms {
+		switch term.Field {
+		case "is":
+			if term.Value == "unread" {
+				where += " AND unread_count > 0"
+			} else {
+				where += " AND unread_count = 0"
+			}
+		case "before", "after":
+			day, err := time.Parse("2006-01-02", term.Value)
+			if err != nil {
+				like := searchLike(term.Value)
+				where += ` AND (LOWER(subject) LIKE ? ESCAPE '\' OR LOWER(participants) LIKE ? ESCAPE '\')`
+				args = append(args, like, like)
+				continue
+			}
+			op := "<"
+			if term.Field == "after" {
+				op = ">"
+			}
+			where += " AND last_message_at " + op + " ?"
+			args = append(args, day.Unix())
+		case "from":
+			like := searchLike(term.Value)
+			where += ` AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = threads.id AND (
+				LOWER(m.from_name) LIKE ? ESCAPE '\' OR LOWER(m.from_addr) LIKE ? ESCAPE '\'
+			))`
+			args = append(args, like, like)
+		case "to":
+			like := searchLike(term.Value)
+			where += ` AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = threads.id AND (
 				LOWER(m.to_addrs) LIKE ? ESCAPE '\' OR
-				LOWER(m.subject) LIKE ? ESCAPE '\' OR
-				LOWER(m.body_text) LIKE ? ESCAPE '\'
-			)
-		)
-	) ORDER BY last_message_at DESC, id DESC`,
-		userID, like, like, like, like, like, like, like)
+				LOWER(m.cc_addrs) LIKE ? ESCAPE '\' OR
+				LOWER(m.bcc_addrs) LIKE ? ESCAPE '\'
+			))`
+			args = append(args, like, like, like)
+		case "subject":
+			like := searchLike(term.Value)
+			where += ` AND (LOWER(subject) LIKE ? ESCAPE '\' OR EXISTS (
+				SELECT 1 FROM messages m WHERE m.thread_id = threads.id AND LOWER(m.subject) LIKE ? ESCAPE '\'
+			))`
+			args = append(args, like, like)
+		default:
+			like := searchLike(term.Value)
+			where += ` AND (
+				LOWER(subject) LIKE ? ESCAPE '\' OR
+				LOWER(participants) LIKE ? ESCAPE '\' OR
+				EXISTS (
+					SELECT 1 FROM messages m WHERE m.thread_id = threads.id AND (
+						LOWER(m.from_name) LIKE ? ESCAPE '\' OR
+						LOWER(m.from_addr) LIKE ? ESCAPE '\' OR
+						LOWER(m.to_addrs) LIKE ? ESCAPE '\' OR
+						LOWER(m.cc_addrs) LIKE ? ESCAPE '\' OR
+						LOWER(m.bcc_addrs) LIKE ? ESCAPE '\' OR
+						LOWER(m.subject) LIKE ? ESCAPE '\' OR
+						LOWER(m.body_text) LIKE ? ESCAPE '\'
+					)
+				)
+			)`
+			args = append(args, like, like, like, like, like, like, like, like, like)
+		}
+	}
+	out, err := listThreads(s.db, where+` ORDER BY last_message_at DESC, id DESC`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("search threads: %w", err)
 	}
 	return out, nil
 }
 
+func searchLike(s string) string {
+	return "%" + escapeLike(strings.ToLower(strings.TrimSpace(s))) + "%"
+}
+
 func escapeLike(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
-const messageColumns = `id, thread_id, user_id, direction, message_id_header, in_reply_to, refs, from_name, from_addr, to_addrs, cc_addrs, subject, body_text, body_html, snippet, created_at, status, resend_id, error_text`
+const messageColumns = `id, thread_id, user_id, direction, message_id_header, in_reply_to, refs, from_name, from_addr, to_addrs, cc_addrs, bcc_addrs, subject, body_text, body_html, snippet, created_at, status, resend_id, error_text, delivery_status, delivery_error`
 
 func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 	var (
-		m       Message
-		to, cc  string
-		created int64
+		m           Message
+		to, cc, bcc string
+		created     int64
 	)
 	if err := row.Scan(&m.ID, &m.ThreadID, &m.UserID, &m.Direction, &m.MessageIDHeader,
-		&m.InReplyTo, &m.Refs, &m.FromName, &m.FromAddr, &to, &cc, &m.Subject,
-		&m.BodyText, &m.BodyHTML, &m.Snippet, &created, &m.Status, &m.ResendID, &m.ErrorText); err != nil {
+		&m.InReplyTo, &m.Refs, &m.FromName, &m.FromAddr, &to, &cc, &bcc, &m.Subject,
+		&m.BodyText, &m.BodyHTML, &m.Snippet, &created, &m.Status, &m.ResendID, &m.ErrorText,
+		&m.DeliveryStatus, &m.DeliveryError); err != nil {
 		return Message{}, err
 	}
 	m.ToAddrs = decodeList(to)
 	m.CCAddrs = decodeList(cc)
+	m.BCCAddrs = decodeList(bcc)
 	m.CreatedAt = fromUnix(created)
 	return m, nil
 }
@@ -207,6 +268,14 @@ func (s *Store) ListUserMessages(userID int64) ([]Message, error) {
 // MarkThreadRead clears a thread's unread count.
 func (s *Store) MarkThreadRead(threadID int64) error {
 	return markThread(s.db, `UPDATE threads SET unread_count = 0 WHERE id = ?`, threadID)
+}
+
+// MarkAllThreadsRead clears the unread count on every thread owned by userID.
+func (s *Store) MarkAllThreadsRead(userID int64) error {
+	if _, err := s.db.Exec(`UPDATE threads SET unread_count = 0 WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("mark all threads read: %w", err)
+	}
+	return nil
 }
 
 // MarkThreadUnread flags a thread as having unread mail.
@@ -286,12 +355,13 @@ func insertMessage(q dbtx, m Message) (Message, error) {
 	created := m.CreatedAt.Unix()
 	res, err := q.Exec(
 		`INSERT INTO messages (thread_id, user_id, direction, message_id_header, in_reply_to, refs,
-		   from_name, from_addr, to_addrs, cc_addrs, subject, body_text, body_html, snippet,
-		   created_at, status, resend_id, error_text)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   from_name, from_addr, to_addrs, cc_addrs, bcc_addrs, subject, body_text, body_html, snippet,
+		   created_at, status, resend_id, error_text, delivery_status, delivery_error)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ThreadID, m.UserID, m.Direction, m.MessageIDHeader, m.InReplyTo, m.Refs,
-		m.FromName, m.FromAddr, encodeList(m.ToAddrs), encodeList(m.CCAddrs), m.Subject,
+		m.FromName, m.FromAddr, encodeList(m.ToAddrs), encodeList(m.CCAddrs), encodeList(m.BCCAddrs), m.Subject,
 		m.BodyText, m.BodyHTML, m.Snippet, created, m.Status, m.ResendID, m.ErrorText,
+		m.DeliveryStatus, m.DeliveryError,
 	)
 	if err != nil {
 		if isForeignKeyErr(err) {

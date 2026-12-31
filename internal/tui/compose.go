@@ -1,8 +1,8 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -10,17 +10,30 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/sectersion/shmail/internal/mail"
 )
 
-var emailRe = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+const (
+	composeFocusTo = iota
+	composeFocusCC
+	composeFocusBCC
+	composeFocusSubject
+	composeFocusBody
+)
+
+var errBadAddress = errors.New("that doesn't look like an email address")
 
 type composeState struct {
-	mode     string // "new" or "reply"
+	mode     string // "new", "reply", "reply-all", or "forward"
 	threadID string
+	draftID  string
 	to       textinput.Model
+	cc       textinput.Model
+	bcc      textinput.Model
 	subject  textinput.Model
 	body     textarea.Model
-	focus    int // 0 to, 1 subject, 2 body
+	focus    int // 0 to, 1 cc, 2 bcc, 3 subject, 4 body
 	err      string
 	sending  bool
 
@@ -28,12 +41,55 @@ type composeState struct {
 	// the unchanged draft retries the stored message instead of duplicating it.
 	retryID      string
 	retryTo      string
+	retryCC      string
+	retryBCC     string
 	retrySubject string
 	retryBody    string
 }
 
-func (cs composeState) retryDraft(to, subject, body string) bool {
-	return cs.retryID != "" && cs.retryTo == to && cs.retrySubject == subject && cs.retryBody == body
+func (cs composeState) retryDraft(to, cc, bcc, subject, body string) bool {
+	return cs.retryID != "" && cs.retryTo == to && cs.retryCC == cc && cs.retryBCC == bcc &&
+		cs.retrySubject == subject && cs.retryBody == body
+}
+
+func parseRecipientList(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	addrs, err := mail.SplitAddressList(raw)
+	if err != nil {
+		return nil, errBadAddress
+	}
+	out := make([]string, 0, len(addrs))
+	seen := make(map[string]bool, len(addrs))
+	for _, a := range addrs {
+		addr := mail.NormalizeAddress(a.Addr)
+		if err := mail.ValidateAddress(addr); err != nil {
+			return nil, errBadAddress
+		}
+		if seen[addr] {
+			continue
+		}
+		seen[addr] = true
+		out = append(out, addr)
+	}
+	if len(out) == 0 {
+		return nil, errBadAddress
+	}
+	return out, nil
+}
+
+func composeDraftValues(cs composeState) (to, cc, bcc, subject, body string) {
+	norm := func(raw string) string {
+		addrs, err := parseRecipientList(raw)
+		if err != nil {
+			return strings.TrimSpace(raw)
+		}
+		return strings.Join(addrs, ", ")
+	}
+	return norm(cs.to.Value()), norm(cs.cc.Value()), norm(cs.bcc.Value()),
+		strings.TrimSpace(cs.subject.Value()), strings.TrimSpace(cs.body.Value())
 }
 
 func (m *Model) composeBoxWidth() int {
@@ -56,23 +112,23 @@ func (m *Model) composeInnerWidth() int {
 }
 
 func (m *Model) composeBodyHeight() int {
-	h := m.height - 18
-	if h > 10 {
-		h = 10
+	h := m.height - 21
+	if h > 9 {
+		h = 9
 	}
-	if h < 4 {
-		h = 4
+	if h < 3 {
+		h = 3
 	}
 	return h
 }
 
-// openCompose opens the compose modal in "new" or "reply" mode.
-func (m *Model) openCompose(mode string) tea.Cmd {
+func (m *Model) newComposeState(mode string) composeState {
 	st := m.styles
 	inner := m.composeInnerWidth()
-
-	to := newInput(st, "name@example.com", 120)
-	subject := newInput(st, "subject", 120)
+	to := newInput(st, "name@example.com", 240)
+	cc := newInput(st, "cc (optional)", 240)
+	bcc := newInput(st, "bcc (optional)", 240)
+	subject := newInput(st, "subject", 160)
 	body := textarea.New()
 	body.Prompt = ""
 	body.Placeholder = "write your message…"
@@ -81,34 +137,164 @@ func (m *Model) openCompose(mode string) tea.Cmd {
 	body.SetStyles(st.TextArea)
 	body.SetWidth(inner)
 	body.SetHeight(m.composeBodyHeight())
+	return composeState{mode: mode, to: to, cc: cc, bcc: bcc, subject: subject, body: body}
+}
 
-	cs := composeState{mode: mode, to: to, subject: subject, body: body}
+func composeHasContent(cs composeState) bool {
+	for _, v := range []string{cs.to.Value(), cs.cc.Value(), cs.bcc.Value(), cs.subject.Value(), cs.body.Value()} {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
 
-	if mode == "reply" {
+func composeDraftInfo(cs composeState) DraftInfo {
+	return DraftInfo{
+		ID:       cs.draftID,
+		Mode:     cs.mode,
+		ThreadID: cs.threadID,
+		To:       cs.to.Value(),
+		CC:       cs.cc.Value(),
+		BCC:      cs.bcc.Value(),
+		Subject:  cs.subject.Value(),
+		Body:     cs.body.Value(),
+	}
+}
+
+// openComposeDraft resumes a saved draft in the compose modal.
+func (m *Model) openComposeDraft(d DraftInfo) tea.Cmd {
+	cs := m.newComposeState(d.Mode)
+	if cs.mode == "" {
+		cs.mode = "new"
+	}
+	cs.threadID = d.ThreadID
+	cs.draftID = d.ID
+	cs.to.SetValue(d.To)
+	cs.cc.SetValue(d.CC)
+	cs.bcc.SetValue(d.BCC)
+	cs.subject.SetValue(d.Subject)
+	cs.body.SetValue(d.Body)
+	if strings.TrimSpace(d.Body) == "" {
+		cs.focus = composeFocusSubject
+	} else {
+		cs.focus = composeFocusBody
+	}
+	m.compose = cs
+	m.modal = modalCompose
+	return m.focusComposeField()
+}
+
+// openCompose opens the compose modal in "new", "reply", "reply-all", or
+// "forward" mode.
+func (m *Model) openCompose(mode string) tea.Cmd {
+	inner := m.composeInnerWidth()
+	cs := m.newComposeState(mode)
+
+	if mode == "reply" || mode == "reply-all" || mode == "forward" {
 		if i := m.selectedThreadIdx(); i >= 0 {
 			t := m.threads[i]
-			cs.threadID = t.ID
-			if t.IsSent() {
-				cs.to.SetValue(t.To)
-			} else {
-				cs.to.SetValue(t.FromEmail)
+			if mode == "reply" || mode == "reply-all" {
+				cs.threadID = t.ID
 			}
-			subj := t.Subject
-			if !strings.HasPrefix(strings.ToLower(subj), "re:") {
-				subj = "Re: " + subj
-			}
-			cs.subject.SetValue(subj)
 			if len(t.Messages) > 0 {
 				last := t.Messages[len(t.Messages)-1]
-				cs.body.SetValue(quoteLines(last, inner, 6))
+				self := strings.ToLower(m.account.Email)
+				outgoing := strings.EqualFold(last.FromEmail, m.account.Email)
+				switch mode {
+				case "reply":
+					if outgoing {
+						cs.to.SetValue(last.To)
+					} else {
+						cs.to.SetValue(last.FromEmail)
+					}
+					cs.subject.SetValue(replySubject(t.Subject))
+					cs.body.SetValue(quoteLines(last, inner, 6))
+					cs.focus = composeFocusBody
+				case "reply-all":
+					to := last.FromEmail
+					if outgoing {
+						to = last.To
+					}
+					cs.to.SetValue(to)
+					cc := replyAllCC(last, outgoing, self, to)
+					cs.cc.SetValue(strings.Join(cc, ", "))
+					cs.subject.SetValue(replySubject(t.Subject))
+					cs.body.SetValue(quoteLines(last, inner, 6))
+					cs.focus = composeFocusBody
+				case "forward":
+					cs.subject.SetValue(forwardSubject(t.Subject))
+					cs.body.SetValue(forwardText(t.Subject, last))
+					cs.focus = composeFocusTo
+				}
+			} else if mode != "forward" {
+				cs.subject.SetValue(replySubject(t.Subject))
 			}
-			cs.focus = 2
 		}
 	}
 
 	m.compose = cs
 	m.modal = modalCompose
 	return m.focusComposeField()
+}
+
+func replySubject(subject string) string {
+	s := strings.TrimSpace(subject)
+	if strings.HasPrefix(strings.ToLower(s), "re:") {
+		return s
+	}
+	return "Re: " + s
+}
+
+func forwardSubject(subject string) string {
+	s := strings.TrimSpace(subject)
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "fwd:") || strings.HasPrefix(low, "fw:") {
+		return s
+	}
+	return "Fwd: " + s
+}
+
+func addressField(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	addrs, err := mail.SplitAddressList(raw)
+	if err != nil {
+		return strings.Split(raw, ",")
+	}
+	out := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		out = append(out, mail.NormalizeAddress(a.Addr))
+	}
+	return out
+}
+
+func replyAllCC(last Message, outgoing bool, self, to string) []string {
+	var candidates []string
+	if outgoing {
+		candidates = append(candidates, addressField(last.CC)...)
+	} else {
+		candidates = append(candidates, addressField(last.To)...)
+		candidates = append(candidates, addressField(last.CC)...)
+	}
+	drop := map[string]bool{strings.ToLower(strings.TrimSpace(self)): true}
+	for _, addr := range addressField(to) {
+		drop[strings.ToLower(addr)] = true
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, addr := range candidates {
+		addr = strings.TrimSpace(addr)
+		key := strings.ToLower(addr)
+		if addr == "" || drop[key] || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, addr)
+	}
+	return out
 }
 
 func quoteLines(msg Message, width, maxLines int) string {
@@ -132,14 +318,42 @@ func quoteLines(msg Message, width, maxLines int) string {
 	return b.String()
 }
 
+func forwardText(subject string, msg Message) string {
+	var b strings.Builder
+	b.WriteString("---------- Forwarded message ---------\n")
+	b.WriteString("From: " + mail.FormatAddress(msg.FromName, msg.FromEmail) + "\n")
+	if msg.To != "" {
+		b.WriteString("To: " + msg.To + "\n")
+	}
+	if msg.CC != "" {
+		b.WriteString("Cc: " + msg.CC + "\n")
+	}
+	b.WriteString("Date: " + msg.Date + "\n")
+	b.WriteString("Subject: " + subject + "\n\n")
+	body := strings.TrimRight(msg.Body, "\n")
+	lines := strings.Split(body, "\n")
+	if len(lines) > 30 {
+		lines = append([]string{"…"}, lines[len(lines)-30:]...)
+	}
+	b.WriteString(strings.Join(lines, "\n"))
+	b.WriteString("\n\n")
+	return b.String()
+}
+
 func (m *Model) focusComposeField() tea.Cmd {
 	m.compose.to.Blur()
+	m.compose.cc.Blur()
+	m.compose.bcc.Blur()
 	m.compose.subject.Blur()
 	m.compose.body.Blur()
 	switch m.compose.focus {
-	case 0:
+	case composeFocusTo:
 		return m.compose.to.Focus()
-	case 1:
+	case composeFocusCC:
+		return m.compose.cc.Focus()
+	case composeFocusBCC:
+		return m.compose.bcc.Focus()
+	case composeFocusSubject:
 		return m.compose.subject.Focus()
 	default:
 		return m.compose.body.Focus()
@@ -156,69 +370,106 @@ func (m Model) updateComposeKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	switch k {
 	case "esc":
+		var save tea.Cmd
+		if m.liveInbox() && composeHasContent(*cs) {
+			save = m.saveDraftCmd(true)
+		}
 		m.modal = modalNone
 		m.compose = composeState{}
+		return m, save
+	case "ctrl+s":
+		if m.liveInbox() && composeHasContent(*cs) {
+			return m, m.saveDraftCmd(false)
+		}
 		return m, nil
 	case "ctrl+d":
 		return m.sendCompose()
 	case "tab":
-		cs.focus = (cs.focus + 1) % 3
+		cs.focus = (cs.focus + 1) % 5
 		cs.err = ""
 		return m, m.focusComposeField()
 	case "shift+tab":
-		cs.focus = (cs.focus + 2) % 3
+		cs.focus = (cs.focus + 4) % 5
 		cs.err = ""
 		return m, m.focusComposeField()
 	}
 
 	var cmd tea.Cmd
 	switch cs.focus {
-	case 0:
+	case composeFocusTo:
 		cs.to, cmd = cs.to.Update(msg)
-	case 1:
+	case composeFocusCC:
+		cs.cc, cmd = cs.cc.Update(msg)
+	case composeFocusBCC:
+		cs.bcc, cmd = cs.bcc.Update(msg)
+	case composeFocusSubject:
 		cs.subject, cmd = cs.subject.Update(msg)
 	default:
 		cs.body, cmd = cs.body.Update(msg)
 	}
 	cs.err = ""
+	if m.liveInbox() && composeHasContent(*cs) {
+		m.draftSeq++
+		return m, tea.Batch(cmd, draftTickCmd(m.draftSeq))
+	}
 	return m, cmd
 }
 
 func (m Model) sendCompose() (tea.Model, tea.Cmd) {
 	cs := &m.compose
-	to := strings.TrimSpace(cs.to.Value())
+	toRaw := strings.TrimSpace(cs.to.Value())
+	ccRaw := strings.TrimSpace(cs.cc.Value())
+	bccRaw := strings.TrimSpace(cs.bcc.Value())
 	subject := strings.TrimSpace(cs.subject.Value())
 	body := strings.TrimSpace(cs.body.Value())
 
+	toAddrs, err := parseRecipientList(toRaw)
 	switch {
-	case to == "":
+	case err != nil:
+		cs.err = err.Error()
+		cs.focus = composeFocusTo
+		return m, m.focusComposeField()
+	case len(toAddrs) == 0:
 		cs.err = "add a recipient"
-		cs.focus = 0
+		cs.focus = composeFocusTo
 		return m, m.focusComposeField()
-	case !emailRe.MatchString(to):
-		cs.err = "that doesn't look like an email address"
-		cs.focus = 0
+	}
+	ccAddrs, err := parseRecipientList(ccRaw)
+	if err != nil {
+		cs.err = "Cc: " + err.Error()
+		cs.focus = composeFocusCC
 		return m, m.focusComposeField()
+	}
+	bccAddrs, err := parseRecipientList(bccRaw)
+	if err != nil {
+		cs.err = "Bcc: " + err.Error()
+		cs.focus = composeFocusBCC
+		return m, m.focusComposeField()
+	}
+	switch {
 	case subject == "":
 		cs.err = "add a subject"
-		cs.focus = 1
+		cs.focus = composeFocusSubject
 		return m, m.focusComposeField()
 	case body == "":
 		cs.err = "write a message first"
-		cs.focus = 2
+		cs.focus = composeFocusBody
 		return m, m.focusComposeField()
 	}
 
+	to := strings.Join(toAddrs, ", ")
+	cc := strings.Join(ccAddrs, ", ")
+	bcc := strings.Join(bccAddrs, ", ")
 	cs.sending = true
 	cs.err = ""
 	m.busy = true
 	m.busyWhat = "send"
 	if m.liveInbox() {
 		retryID := ""
-		if cs.retryDraft(to, subject, body) {
+		if cs.retryDraft(to, cc, bcc, subject, body) {
 			retryID = cs.retryID
 		}
-		req := SendRequest{Mode: cs.mode, ThreadID: cs.threadID, To: to, Subject: subject, Body: body}
+		req := SendRequest{Mode: cs.mode, ThreadID: cs.threadID, To: to, CC: cc, BCC: bcc, Subject: subject, Body: body}
 		return m, tea.Batch(m.spinner.Tick, m.sendMailCmd(req, retryID))
 	}
 	done := tea.Tick(850*time.Millisecond, func(time.Time) tea.Msg {
@@ -226,6 +477,8 @@ func (m Model) sendCompose() (tea.Model, tea.Cmd) {
 			mode:     cs.mode,
 			threadID: cs.threadID,
 			to:       to,
+			cc:       cc,
+			bcc:      bcc,
 			subject:  subject,
 			body:     body,
 		}
@@ -244,11 +497,13 @@ func (m Model) finishSend(msg sendDoneMsg) Model {
 		FromName:  m.account.Username,
 		FromEmail: m.account.Email,
 		To:        msg.to,
+		CC:        msg.cc,
+		BCC:       msg.bcc,
 		Date:      date,
 		Body:      msg.body,
 	}
 
-	if msg.mode == "reply" {
+	if msg.mode == "reply" || msg.mode == "reply-all" {
 		for i := range m.threads {
 			if m.threads[i].ID == msg.threadID {
 				m.threads[i].Messages = append(m.threads[i].Messages, newMsg)
@@ -290,8 +545,13 @@ func (m Model) composeModalView() string {
 	inner := m.composeInnerWidth()
 
 	title := "New message"
-	if cs.mode == "reply" {
+	switch cs.mode {
+	case "reply":
 		title = "Reply"
+	case "reply-all":
+		title = "Reply all"
+	case "forward":
+		title = "Forward"
 	}
 
 	label := func(i int, name string) string {
@@ -306,6 +566,8 @@ func (m Model) composeModalView() string {
 		toW = 10
 	}
 	cs.to.SetWidth(toW)
+	cs.cc.SetWidth(toW)
+	cs.bcc.SetWidth(toW)
 	cs.subject.SetWidth(toW)
 	cs.body.SetWidth(toW)
 	cs.body.SetHeight(m.composeBodyHeight())
@@ -314,17 +576,21 @@ func (m Model) composeModalView() string {
 	b.WriteString(st.ModalTitle.Render(title))
 	b.WriteString("\n\n")
 
-	toLabel := label(0, "To")
-	subjLabel := label(1, "Subject")
-	b.WriteString("  " + toLabel + strings.Repeat(" ", max(1, 8-ansi.StringWidth("To"))) + cs.to.View() + "\n")
-	b.WriteString("  " + subjLabel + strings.Repeat(" ", max(1, 8-ansi.StringWidth("Subject"))) + cs.subject.View() + "\n\n")
+	field := func(i int, labelText, value string) {
+		lab := label(i, labelText)
+		pad := max(1, 8-ansi.StringWidth(labelText))
+		b.WriteString("  " + lab + strings.Repeat(" ", pad) + value + "\n")
+	}
+	field(composeFocusTo, "To", cs.to.View())
+	field(composeFocusCC, "Cc", cs.cc.View())
+	field(composeFocusBCC, "Bcc", cs.bcc.View())
+	field(composeFocusSubject, "Subject", cs.subject.View())
+	b.WriteString("\n")
 
-	b.WriteString("  " + label(2, "Message") + "\n")
+	b.WriteString("  " + label(composeFocusBody, "Message") + "\n")
 	for _, bl := range strings.Split(cs.body.View(), "\n") {
 		b.WriteString(strings.Repeat(" ", 10) + bl + "\n")
 	}
-	// remove the trailing newline added by the body loop; sections below
-	// append their own.
 	built := b.String()
 	built = strings.TrimSuffix(built, "\n")
 	b.Reset()
@@ -341,11 +607,19 @@ func (m Model) composeModalView() string {
 		b.WriteString("\n")
 	}
 	hint := "tab next field · ctrl+d send · esc cancel"
-	if cs.mode == "reply" {
+	switch cs.mode {
+	case "reply":
 		hint = "tab next field · ctrl+d send reply · esc cancel"
+	case "reply-all":
+		hint = "tab next field · ctrl+d send reply all · esc cancel"
+	case "forward":
+		hint = "tab next field · ctrl+d send forward · esc cancel"
 	}
-	if !cs.sending && cs.retryDraft(strings.TrimSpace(cs.to.Value()), strings.TrimSpace(cs.subject.Value()), strings.TrimSpace(cs.body.Value())) {
+	to, cc, bcc, subject, body := composeDraftValues(cs)
+	if !cs.sending && cs.retryDraft(to, cc, bcc, subject, body) {
 		hint = "tab next field · ctrl+d retry · esc cancel"
+	} else if cs.draftID != "" && m.liveInbox() {
+		hint += " · draft saved"
 	}
 	b.WriteString("  " + st.ModalHint.Render(hint))
 

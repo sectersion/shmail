@@ -208,6 +208,141 @@ func TestSendStoresAndDeliversThroughResend(t *testing.T) {
 	}
 }
 
+func TestSendCCBCCAndReplyAll(t *testing.T) {
+	rc := newResendCapture(t)
+	_, st, b := newOutboundBackend(t, rc, "re_live_key")
+
+	out, err := b.Send(tui.SendRequest{
+		Mode:    "new",
+		To:      "Maya@Chen.dev, arjun@patel.codes",
+		CC:      "friend@example.com",
+		BCC:     "Hidden@Example.com",
+		Subject: "hello all",
+		Body:    "hi",
+	})
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if out.To != "maya@chen.dev, arjun@patel.codes" {
+		t.Fatalf("outcome to = %q", out.To)
+	}
+	payload := rc.lastSend()
+	to, _ := payload["to"].([]any)
+	cc, _ := payload["cc"].([]any)
+	bcc, _ := payload["bcc"].([]any)
+	if len(to) != 2 || to[0] != "maya@chen.dev" || to[1] != "arjun@patel.codes" {
+		t.Fatalf("payload to = %v", payload["to"])
+	}
+	if len(cc) != 1 || cc[0] != "friend@example.com" {
+		t.Fatalf("payload cc = %v", payload["cc"])
+	}
+	if len(bcc) != 1 || bcc[0] != "hidden@example.com" {
+		t.Fatalf("payload bcc = %v", payload["bcc"])
+	}
+	msgs, err := st.ListUserMessages(b.user.ID)
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("ListUserMessages = %+v, %v", msgs, err)
+	}
+	if len(msgs[0].ToAddrs) != 2 || len(msgs[0].CCAddrs) != 1 || len(msgs[0].BCCAddrs) != 1 {
+		t.Fatalf("stored recipients = %+v", msgs[0])
+	}
+
+	// reply-all threads under the original and keeps the recipients.
+	reply, err := b.Send(tui.SendRequest{
+		Mode:     "reply-all",
+		ThreadID: out.ThreadID,
+		To:       "maya@chen.dev",
+		CC:       "arjun@patel.codes, friend@example.com",
+		Subject:  "Re: hello all",
+		Body:     "reply all",
+	})
+	if err != nil {
+		t.Fatalf("Send reply-all: %v", err)
+	}
+	if reply.ThreadID != out.ThreadID {
+		t.Fatalf("reply-all thread = %q, want %q", reply.ThreadID, out.ThreadID)
+	}
+	replyPayload := rc.lastSend()
+	headers, _ := replyPayload["headers"].(map[string]any)
+	if headers["In-Reply-To"] != "<email_1@resend.dev>" {
+		t.Fatalf("reply-all headers = %v", replyPayload["headers"])
+	}
+	ths, err := b.LoadThreads("")
+	if err != nil || len(ths) != 1 {
+		t.Fatalf("LoadThreads = %+v, %v", ths, err)
+	}
+	if len(ths[0].Messages) != 2 {
+		t.Fatalf("thread messages = %d, want 2", len(ths[0].Messages))
+	}
+	if ths[0].Messages[1].CC != "arjun@patel.codes, friend@example.com" {
+		t.Fatalf("loaded reply cc = %q", ths[0].Messages[1].CC)
+	}
+
+	// Invalid CC/BCC are rejected with a clear field error.
+	for _, tc := range []struct {
+		name string
+		req  tui.SendRequest
+		want string
+	}{
+		{"bad cc", tui.SendRequest{Mode: "new", To: "maya@chen.dev", CC: "nope", Subject: "s", Body: "b"}, "Cc:"},
+		{"bad bcc", tui.SendRequest{Mode: "new", To: "maya@chen.dev", BCC: "nope", Subject: "s", Body: "b"}, "Bcc:"},
+		{"empty to", tui.SendRequest{Mode: "new", To: " ", Subject: "s", Body: "b"}, "add a recipient"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := b.Send(tc.req); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestDraftsBackend(t *testing.T) {
+	_, _, b := newOutboundBackend(t, nil, "re_live_key")
+	saved, err := b.SaveDraft(tui.DraftInfo{Mode: "new", To: "maya@chen.dev", Subject: "hello", Body: "half"})
+	if err != nil || saved.ID == "" || saved.Updated.IsZero() {
+		t.Fatalf("SaveDraft insert = %+v, %v", saved, err)
+	}
+	saved.Body = "finished"
+	updated, err := b.SaveDraft(saved)
+	if err != nil || updated.ID != saved.ID || updated.Body != "finished" {
+		t.Fatalf("SaveDraft update = %+v, %v", updated, err)
+	}
+	list, err := b.ListDrafts()
+	if err != nil || len(list) != 1 || list[0].Body != "finished" || list[0].Subject != "hello" {
+		t.Fatalf("ListDrafts = %+v, %v", list, err)
+	}
+	if err := b.DeleteDraft(saved.ID); err != nil {
+		t.Fatalf("DeleteDraft: %v", err)
+	}
+	if err := b.DeleteDraft(saved.ID); err == nil || !strings.Contains(err.Error(), "already gone") {
+		t.Fatalf("DeleteDraft missing = %v", err)
+	}
+	// A draft whose row was deleted elsewhere is recreated instead of failing.
+	recreated, err := b.SaveDraft(saved)
+	if err != nil || recreated.ID == saved.ID || recreated.Body != "finished" {
+		t.Fatalf("SaveDraft recreate = %+v, %v", recreated, err)
+	}
+}
+
+func TestBlockSenderBackend(t *testing.T) {
+	_, st, b := newOutboundBackend(t, nil, "re_live_key")
+	if err := b.BlockSender("Maya@Chen.dev", true); err != nil {
+		t.Fatalf("BlockSender: %v", err)
+	}
+	if blocked, err := st.IsSenderBlocked(b.user.ID, "maya@chen.dev"); err != nil || !blocked {
+		t.Fatalf("blocked = %v, %v", blocked, err)
+	}
+	if err := b.BlockSender("maya@chen.dev", false); err != nil {
+		t.Fatalf("UnblockSender: %v", err)
+	}
+	if err := b.BlockSender("maya@chen.dev", false); err == nil || !strings.Contains(err.Error(), "isn't blocked") {
+		t.Fatalf("unblock missing = %v", err)
+	}
+	if err := b.BlockSender("not-an-email", true); err == nil || !strings.Contains(err.Error(), "email address") {
+		t.Fatalf("invalid block = %v", err)
+	}
+}
+
 func TestReplyThreadsUnderLastMessage(t *testing.T) {
 	rc := newResendCapture(t)
 	_, st, b := newOutboundBackend(t, rc, "re_live_key")

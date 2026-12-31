@@ -64,6 +64,14 @@ type eventData struct {
 	MessageID   string   `json:"message_id"`
 	Subject     string   `json:"subject"`
 	CreatedAt   string   `json:"created_at"`
+	Bounce      *struct {
+		Message string `json:"message"`
+		SubType string `json:"subType"`
+		Type    string `json:"type"`
+	} `json:"bounce"`
+	Failed *struct {
+		Reason string `json:"reason"`
+	} `json:"failed"`
 }
 
 func (d eventData) recipientAddrs() []string {
@@ -118,7 +126,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if evt.Type != "email.received" {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
+		h.handleDeliveryEvent(w, evt)
 		return
 	}
 	emailID := strings.TrimSpace(evt.Data.EmailID)
@@ -145,6 +153,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
 		return
 	}
+	if _, fromAddr := parseFrom(evt.Data.From); fromAddr != "" {
+		blocked, err := h.cfg.Store.IsSenderBlocked(user.ID, fromAddr)
+		if err != nil {
+			h.logger().Error("resend webhook blocklist check failed", "email_id", emailID, "err", err)
+			http.Error(w, "could not store email", http.StatusInternalServerError)
+			return
+		}
+		if blocked {
+			h.logger().Info("resend webhook ignored: sender blocked", "email_id", emailID, "user", user.Username)
+			writeJSON(w, http.StatusOK, map[string]string{"status": "blocked"})
+			return
+		}
+	}
 
 	if h.cfg.Mailer == nil || !h.cfg.Mailer.Configured() {
 		h.logger().Error("resend webhook cannot fetch body: RESEND_API_KEY is not configured", "email_id", emailID)
@@ -163,6 +184,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	inbound := h.buildInbound(user, emailID, evt.Data, fetched)
+	if inbound.FromAddr != "" {
+		blocked, err := h.cfg.Store.IsSenderBlocked(user.ID, inbound.FromAddr)
+		if err != nil {
+			h.logger().Error("resend webhook blocklist check failed", "email_id", emailID, "err", err)
+			http.Error(w, "could not store email", http.StatusInternalServerError)
+			return
+		}
+		if blocked {
+			h.logger().Info("resend webhook ignored: sender blocked", "email_id", emailID, "user", user.Username)
+			writeJSON(w, http.StatusOK, map[string]string{"status": "blocked"})
+			return
+		}
+	}
 	msg, th, err := h.cfg.Store.InsertInbound(inbound)
 	if errors.Is(err, store.ErrDuplicateMessage) {
 		h.logger().Info("resend webhook duplicate ignored", "email_id", emailID)
@@ -176,6 +210,77 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.logger().Info("stored received email", "email_id", emailID, "user", user.Username, "thread_id", th.ID, "message_id", msg.ID)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "received"})
+}
+
+// handleDeliveryEvent records Resend delivery events for outbound mail. The
+// same webhook endpoint can be subscribed to delivered, bounced, complained,
+// delivery_delayed, and failed events in addition to email.received.
+func (h *Handler) handleDeliveryEvent(w http.ResponseWriter, evt eventEnvelope) {
+	status, ok := deliveryStatus(evt.Type)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
+		return
+	}
+	emailID := strings.TrimSpace(evt.Data.EmailID)
+	if emailID == "" {
+		http.Error(w, "missing email_id", http.StatusBadRequest)
+		return
+	}
+	detail := deliveryDetail(evt.Data, status)
+	if err := h.cfg.Store.UpdateDelivery(emailID, status, detail); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			h.logger().Info("resend delivery event ignored: unknown email", "email_id", emailID, "type", evt.Type)
+			writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
+			return
+		}
+		h.logger().Error("resend delivery event store failed", "email_id", emailID, "type", evt.Type, "err", err)
+		http.Error(w, "could not store delivery event", http.StatusInternalServerError)
+		return
+	}
+	h.logger().Info("recorded delivery event", "email_id", emailID, "type", evt.Type, "status", status)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "recorded"})
+}
+
+func deliveryStatus(eventType string) (string, bool) {
+	switch eventType {
+	case "email.delivered":
+		return "delivered", true
+	case "email.bounced":
+		return "bounced", true
+	case "email.complained":
+		return "complained", true
+	case "email.delivery_delayed":
+		return "delayed", true
+	case "email.failed":
+		return "failed", true
+	default:
+		return "", false
+	}
+}
+
+func deliveryDetail(data eventData, status string) string {
+	switch status {
+	case "bounced":
+		if data.Bounce == nil {
+			return ""
+		}
+		parts := make([]string, 0, 2)
+		if msg := strings.TrimSpace(data.Bounce.Message); msg != "" {
+			parts = append(parts, msg)
+		}
+		kind := strings.TrimSpace(strings.TrimSpace(data.Bounce.Type) + " " + strings.TrimSpace(data.Bounce.SubType))
+		if kind != "" {
+			parts = append(parts, kind)
+		}
+		return mail.SanitizeText(strings.Join(parts, " — "))
+	case "failed":
+		if data.Failed == nil {
+			return ""
+		}
+		return mail.SanitizeText(strings.TrimSpace(data.Failed.Reason))
+	default:
+		return ""
+	}
 }
 
 func (h *Handler) resolveRecipient(addrs []string) (store.User, bool) {
@@ -224,6 +329,7 @@ func (h *Handler) buildInbound(user store.User, emailID string, evt eventData, f
 
 	toAddrs := normalizeAddrs(fetched.To, evt.To)
 	ccAddrs := normalizeAddrs(fetched.CC, evt.CC)
+	bccAddrs := normalizeAddrs(fetched.BCC, evt.BCC)
 
 	messageID := strings.TrimSpace(fetched.MessageID)
 	if messageID == "" {
@@ -251,6 +357,7 @@ func (h *Handler) buildInbound(user store.User, emailID string, evt eventData, f
 		FromAddr:        fromAddr,
 		ToAddrs:         toAddrs,
 		CCAddrs:         ccAddrs,
+		BCCAddrs:        bccAddrs,
 		Subject:         subject,
 		BodyText:        bodyText,
 		BodyHTML:        bodyHTML,

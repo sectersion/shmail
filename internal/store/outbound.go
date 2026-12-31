@@ -34,6 +34,7 @@ type OutboundRequest struct {
 	ThreadID  int64 // 0 creates a new thread
 	ToAddrs   []string
 	CCAddrs   []string
+	BCCAddrs  []string
 	Subject   string
 	BodyText  string
 	MessageID string
@@ -182,6 +183,7 @@ func (s *Store) ReserveOutbound(req OutboundRequest, limits SendLimits, now time
 		FromAddr:        req.FromAddr,
 		ToAddrs:         req.ToAddrs,
 		CCAddrs:         req.CCAddrs,
+		BCCAddrs:        req.BCCAddrs,
 		Subject:         req.Subject,
 		BodyText:        req.BodyText,
 		CreatedAt:       now,
@@ -227,6 +229,32 @@ func (s *Store) UpdateOutbound(id int64, status, resendID, messageIDHeader, erro
 	n, err := res.RowsAffected()
 	if err != nil {
 		return fmt.Errorf("update outbound: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// UpdateDelivery records a Resend delivery event for an outbound message
+// identified by its Resend email id. status is delivered, bounced,
+// complained, delayed, or failed. Unknown ids return ErrNotFound.
+func (s *Store) UpdateDelivery(resendID, status, detail string) error {
+	switch status {
+	case "delivered", "bounced", "complained", "delayed", "failed":
+	default:
+		return fmt.Errorf("update delivery: invalid status %q", status)
+	}
+	res, err := s.db.Exec(
+		`UPDATE messages SET delivery_status = ?, delivery_error = ? WHERE resend_id = ? AND direction = 'out'`,
+		status, detail, resendID,
+	)
+	if err != nil {
+		return fmt.Errorf("update delivery: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update delivery: %w", err)
 	}
 	if n == 0 {
 		return ErrNotFound

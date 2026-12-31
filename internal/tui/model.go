@@ -33,6 +33,9 @@ const (
 	modalInvite
 	modalCompose
 	modalCommand
+	modalRaw
+	modalContacts
+	modalDrafts
 	modalDisconnected
 )
 
@@ -74,6 +77,13 @@ type Model struct {
 	cmdError      string
 	inviteCode    string
 	inviteExpires time.Time
+	rawText       string
+	contacts      []Contact
+	draftSeq      int
+	drafts        []DraftInfo
+	draftSel      int
+	draftsLoaded  bool
+	draftsErr     string
 
 	sshKeys    []SSHKeyInfo
 	keysLoaded bool
@@ -226,6 +236,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case keysLoadedMsg:
 		return m.finishKeysLoaded(msg)
 
+	case blockResultMsg:
+		return m.finishBlockResult(msg)
+
+	case markAllReadMsg:
+		return m.finishMarkAllRead(msg)
+
+	case draftTickMsg:
+		if msg.seq != m.draftSeq || m.modal != modalCompose || !m.liveInbox() || !composeHasContent(m.compose) {
+			return m, nil
+		}
+		return m, m.saveDraftCmd(false)
+
+	case draftSavedMsg:
+		return m.finishDraftSaved(msg)
+
+	case draftsLoadedMsg:
+		return m.finishDraftsLoaded(msg)
+
+	case draftDeletedMsg:
+		return m.finishDraftDeleted(msg)
+
 	case tea.KeyPressMsg:
 		if m.screen == screenRegister {
 			nm, cmd := m.handleRegisterKey(msg)
@@ -241,6 +272,8 @@ func (m *Model) applyStylesToInputs() {
 	m.searchInput.SetStyles(st.Input)
 	m.cmdInput.SetStyles(st.Input)
 	m.compose.to.SetStyles(st.Input)
+	m.compose.cc.SetStyles(st.Input)
+	m.compose.bcc.SetStyles(st.Input)
 	m.compose.subject.SetStyles(st.Input)
 	m.compose.body.SetStyles(st.TextArea)
 	m.reg.invite.SetStyles(st.Input)
@@ -250,18 +283,9 @@ func (m *Model) applyStylesToInputs() {
 // ---------- threads ----------
 
 func (m Model) visibleIdx() []int {
-	q := strings.ToLower(strings.TrimSpace(m.query))
 	var idx []int
 	for i, t := range m.threads {
-		if q == "" {
-			idx = append(idx, i)
-			continue
-		}
-		hay := strings.ToLower(t.FromName + " " + t.FromEmail + " " + t.To + " " + t.Subject)
-		for _, msg := range t.Messages {
-			hay += " " + strings.ToLower(msg.Body)
-		}
-		if strings.Contains(hay, q) {
+		if m.matchesQuery(t, m.query) {
 			idx = append(idx, i)
 		}
 	}
@@ -397,7 +421,9 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case modalDisconnected:
 		m.modal = modalNone
 		return m, nil
-	case modalHelp, modalKeys, modalInvite:
+	case modalDrafts:
+		return m.updateDraftsKey(msg)
+	case modalHelp, modalKeys, modalInvite, modalRaw, modalContacts:
 		if k == "esc" || k == "?" || k == "q" || k == "enter" {
 			m.modal = modalNone
 		}
@@ -459,6 +485,18 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			cmd := m.openCompose("reply")
 			return m, cmd
 		}
+	case key.Matches(msg, m.keys.ReplyAll):
+		if m.selectedThreadIdx() >= 0 {
+			cmd := m.openCompose("reply-all")
+			return m, cmd
+		}
+	case key.Matches(msg, m.keys.Forward):
+		if m.selectedThreadIdx() >= 0 {
+			cmd := m.openCompose("forward")
+			return m, cmd
+		}
+	case key.Matches(msg, m.keys.NextUnread):
+		return m, m.jumpNextUnread()
 	case key.Matches(msg, m.keys.ToggleRead):
 		cmd := m.toggleUnread()
 		return m, tea.Batch(cmd, m.toastCmd())
@@ -531,6 +569,9 @@ func (m Model) View() tea.View {
 	v := tea.NewView(content)
 	v.AltScreen = true
 	v.WindowTitle = m.account.Email
+	if n := m.unreadCount(); n > 0 {
+		v.WindowTitle = fmt.Sprintf("%s (%d unread)", m.account.Email, n)
+	}
 	if m.screen == screenRegister {
 		domain := Domain
 		if m.regDomain != "" {
@@ -563,6 +604,12 @@ func (m Model) inboxView() string {
 		base = overlayCenter(base, m.composeModalView(), m.width, m.height)
 	case modalCommand:
 		base = overlayCenter(base, m.commandModalView(), m.width, m.height)
+	case modalRaw:
+		base = overlayCenter(base, m.rawModalView(), m.width, m.height)
+	case modalContacts:
+		base = overlayCenter(base, m.contactsModalView(), m.width, m.height)
+	case modalDrafts:
+		base = overlayCenter(base, m.draftsModalView(), m.width, m.height)
 	case modalDisconnected:
 		base = overlayCenter(base, m.disconnectedView(), m.width, m.height)
 	}
@@ -755,6 +802,16 @@ func (m Model) threadLines(t Thread, selected bool, width int) (string, string) 
 		case "queued":
 			when = "queued"
 		}
+		if t.Messages[n-1].Status == "sent" {
+			switch t.Messages[n-1].Delivery {
+			case "bounced", "failed":
+				when = t.Messages[n-1].Delivery
+				timeStyle = st.ErrorText
+			case "delayed":
+				when = "delayed"
+				timeStyle = st.WarnText
+			}
+		}
 	}
 	line1 := padBetween(left, timeStyle.Render(when), width)
 
@@ -909,7 +966,14 @@ func (m Model) previewContent(t Thread, width int) string {
 		b.WriteString(" ")
 		b.WriteString(st.PreviewAddr.Render("<" + msg.FromEmail + ">"))
 		b.WriteString("\n")
-		meta := "to " + msg.To + " · " + msg.Date
+		meta := "to " + msg.To
+		if msg.CC != "" {
+			meta += " · cc " + msg.CC
+		}
+		if msg.BCC != "" {
+			meta += " · bcc " + msg.BCC
+		}
+		meta += " · " + msg.Date
 		for _, ml := range strings.Split(st.PreviewTo.Width(width-2).Render(meta), "\n") {
 			b.WriteString("  " + ml + "\n")
 		}
@@ -924,6 +988,33 @@ func (m Model) previewContent(t Thread, width int) string {
 			line := "failed — " + reason + " · :retry to try again"
 			for _, sl := range strings.Split(st.ErrorText.Width(width-2).Render(line), "\n") {
 				b.WriteString("  " + sl + "\n")
+			}
+		}
+		if msg.Delivery != "" {
+			detail := strings.TrimSpace(msg.DeliveryError)
+			switch msg.Delivery {
+			case "delivered":
+				b.WriteString("  " + st.GreenText.Render("✓ delivered") + "\n")
+			case "bounced":
+				line := "bounced"
+				if detail != "" {
+					line += " — " + detail
+				}
+				for _, sl := range strings.Split(st.ErrorText.Width(width-2).Render(line), "\n") {
+					b.WriteString("  " + sl + "\n")
+				}
+			case "complained":
+				b.WriteString("  " + st.WarnText.Render("marked as spam by recipient") + "\n")
+			case "delayed":
+				b.WriteString("  " + st.WarnText.Render("delivery delayed — Resend is retrying") + "\n")
+			case "failed":
+				line := "delivery failed"
+				if detail != "" {
+					line += " — " + detail
+				}
+				for _, sl := range strings.Split(st.ErrorText.Width(width-2).Render(line), "\n") {
+					b.WriteString("  " + sl + "\n")
+				}
 			}
 		}
 		b.WriteString("\n")

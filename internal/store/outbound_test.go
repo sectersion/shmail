@@ -18,6 +18,45 @@ func outboundReq(userID int64, subject string) OutboundRequest {
 	}
 }
 
+func TestUpdateDeliveryAndBCC(t *testing.T) {
+	s := openTestStore(t)
+	uid := insertUser(t, s.DB(), "oliver", true)
+	now := time.Unix(1700000000, 0).UTC()
+	req := outboundReq(uid, "hello")
+	req.CCAddrs = []string{"arjun@patel.codes"}
+	req.BCCAddrs = []string{"hidden@example.com"}
+
+	msg, _, err := s.ReserveOutbound(req, SendLimits{}, now)
+	if err != nil {
+		t.Fatalf("ReserveOutbound: %v", err)
+	}
+	if err := s.UpdateOutbound(msg.ID, "sent", "email_delivery_1", "<m1@x.dev>", ""); err != nil {
+		t.Fatalf("UpdateOutbound: %v", err)
+	}
+	if err := s.UpdateDelivery("email_delivery_1", "bounced", "mailbox full — Permanent"); err != nil {
+		t.Fatalf("UpdateDelivery: %v", err)
+	}
+	got, err := s.LastThreadMessage(uid, msg.ThreadID)
+	if err != nil {
+		t.Fatalf("LastThreadMessage: %v", err)
+	}
+	if got.DeliveryStatus != "bounced" || got.DeliveryError != "mailbox full — Permanent" {
+		t.Fatalf("delivery = %q / %q", got.DeliveryStatus, got.DeliveryError)
+	}
+	if len(got.CCAddrs) != 1 || got.CCAddrs[0] != "arjun@patel.codes" {
+		t.Fatalf("cc = %v", got.CCAddrs)
+	}
+	if len(got.BCCAddrs) != 1 || got.BCCAddrs[0] != "hidden@example.com" {
+		t.Fatalf("bcc = %v", got.BCCAddrs)
+	}
+	if err := s.UpdateDelivery("email_missing", "delivered", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateDelivery unknown = %v, want ErrNotFound", err)
+	}
+	if err := s.UpdateDelivery("email_delivery_1", "bogus", ""); err == nil {
+		t.Fatal("UpdateDelivery should reject an invalid status")
+	}
+}
+
 func TestReserveOutboundAndUpdate(t *testing.T) {
 	s := openTestStore(t)
 	uid := insertUser(t, s.DB(), "oliver", true)

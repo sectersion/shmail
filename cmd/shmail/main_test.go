@@ -341,6 +341,8 @@ func TestComposeWithoutResendKeyShowsConfigError(t *testing.T) {
 	s.waitFor("New message")
 	s.send("friend@example.com")
 	s.send("\t")
+	s.send("\t")
+	s.send("\t")
 	s.send("hello over ssh")
 	s.send("\t")
 	s.send("hi from ssh")

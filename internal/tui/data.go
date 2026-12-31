@@ -22,14 +22,19 @@ type Account struct {
 // Message is one email inside a thread. Status is empty for received/lab
 // mail and "queued", "sent", or "failed" for outbound mail.
 type Message struct {
-	ID        string
-	FromName  string
-	FromEmail string
-	To        string
-	Date      string
-	Body      string
-	Status    string
-	Error     string
+	ID            string
+	FromName      string
+	FromEmail     string
+	To            string
+	CC            string
+	BCC           string
+	Date          string
+	Body          string
+	Status        string
+	Error         string
+	Delivery      string // delivered, bounced, complained, delayed, failed
+	DeliveryError string
+	Raw           string
 }
 
 // Thread is a conversation. Sent threads have To set; incoming threads do not.

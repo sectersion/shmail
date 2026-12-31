@@ -38,6 +38,7 @@ func TestSendRequestShape(t *testing.T) {
 		From:    "oliver <oliver@shmail.test>",
 		To:      []string{"maya@chen.dev"},
 		CC:      []string{"arjun@patel.codes"},
+		BCC:     []string{"hidden@example.com"},
 		Subject: "Re: hello",
 		Text:    "hi there",
 		Headers: map[string]string{
@@ -71,6 +72,10 @@ func TestSendRequestShape(t *testing.T) {
 	if len(cc) != 1 || cc[0] != "arjun@patel.codes" {
 		t.Fatalf("payload cc = %v", got["cc"])
 	}
+	bcc, _ := got["bcc"].([]any)
+	if len(bcc) != 1 || bcc[0] != "hidden@example.com" {
+		t.Fatalf("payload bcc = %v", got["bcc"])
+	}
 	headers, _ := got["headers"].(map[string]any)
 	if headers["In-Reply-To"] != "<msg1@shmail.test>" || headers["References"] != "<msg1@shmail.test>" {
 		t.Fatalf("payload headers = %v", got["headers"])
@@ -91,6 +96,9 @@ func TestSendWithoutHeadersOmitsField(t *testing.T) {
 	}
 	if _, ok := got["cc"]; ok {
 		t.Fatalf("cc should be omitted when empty, got %v", got["cc"])
+	}
+	if _, ok := got["bcc"]; ok {
+		t.Fatalf("bcc should be omitted when empty, got %v", got["bcc"])
 	}
 }
 

@@ -3,12 +3,15 @@ package tui
 import (
 	"crypto/rand"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/sectersion/shmail/internal/mail"
 )
 
 type toastExpiredMsg struct{ seq int }
@@ -19,6 +22,8 @@ type sendDoneMsg struct {
 	mode     string
 	threadID string
 	to       string
+	cc       string
+	bcc      string
 	subject  string
 	body     string
 }
@@ -380,6 +385,60 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 		m.modal = modalNone
 		cmd := m.openCompose("new")
 		return m, cmd
+	case "reply-all":
+		m.modal = modalNone
+		if m.selectedThreadIdx() < 0 {
+			m.toastNow("No conversation selected", true)
+			return m, m.toastCmd()
+		}
+		return m, m.openCompose("reply-all")
+	case "forward":
+		m.modal = modalNone
+		if m.selectedThreadIdx() < 0 {
+			m.toastNow("No conversation selected", true)
+			return m, m.toastCmd()
+		}
+		return m, m.openCompose("forward")
+	case "block", "unblock":
+		m.modal = modalNone
+		addr := ""
+		if len(fields) > 1 {
+			addr = strings.Join(fields[1:], " ")
+		}
+		return m.blockSender(addr, name == "block")
+	case "raw":
+		m.modal = modalNone
+		i := m.selectedThreadIdx()
+		if i < 0 || len(m.threads[i].Messages) == 0 {
+			m.toastNow("No message selected", true)
+			return m, m.toastCmd()
+		}
+		t := m.threads[i]
+		last := t.Messages[len(t.Messages)-1]
+		raw := last.Raw
+		if raw == "" {
+			raw = rawMessage(t, last)
+		}
+		m.rawText = raw
+		m.modal = modalRaw
+		return m, nil
+	case "read-all":
+		m.modal = modalNone
+		return m.markAllRead()
+	case "contacts":
+		m.modal = modalNone
+		return m.openContacts()
+	case "drafts":
+		m.modal = modalDrafts
+		m.draftSel = 0
+		m.draftsErr = ""
+		if m.liveInbox() {
+			m.draftsLoaded = false
+			return m, m.loadDraftsCmd()
+		}
+		m.draftsLoaded = true
+		m.drafts = nil
+		return m, nil
 	case "retry":
 		m.modal = modalNone
 		return m.retrySelectedFailed()
@@ -435,6 +494,217 @@ func (m Model) mailDomain() string {
 		return m.account.Email[i+1:]
 	}
 	return Domain
+}
+
+// ---------- raw ----------
+
+func rawMessage(t Thread, msg Message) string {
+	var b strings.Builder
+	add := func(k, v string) {
+		if strings.TrimSpace(v) != "" {
+			b.WriteString(k + ": " + v + "\n")
+		}
+	}
+	add("From", mail.FormatAddress(msg.FromName, msg.FromEmail))
+	add("To", msg.To)
+	add("Cc", msg.CC)
+	add("Bcc", msg.BCC)
+	add("Subject", t.Subject)
+	add("Date", msg.Date)
+	add("Status", msg.Status)
+	if msg.Delivery != "" {
+		detail := msg.Delivery
+		if msg.DeliveryError != "" {
+			detail += " — " + msg.DeliveryError
+		}
+		add("Delivery", detail)
+	}
+	add("Error", msg.Error)
+	if strings.TrimSpace(msg.Body) != "" {
+		b.WriteString("\n" + msg.Body)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func (m Model) rawModalView() string {
+	st := m.styles
+	w := 88
+	if m.width-6 < w {
+		w = m.width - 6
+	}
+	if w < 30 {
+		w = 30
+	}
+	inner := w - 6
+	maxLines := m.height - 10
+	if maxLines < 6 {
+		maxLines = 6
+	}
+	lines := strings.Split(m.rawText, "\n")
+	if len(lines) > maxLines {
+		lines = append(lines[:maxLines-1], "…")
+	}
+	var b strings.Builder
+	b.WriteString(st.ModalTitle.Render("Raw message"))
+	b.WriteString("\n\n")
+	for _, line := range lines {
+		b.WriteString(st.Body.Render(ansi.Truncate(line, inner, "…")))
+		b.WriteString("\n")
+	}
+	b.WriteString("\n")
+	b.WriteString(st.ModalHint.Render("esc close"))
+	return st.ModalBox.Width(w).Render(b.String())
+}
+
+// ---------- contacts ----------
+
+type Contact struct {
+	Name  string
+	Addr  string
+	Count int
+}
+
+func contactsFromThreads(threads []Thread, self string) []Contact {
+	self = strings.ToLower(strings.TrimSpace(self))
+	byAddr := map[string]*Contact{}
+	add := func(name, addr string) {
+		addr = strings.ToLower(strings.TrimSpace(addr))
+		if addr == "" || addr == self {
+			return
+		}
+		c := byAddr[addr]
+		if c == nil {
+			c = &Contact{Addr: addr}
+			byAddr[addr] = c
+		}
+		if name != "" {
+			c.Name = strings.TrimSpace(name)
+		}
+		c.Count++
+	}
+	for _, t := range threads {
+		for _, msg := range t.Messages {
+			add(msg.FromName, msg.FromEmail)
+			for _, field := range []string{msg.To, msg.CC, msg.BCC} {
+				for _, a := range addressField(field) {
+					add("", a)
+				}
+			}
+		}
+	}
+	out := make([]Contact, 0, len(byAddr))
+	for _, c := range byAddr {
+		out = append(out, *c)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].Addr < out[j].Addr
+	})
+	return out
+}
+
+func (m Model) contactsModalView() string {
+	st := m.styles
+	w := 68
+	if m.width-6 < w {
+		w = m.width - 6
+	}
+	if w < 30 {
+		w = 30
+	}
+	inner := w - 6
+	maxRows := m.height - 12
+	if maxRows < 3 {
+		maxRows = 3
+	}
+	var b strings.Builder
+	b.WriteString(st.ModalTitle.Render("Contacts"))
+	b.WriteString("  " + st.Dim.Render("· people you've mailed with") + "\n\n")
+	if len(m.contacts) == 0 {
+		b.WriteString(st.Dim.Render("No contacts yet — send or receive mail to build this list."))
+	} else {
+		for i, c := range m.contacts {
+			if i >= maxRows {
+				b.WriteString(st.Dim.Render(fmt.Sprintf("… and %d more", len(m.contacts)-maxRows)))
+				b.WriteString("\n")
+				break
+			}
+			line := st.IndigoText.Render(padRight(c.Addr, max(12, inner-18)))
+			if c.Name != "" {
+				line = st.Bold.Render(c.Name) + " " + st.Dim.Render("<"+c.Addr+">")
+			}
+			b.WriteString("  " + ansi.Truncate(line, inner-8, "…") + " " + st.Faint.Render(fmt.Sprintf("(%d)", c.Count)) + "\n")
+		}
+	}
+	b.WriteString("\n")
+	b.WriteString(st.ModalHint.Render("esc close"))
+	return st.ModalBox.Width(w).Render(b.String())
+}
+
+// ---------- drafts ----------
+
+func (m Model) draftsModalView() string {
+	st := m.styles
+	w := 72
+	if m.width-6 < w {
+		w = m.width - 6
+	}
+	if w < 30 {
+		w = 30
+	}
+	inner := w - 6
+	maxRows := m.height - 14
+	if maxRows < 3 {
+		maxRows = 3
+	}
+	var b strings.Builder
+	b.WriteString(st.ModalTitle.Render("Drafts"))
+	b.WriteString("  " + st.Dim.Render("· saved compose drafts") + "\n\n")
+	switch {
+	case !m.liveInbox():
+		b.WriteString(st.Dim.Render("Drafts are saved in live sessions."))
+	case !m.draftsLoaded && m.draftsErr == "":
+		b.WriteString(st.Dim.Render("loading drafts…"))
+	case m.draftsErr != "":
+		b.WriteString(st.ErrorText.Render(m.draftsErr))
+	case len(m.drafts) == 0:
+		b.WriteString(st.Dim.Render("No drafts yet — close a compose with esc and it's saved here."))
+	default:
+		sel := m.draftSel
+		if sel < 0 || sel >= len(m.drafts) {
+			sel = 0
+		}
+		for i, d := range m.drafts {
+			if i >= maxRows {
+				b.WriteString(st.Dim.Render(fmt.Sprintf("… and %d more", len(m.drafts)-maxRows)) + "\n")
+				break
+			}
+			subj := strings.TrimSpace(d.Subject)
+			if subj == "" {
+				subj = "(no subject)"
+			}
+			to := strings.TrimSpace(d.To)
+			if to == "" {
+				to = "(no recipient)"
+			}
+			when := FormatListTime(d.Updated, time.Now())
+			if i == sel {
+				b.WriteString(st.FuchsiaText.Bold(true).Render("› ") + st.SubjectSel.Render(ansi.Truncate(subj, inner-12, "…")) + " " + st.Time.Render(when) + "\n")
+			} else {
+				b.WriteString("  " + st.SubjectRead.Render(ansi.Truncate(subj, inner-12, "…")) + " " + st.Time.Render(when) + "\n")
+			}
+			b.WriteString("    " + st.Dim.Render("to "+ansi.Truncate(to, inner-6, "…")) + "\n")
+		}
+	}
+	b.WriteString("\n")
+	hint := "esc close"
+	if m.liveInbox() && len(m.drafts) > 0 {
+		hint = "↑/↓ move · enter resume · d delete · esc close"
+	}
+	b.WriteString(st.ModalHint.Render(hint))
+	return st.ModalBox.Width(w).Render(b.String())
 }
 
 // ---------- disconnected ----------

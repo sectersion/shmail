@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -29,13 +30,38 @@ type InboxBackend interface {
 	Send(req SendRequest) (SendOutcome, error)
 	// Retry resends a failed outbound message by its stored id.
 	Retry(messageID string) (SendOutcome, error)
+	// BlockSender adds or removes addr from the signed-in user's blocked list.
+	BlockSender(addr string, blocked bool) error
+	// MarkAllRead clears every unread count for the signed-in user.
+	MarkAllRead() error
+	// SaveDraft creates or updates a compose draft.
+	SaveDraft(d DraftInfo) (DraftInfo, error)
+	// ListDrafts returns the user's saved drafts, newest first.
+	ListDrafts() ([]DraftInfo, error)
+	// DeleteDraft removes a saved draft by its id.
+	DeleteDraft(id string) error
+}
+
+// DraftInfo is a saved compose draft.
+type DraftInfo struct {
+	ID       string
+	Mode     string
+	ThreadID string
+	To       string
+	CC       string
+	BCC      string
+	Subject  string
+	Body     string
+	Updated  time.Time
 }
 
 // SendRequest is a validated outbound message handed to the mail backend.
 type SendRequest struct {
-	Mode     string // "new" or "reply"
+	Mode     string // "new", "reply", "reply-all", or "forward"
 	ThreadID string
 	To       string
+	CC       string
+	BCC      string
 	Subject  string
 	Body     string
 }
@@ -88,6 +114,37 @@ type inviteMintedMsg struct {
 type keysLoadedMsg struct {
 	keys []SSHKeyInfo
 	err  error
+}
+
+type blockResultMsg struct {
+	addr    string
+	blocked bool
+	err     error
+}
+
+type markAllReadMsg struct {
+	err error
+}
+
+type draftTickMsg struct {
+	seq int
+}
+
+type draftSavedMsg struct {
+	seq    int
+	draft  DraftInfo
+	err    error
+	closed bool
+}
+
+type draftsLoadedMsg struct {
+	drafts []DraftInfo
+	err    error
+}
+
+type draftDeletedMsg struct {
+	id  string
+	err error
 }
 
 type sendResultMsg struct {
@@ -205,6 +262,239 @@ func (m Model) sendMailCmd(req SendRequest, retryID string) tea.Cmd {
 	}
 }
 
+func draftTickCmd(seq int) tea.Cmd {
+	return tea.Tick(900*time.Millisecond, func(time.Time) tea.Msg {
+		return draftTickMsg{seq: seq}
+	})
+}
+
+func (m Model) saveDraftCmd(closed bool) tea.Cmd {
+	backend := m.inboxBackend
+	if backend == nil {
+		return nil
+	}
+	draft := composeDraftInfo(m.compose)
+	seq := m.draftSeq
+	return func() tea.Msg {
+		saved, err := backend.SaveDraft(draft)
+		return draftSavedMsg{seq: seq, draft: saved, err: err, closed: closed}
+	}
+}
+
+func (m Model) finishDraftSaved(msg draftSavedMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		if msg.closed {
+			m.toastNow("Couldn't save draft", true)
+			return m, m.toastCmd()
+		}
+		return m, nil
+	}
+	if m.modal == modalCompose && msg.seq == m.draftSeq {
+		m.compose.draftID = msg.draft.ID
+	}
+	if msg.closed {
+		m.toastNow("Draft saved — :drafts to resume", false)
+		return m, m.toastCmd()
+	}
+	return m, nil
+}
+
+func (m Model) loadDraftsCmd() tea.Cmd {
+	backend := m.inboxBackend
+	if backend == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		drafts, err := backend.ListDrafts()
+		return draftsLoadedMsg{drafts: drafts, err: err}
+	}
+}
+
+func (m Model) finishDraftsLoaded(msg draftsLoadedMsg) (tea.Model, tea.Cmd) {
+	m.draftsLoaded = true
+	if msg.err != nil {
+		m.draftsErr = "couldn't load drafts — try :drafts again"
+		return m, nil
+	}
+	m.draftsErr = ""
+	m.drafts = msg.drafts
+	m.clampDraftSelection()
+	return m, nil
+}
+
+func (m *Model) clampDraftSelection() {
+	if len(m.drafts) == 0 {
+		m.draftSel = 0
+		return
+	}
+	if m.draftSel >= len(m.drafts) {
+		m.draftSel = len(m.drafts) - 1
+	}
+	if m.draftSel < 0 {
+		m.draftSel = 0
+	}
+}
+
+func (m Model) deleteDraftCmd(id string) tea.Cmd {
+	backend := m.inboxBackend
+	if backend == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		return draftDeletedMsg{id: id, err: backend.DeleteDraft(id)}
+	}
+}
+
+func (m Model) finishDraftDeleted(msg draftDeletedMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.toastNow("Couldn't delete that draft — try again", true)
+		return m, m.toastCmd()
+	}
+	for i, d := range m.drafts {
+		if d.ID == msg.id {
+			m.drafts = append(m.drafts[:i], m.drafts[i+1:]...)
+			break
+		}
+	}
+	m.clampDraftSelection()
+	m.toastNow("Draft deleted", false)
+	return m, m.toastCmd()
+}
+
+func (m Model) updateDraftsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc", "q":
+		m.modal = modalNone
+	case "up", "k":
+		if m.draftSel > 0 {
+			m.draftSel--
+		}
+	case "down", "j":
+		if m.draftSel < len(m.drafts)-1 {
+			m.draftSel++
+		}
+	case "enter":
+		if len(m.drafts) == 0 {
+			return m, nil
+		}
+		m.clampDraftSelection()
+		d := m.drafts[m.draftSel]
+		m.modal = modalNone
+		return m, m.openComposeDraft(d)
+	case "d", "delete":
+		if len(m.drafts) == 0 || !m.liveInbox() {
+			return m, nil
+		}
+		m.clampDraftSelection()
+		id := m.drafts[m.draftSel].ID
+		return m, m.deleteDraftCmd(id)
+	}
+	return m, nil
+}
+
+func (m Model) blockSenderCmd(addr string, blocked bool) tea.Cmd {
+	backend := m.inboxBackend
+	if backend == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		return blockResultMsg{addr: addr, blocked: blocked, err: backend.BlockSender(addr, blocked)}
+	}
+}
+
+// blockSender blocks or unblocks addr, defaulting to the selected incoming
+// thread's sender when addr is empty.
+func (m Model) blockSender(addr string, blocked bool) (tea.Model, tea.Cmd) {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		if i := m.selectedThreadIdx(); i >= 0 {
+			t := m.threads[i]
+			if t.IsSent() {
+				m.toastNow("Select an incoming thread or pass an address", true)
+				return m, m.toastCmd()
+			}
+			addr = t.FromEmail
+		}
+	}
+	if addr == "" {
+		m.toastNow("Select an incoming thread or pass an address", true)
+		return m, m.toastCmd()
+	}
+	if !m.liveInbox() {
+		if blocked {
+			m.toastNow("Blocked "+addr, false)
+		} else {
+			m.toastNow("Unblocked "+addr, false)
+		}
+		return m, m.toastCmd()
+	}
+	return m, m.blockSenderCmd(addr, blocked)
+}
+
+func (m Model) markAllRead() (tea.Model, tea.Cmd) {
+	if !m.liveInbox() {
+		for i := range m.threads {
+			m.threads[i].Unread = false
+		}
+		m.toastNow("All conversations marked read", false)
+		return m, m.toastCmd()
+	}
+	backend := m.inboxBackend
+	return m, func() tea.Msg {
+		return markAllReadMsg{err: backend.MarkAllRead()}
+	}
+}
+
+func (m Model) finishMarkAllRead(msg markAllReadMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.toastNow("Couldn't mark everything read — try again", true)
+		return m, m.toastCmd()
+	}
+	for i := range m.threads {
+		m.threads[i].Unread = false
+	}
+	m.refreshPreview()
+	m.toastNow("All conversations marked read", false)
+	return m, m.toastCmd()
+}
+
+func (m *Model) jumpNextUnread() tea.Cmd {
+	idx := m.visibleIdx()
+	if len(idx) == 0 {
+		return nil
+	}
+	for off := 1; off <= len(idx); off++ {
+		pos := (m.selected + off) % len(idx)
+		if m.threads[idx[pos]].Unread {
+			m.selected = pos
+			m.focus = focusList
+			m.refreshPreview()
+			return nil
+		}
+	}
+	m.toastNow("No unread conversations", false)
+	return m.toastCmd()
+}
+
+func (m Model) openContacts() (tea.Model, tea.Cmd) {
+	m.contacts = contactsFromThreads(m.threads, m.account.Email)
+	m.modal = modalContacts
+	return m, nil
+}
+
+func (m Model) finishBlockResult(msg blockResultMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.toastNow(msg.err.Error(), true)
+		return m, m.toastCmd()
+	}
+	if msg.blocked {
+		m.toastNow("Blocked "+msg.addr+" — future mail from them is ignored", false)
+	} else {
+		m.toastNow("Unblocked "+msg.addr, false)
+	}
+	return m, m.toastCmd()
+}
+
 // retryMailCmd retries a failed message from the command palette.
 func (m Model) retryMailCmd(messageID string) tea.Cmd {
 	backend := m.inboxBackend
@@ -239,27 +529,34 @@ func (m Model) finishSendResult(msg sendResultMsg) (tea.Model, tea.Cmd) {
 		if msg.outcome.MessageID != "" {
 			cs.retryID = msg.outcome.MessageID
 			cs.retryTo = msg.req.To
+			cs.retryCC = msg.req.CC
+			cs.retryBCC = msg.req.BCC
 			cs.retrySubject = msg.req.Subject
 			cs.retryBody = msg.req.Body
 		} else if msg.retry {
 			// The stored message is no longer retryable; the next ctrl+d
 			// sends the draft as a fresh message.
-			cs.retryID, cs.retryTo, cs.retrySubject, cs.retryBody = "", "", "", ""
+			cs.retryID, cs.retryTo, cs.retryCC, cs.retryBCC, cs.retrySubject, cs.retryBody = "", "", "", "", "", ""
 		}
 		return m, m.reloadThreadsCmd(m.query)
 	}
+	draftID := m.compose.draftID
 	m.modal = modalNone
 	m.compose = composeState{}
+	var delCmd tea.Cmd
+	if draftID != "" && m.liveInbox() {
+		delCmd = m.deleteDraftCmd(draftID)
+	}
 	m.toastNow("Sent to "+to, false)
-	if msg.req.Mode == "new" {
+	if msg.req.Mode == "new" || msg.req.Mode == "forward" {
 		m.query = ""
 		m.searchInput.SetValue("")
 		m.selected = 0
 		m.selectNewest = true
 		m.previewFor = ""
-		return m, tea.Batch(m.reloadThreadsCmd(""), m.toastCmd())
+		return m, tea.Batch(m.reloadThreadsCmd(""), delCmd, m.toastCmd())
 	}
-	return m, tea.Batch(m.reloadThreadsCmd(m.query), m.toastCmd())
+	return m, tea.Batch(m.reloadThreadsCmd(m.query), delCmd, m.toastCmd())
 }
 
 // selectedFailedMessage locates the newest failed message in the selected

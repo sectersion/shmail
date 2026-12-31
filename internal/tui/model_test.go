@@ -197,6 +197,8 @@ func TestComposeNewValidationAndSend(t *testing.T) {
 	m.compose.to.SetValue("")
 	m = typeText(t, m, "friend@example.com")
 	m, _ = press(t, m, "tab")
+	m, _ = press(t, m, "tab")
+	m, _ = press(t, m, "tab")
 	m = typeText(t, m, "hello from ssh")
 	m, _ = press(t, m, "tab")
 	m = typeText(t, m, "first line\nsecond line")
@@ -245,7 +247,7 @@ func TestComposeReply(t *testing.T) {
 	if body := m.compose.body.Value(); !strings.Contains(body, "> ") {
 		t.Fatalf("reply body should quote the last message, got %q", body)
 	}
-	if m.compose.focus != 2 {
+	if m.compose.focus != composeFocusBody {
 		t.Fatalf("reply focus = %d, want body", m.compose.focus)
 	}
 

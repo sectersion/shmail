@@ -34,6 +34,16 @@ type fakeInboxBackend struct {
 	mintCalls  int
 	sendCalls  []SendRequest
 	retryCalls []string
+	blockCalls []string
+	blockErr   error
+	markCalls  int
+	markErr    error
+
+	drafts       []DraftInfo
+	draftSaves   []DraftInfo
+	draftDeletes []string
+	draftErr     error
+	nextDraftID  int
 }
 
 func (f *fakeInboxBackend) Send(req SendRequest) (SendOutcome, error) {
@@ -70,6 +80,61 @@ func (f *fakeInboxBackend) Retry(messageID string) (SendOutcome, error) {
 		out.To = "maya@chen.dev"
 	}
 	return out, nil
+}
+
+func (f *fakeInboxBackend) BlockSender(addr string, blocked bool) error {
+	f.blockCalls = append(f.blockCalls, fmt.Sprintf("%s:%v", addr, blocked))
+	return f.blockErr
+}
+
+func (f *fakeInboxBackend) MarkAllRead() error {
+	f.markCalls++
+	return f.markErr
+}
+
+func (f *fakeInboxBackend) SaveDraft(d DraftInfo) (DraftInfo, error) {
+	f.draftSaves = append(f.draftSaves, d)
+	if f.draftErr != nil {
+		return DraftInfo{}, f.draftErr
+	}
+	if d.ID == "" {
+		f.nextDraftID++
+		d.ID = fmt.Sprintf("d%d", f.nextDraftID)
+	}
+	d.Updated = time.Now()
+	replaced := false
+	for i := range f.drafts {
+		if f.drafts[i].ID == d.ID {
+			f.drafts[i] = d
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		f.drafts = append([]DraftInfo{d}, f.drafts...)
+	}
+	return d, nil
+}
+
+func (f *fakeInboxBackend) ListDrafts() ([]DraftInfo, error) {
+	if f.draftErr != nil {
+		return nil, f.draftErr
+	}
+	return append([]DraftInfo(nil), f.drafts...), nil
+}
+
+func (f *fakeInboxBackend) DeleteDraft(id string) error {
+	f.draftDeletes = append(f.draftDeletes, id)
+	if f.draftErr != nil {
+		return f.draftErr
+	}
+	for i := range f.drafts {
+		if f.drafts[i].ID == id {
+			f.drafts = append(f.drafts[:i], f.drafts[i+1:]...)
+			return nil
+		}
+	}
+	return errors.New("that draft is already gone")
 }
 
 func (f *fakeInboxBackend) LoadThreads(query string) ([]Thread, error) {
@@ -508,6 +573,8 @@ func TestLiveInboxComposeSends(t *testing.T) {
 	}
 	m = typeText(t, m, "friend@example.com")
 	m, _ = press(t, m, "tab")
+	m, _ = press(t, m, "tab")
+	m, _ = press(t, m, "tab")
 	m = typeText(t, m, "hello over ssh")
 	m, _ = press(t, m, "tab")
 	m = typeText(t, m, "real mail now")
@@ -580,6 +647,8 @@ func TestLiveInboxSendFailureKeepsDraftAndRetries(t *testing.T) {
 	m := newLiveInbox(t, backend, liveAccount(true))
 	m, _ = press(t, m, "c")
 	m = typeText(t, m, "friend@example.com")
+	m, _ = press(t, m, "tab")
+	m, _ = press(t, m, "tab")
 	m, _ = press(t, m, "tab")
 	m = typeText(t, m, "hello")
 	m, _ = press(t, m, "tab")
@@ -661,6 +730,8 @@ func TestLiveInboxEditedDraftSendsNewMessage(t *testing.T) {
 	m := newLiveInbox(t, backend, liveAccount(true))
 	m, _ = press(t, m, "c")
 	m = typeText(t, m, "friend@example.com")
+	m, _ = press(t, m, "tab")
+	m, _ = press(t, m, "tab")
 	m, _ = press(t, m, "tab")
 	m = typeText(t, m, "hello")
 	m, _ = press(t, m, "tab")
@@ -807,7 +878,7 @@ func TestCommandAutocompleteOnEnter(t *testing.T) {
 	if got := names(matchingCommands("q")); len(got) < 2 || got[0] != "q" || got[1] != "qa" {
 		t.Fatalf("matchingCommands(q) = %v", got)
 	}
-	if got := names(matchingCommands("k")); len(got) != 1 || got[0] != "keys" {
+	if got := names(matchingCommands("k")); len(got) < 1 || got[0] != "keys" {
 		t.Fatalf("matchingCommands(k) = %v", got)
 	}
 	if got := resolveCommand("  inv  ", 0); got != "invite" {
@@ -949,5 +1020,298 @@ func TestLiveInboxPollReloadsSilently(t *testing.T) {
 	lab := newTestLab(120, 34)
 	if _, c := lab.Update(pollTickMsg{}); c != nil {
 		t.Fatal("lab poll tick should do nothing")
+	}
+}
+
+func TestLiveInboxComposeCCBCCAndMultipleRecipients(t *testing.T) {
+	backend := &fakeInboxBackend{threads: liveThreads()}
+	m := newLiveInbox(t, backend, liveAccount(true))
+
+	m, _ = press(t, m, "c")
+	m = typeText(t, m, "Maya@Chen.dev, arjun@patel.codes")
+	m, _ = press(t, m, "tab")
+	m = typeText(t, m, "friend@example.com")
+	m, _ = press(t, m, "tab")
+	m = typeText(t, m, "hidden@example.com")
+	m, _ = press(t, m, "tab")
+	m = typeText(t, m, "hello everyone")
+	m, _ = press(t, m, "tab")
+	m = typeText(t, m, "body text")
+	m, cmd := press(t, m, "ctrl+d")
+	if !m.compose.sending {
+		t.Fatalf("should be sending, err=%q", m.compose.err)
+	}
+	m = settleCmd(t, m, cmd)
+	if len(backend.sendCalls) != 1 {
+		t.Fatalf("send calls = %d", len(backend.sendCalls))
+	}
+	req := backend.sendCalls[0]
+	if req.To != "maya@chen.dev, arjun@patel.codes" || req.CC != "friend@example.com" || req.BCC != "hidden@example.com" {
+		t.Fatalf("send req = %+v", req)
+	}
+	if req.Subject != "hello everyone" || req.Body != "body text" {
+		t.Fatalf("send content = %+v", req)
+	}
+}
+
+func TestLiveInboxComposeRejectsBadCC(t *testing.T) {
+	backend := &fakeInboxBackend{threads: liveThreads()}
+	m := newLiveInbox(t, backend, liveAccount(true))
+	m, _ = press(t, m, "c")
+	m = typeText(t, m, "friend@example.com")
+	m, _ = press(t, m, "tab")
+	m = typeText(t, m, "not-an-email")
+	m, _ = press(t, m, "tab", "tab", "tab")
+	m = typeText(t, m, "hi")
+	m, _ = press(t, m, "tab")
+	m = typeText(t, m, "body")
+	m, _ = press(t, m, "ctrl+d")
+	if m.compose.sending || len(backend.sendCalls) != 0 {
+		t.Fatalf("bad Cc should not send: sending=%v calls=%d", m.compose.sending, len(backend.sendCalls))
+	}
+	if !strings.Contains(m.compose.err, "Cc:") || m.compose.focus != composeFocusCC {
+		t.Fatalf("err=%q focus=%d", m.compose.err, m.compose.focus)
+	}
+}
+
+func TestComposeReplyAllAndForward(t *testing.T) {
+	threads := []Thread{{
+		ID: "1", FromName: "Maya Chen", FromEmail: "maya@chen.dev", Subject: "ssh email demo", Time: "20m", Unread: true,
+		Messages: []Message{{
+			FromName: "Maya Chen", FromEmail: "maya@chen.dev",
+			To: "oliver@shmail.test, arjun@patel.codes", CC: "friend@example.com",
+			Date: "Dec 31, 2026 · 17:40", Body: "can I try it?",
+		}},
+	}}
+	backend := &fakeInboxBackend{threads: threads}
+	m := newLiveInbox(t, backend, liveAccount(true))
+
+	m, _ = press(t, m, "a")
+	if m.modal != modalCompose || m.compose.mode != "reply-all" {
+		t.Fatalf("reply-all modal=%v mode=%q", m.modal, m.compose.mode)
+	}
+	if got := m.compose.to.Value(); got != "maya@chen.dev" {
+		t.Fatalf("reply-all to = %q", got)
+	}
+	if got := m.compose.cc.Value(); got != "arjun@patel.codes, friend@example.com" {
+		t.Fatalf("reply-all cc = %q", got)
+	}
+	if got := m.compose.subject.Value(); got != "Re: ssh email demo" {
+		t.Fatalf("reply-all subject = %q", got)
+	}
+	if m.compose.focus != composeFocusBody || !strings.Contains(m.compose.body.Value(), "> ") {
+		t.Fatalf("reply-all focus=%d body=%q", m.compose.focus, m.compose.body.Value())
+	}
+	m, _ = press(t, m, "esc")
+
+	m, _ = press(t, m, "f")
+	if m.modal != modalCompose || m.compose.mode != "forward" {
+		t.Fatalf("forward modal=%v mode=%q", m.modal, m.compose.mode)
+	}
+	if m.compose.to.Value() != "" || m.compose.cc.Value() != "" || m.compose.bcc.Value() != "" {
+		t.Fatalf("forward recipients should be empty: to=%q cc=%q bcc=%q", m.compose.to.Value(), m.compose.cc.Value(), m.compose.bcc.Value())
+	}
+	if got := m.compose.subject.Value(); got != "Fwd: ssh email demo" {
+		t.Fatalf("forward subject = %q", got)
+	}
+	if body := m.compose.body.Value(); !strings.Contains(body, "Forwarded message") || !strings.Contains(body, "can I try it?") {
+		t.Fatalf("forward body = %q", body)
+	}
+	if m.compose.focus != composeFocusTo {
+		t.Fatalf("forward focus = %d, want to", m.compose.focus)
+	}
+	m = typeText(t, m, "friend@example.com")
+	m, cmd := press(t, m, "ctrl+d")
+	m = settleCmd(t, m, cmd)
+	if len(backend.sendCalls) != 1 || backend.sendCalls[0].Mode != "forward" || backend.sendCalls[0].ThreadID != "" {
+		t.Fatalf("forward send req = %+v", backend.sendCalls)
+	}
+	if backend.sendCalls[0].To != "friend@example.com" || backend.sendCalls[0].Subject != "Fwd: ssh email demo" {
+		t.Fatalf("forward send req = %+v", backend.sendCalls[0])
+	}
+}
+
+func TestLiveInboxBlockAndUnblock(t *testing.T) {
+	backend := &fakeInboxBackend{threads: liveThreads()}
+	m := newLiveInbox(t, backend, liveAccount(true))
+
+	// Selected thread is incoming from Maya.
+	m, cmd := press(t, m, ":", "b", "l", "o", "c", "k", "enter")
+	m = settleCmd(t, m, cmd)
+	if len(backend.blockCalls) != 1 || backend.blockCalls[0] != "maya@chen.dev:true" {
+		t.Fatalf("block calls = %v", backend.blockCalls)
+	}
+	if m.toastErr || !strings.Contains(m.toast, "Blocked maya@chen.dev") {
+		t.Fatalf("block toast = %q err=%v", m.toast, m.toastErr)
+	}
+
+	m, cmd = press(t, m, ":", "u", "n", "b", "l", "o", "c", "k", " ", "m", "a", "y", "a", "@", "c", "h", "e", "n", ".", "d", "e", "v", "enter")
+	m = settleCmd(t, m, cmd)
+	if len(backend.blockCalls) != 2 || backend.blockCalls[1] != "maya@chen.dev:false" {
+		t.Fatalf("unblock calls = %v", backend.blockCalls)
+	}
+
+	// Outgoing thread needs an explicit address.
+	m, _ = press(t, m, "j", ":", "b", "l", "o", "c", "k", "enter")
+	if !m.toastErr || !strings.Contains(m.toast, "Select an incoming thread") {
+		t.Fatalf("outgoing block toast = %q err=%v", m.toast, m.toastErr)
+	}
+}
+
+func TestDeliveryStatusRendering(t *testing.T) {
+	thread := Thread{
+		ID: "3", FromName: "oliver", FromEmail: "oliver@shmail.test", To: "friend@example.com",
+		Subject: "hello", Time: "18m",
+		Messages: []Message{{
+			ID: "m1", FromName: "oliver", FromEmail: "oliver@shmail.test", To: "friend@example.com",
+			Date: "Dec 31, 2026 · 18:00", Body: "hi", Status: "sent",
+			Delivery: "bounced", DeliveryError: "mailbox full",
+		}},
+	}
+	m := newTestLab(120, 34)
+	m.threads = []Thread{thread}
+	m.selected = 0
+	m.refreshPreview()
+	preview := ansi.Strip(m.previewContent(thread, 200))
+	if !strings.Contains(preview, "bounced — mailbox full") {
+		t.Fatalf("bounced detail missing:\n%s", preview)
+	}
+	if lines1, _ := m.threadLines(thread, false, 60); !strings.Contains(ansi.Strip(lines1), "bounced") {
+		t.Fatalf("list should show bounced, got %q", ansi.Strip(lines1))
+	}
+	thread.Messages[0].Delivery = "delivered"
+	thread.Messages[0].DeliveryError = ""
+	preview = ansi.Strip(m.previewContent(thread, 200))
+	if !strings.Contains(preview, "delivered") {
+		t.Fatalf("delivered missing:\n%s", preview)
+	}
+}
+
+func TestRawContactsAndMarkAllRead(t *testing.T) {
+	backend := &fakeInboxBackend{threads: liveThreads()}
+	m := newLiveInbox(t, backend, liveAccount(true))
+
+	m, _ = press(t, m, ":", "r", "a", "w", "enter")
+	if m.modal != modalRaw || !strings.Contains(m.rawText, "From: Maya Chen") || !strings.Contains(m.rawText, "Subject: Re: ssh email demo") {
+		t.Fatalf("raw modal=%v text=%q", m.modal, m.rawText)
+	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Raw message") {
+		t.Fatalf("raw modal view missing:\n%s", view)
+	}
+	m, _ = press(t, m, "esc")
+
+	m, _ = press(t, m, ":", "c", "o", "n", "t", "a", "c", "t", "s", "enter")
+	if m.modal != modalContacts {
+		t.Fatalf("contacts modal=%v", m.modal)
+	}
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "maya@chen.dev") || !strings.Contains(view, "arjun@patel.codes") {
+		t.Fatalf("contacts missing:\n%s", view)
+	}
+	for _, c := range m.contacts {
+		if c.Addr == "oliver@shmail.test" {
+			t.Fatalf("contacts should exclude self: %+v", m.contacts)
+		}
+	}
+	m, _ = press(t, m, "esc")
+
+	m, cmd := press(t, m, ":", "r", "e", "a", "d", "-", "a", "l", "l", "enter")
+	m = settleCmd(t, m, cmd)
+	if backend.markCalls != 1 || m.unreadCount() != 0 || m.toastErr {
+		t.Fatalf("read-all calls=%d unread=%d toast=%q err=%v", backend.markCalls, m.unreadCount(), m.toast, m.toastErr)
+	}
+}
+
+func TestLiveInboxDraftsSaveResumeSendDelete(t *testing.T) {
+	backend := &fakeInboxBackend{threads: liveThreads()}
+	m := newLiveInbox(t, backend, liveAccount(true))
+
+	m, _ = press(t, m, "c")
+	m = typeText(t, m, "friend@example.com")
+	m, _ = press(t, m, "tab", "tab", "tab")
+	m = typeText(t, m, "draft subject")
+	m, _ = press(t, m, "tab")
+	m = typeText(t, m, "half written")
+
+	// A debounced autosave tick stores the draft and assigns it an id.
+	nm, cmd := m.Update(draftTickMsg{seq: m.draftSeq})
+	m = settleCmd(t, nm.(Model), cmd)
+	if len(backend.draftSaves) != 1 || backend.draftSaves[0].Subject != "draft subject" || backend.draftSaves[0].Body != "half written" {
+		t.Fatalf("autosave calls = %+v", backend.draftSaves)
+	}
+	if m.compose.draftID == "" {
+		t.Fatalf("autosave should assign a draft id")
+	}
+
+	// Esc closes and saves immediately.
+	m, cmd = press(t, m, "esc")
+	m = settleCmd(t, m, cmd)
+	if m.modal != modalNone || len(backend.draftSaves) != 2 || !strings.Contains(m.toast, "Draft saved") {
+		t.Fatalf("after esc modal=%v saves=%d toast=%q", m.modal, len(backend.draftSaves), m.toast)
+	}
+
+	// :drafts lists it; enter resumes the same draft.
+	m, cmd = press(t, m, ":", "d", "r", "a", "f", "t", "s", "enter")
+	m = settleCmd(t, m, cmd)
+	if m.modal != modalDrafts || len(m.drafts) != 1 {
+		t.Fatalf("drafts modal=%v drafts=%+v", m.modal, m.drafts)
+	}
+	m, _ = press(t, m, "enter")
+	if m.modal != modalCompose || m.compose.subject.Value() != "draft subject" || m.compose.body.Value() != "half written" || m.compose.draftID == "" {
+		t.Fatalf("resumed compose = %+v", m.compose)
+	}
+
+	// Sending deletes the draft it came from.
+	m, cmd = press(t, m, "ctrl+d")
+	m = settleCmd(t, m, cmd)
+	if len(backend.sendCalls) != 1 || len(backend.draftDeletes) != 1 || backend.draftDeletes[0] == "" {
+		t.Fatalf("send calls=%d draft deletes=%v", len(backend.sendCalls), backend.draftDeletes)
+	}
+	if m.modal != modalNone || m.compose.mode != "" {
+		t.Fatalf("after send modal=%v compose=%+v", m.modal, m.compose)
+	}
+
+	// :drafts -> d deletes a draft without sending.
+	backend.drafts = []DraftInfo{{ID: "d9", Mode: "new", Subject: "throwaway", Updated: time.Now()}}
+	m, cmd = press(t, m, ":", "d", "r", "a", "f", "t", "s", "enter")
+	m = settleCmd(t, m, cmd)
+	m, cmd = press(t, m, "d")
+	m = settleCmd(t, m, cmd)
+	if len(backend.draftDeletes) != 2 || backend.draftDeletes[1] != "d9" || len(m.drafts) != 0 {
+		t.Fatalf("delete calls=%v drafts=%+v", backend.draftDeletes, m.drafts)
+	}
+}
+
+func TestNextUnread(t *testing.T) {
+	m := newTestLab(120, 34)
+	first := m.selectedThreadIdx()
+	if !m.threads[first].Unread {
+		t.Fatalf("first lab thread should be unread")
+	}
+	m, _ = press(t, m, "n")
+	next := m.selectedThreadIdx()
+	if next == first || !m.threads[next].Unread {
+		t.Fatalf("next unread selected %d (from %d), unread=%v", next, first, m.threads[next].Unread)
+	}
+}
+
+func TestLabSearchOperators(t *testing.T) {
+	m := newTestLab(120, 34)
+	if got := m.visibleIdx(); len(got) != len(m.threads) {
+		t.Fatalf("empty query visible = %d, want %d", len(got), len(m.threads))
+	}
+	m.query = "from:maya"
+	if got := m.visibleIdx(); len(got) != 1 || m.threads[got[0]].FromEmail != "maya@chen.dev" {
+		t.Fatalf("from:maya matched %v", got)
+	}
+	m.query = "is:unread"
+	for _, i := range m.visibleIdx() {
+		if !m.threads[i].Unread {
+			t.Fatalf("is:unread matched read thread %+v", m.threads[i])
+		}
+	}
+	m.query = "subject:invite"
+	if got := m.visibleIdx(); len(got) != 1 || !strings.Contains(m.threads[got[0]].Subject, "invite") {
+		t.Fatalf("subject:invite matched %v", got)
 	}
 }

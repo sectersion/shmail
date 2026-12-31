@@ -181,6 +181,101 @@ func TestSearchThreads(t *testing.T) {
 	}
 }
 
+func TestMarkAllThreadsRead(t *testing.T) {
+	s := openTestStore(t)
+	uid := insertUser(t, s.DB(), "oliver", true)
+	other := insertUser(t, s.DB(), "maya", false)
+	base := time.Unix(1700000000, 0).UTC()
+	for _, user := range []int64{uid, other} {
+		th, err := s.InsertThread(user, "hello", []string{"a@x.dev"}, base)
+		if err != nil {
+			t.Fatalf("InsertThread: %v", err)
+		}
+		if _, err := s.InsertMessage(Message{
+			ThreadID: th.ID, UserID: user, Direction: "in", FromAddr: "a@x.dev", ToAddrs: []string{"b@y.dev"},
+			Subject: "hello", BodyText: "hi", CreatedAt: base,
+		}); err != nil {
+			t.Fatalf("InsertMessage: %v", err)
+		}
+	}
+	if err := s.MarkAllThreadsRead(uid); err != nil {
+		t.Fatalf("MarkAllThreadsRead: %v", err)
+	}
+	threads, err := s.ListThreads(uid)
+	if err != nil || len(threads) != 1 || threads[0].UnreadCount != 0 {
+		t.Fatalf("owner threads = %+v, %v", threads, err)
+	}
+	otherThreads, err := s.ListThreads(other)
+	if err != nil || len(otherThreads) != 1 || otherThreads[0].UnreadCount != 1 {
+		t.Fatalf("other user threads = %+v, %v", otherThreads, err)
+	}
+}
+
+func TestSearchOperators(t *testing.T) {
+	s := openTestStore(t)
+	uid := insertUser(t, s.DB(), "oliver", true)
+	base := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
+
+	maya, err := s.InsertThread(uid, "Re: ssh email demo", []string{"oliver@x.dev", "maya@chen.dev"}, base)
+	if err != nil {
+		t.Fatalf("thread maya: %v", err)
+	}
+	if _, err := s.InsertMessage(Message{
+		ThreadID: maya.ID, UserID: uid, Direction: "in", FromName: "Maya Chen", FromAddr: "maya@chen.dev",
+		ToAddrs: []string{"oliver@x.dev"}, CCAddrs: []string{"arjun@patel.codes"}, Subject: "Re: ssh email demo",
+		BodyText: "can I try it?", CreatedAt: base,
+	}); err != nil {
+		t.Fatalf("msg maya: %v", err)
+	}
+
+	arjun, err := s.InsertThread(uid, "invite code for shmail", []string{"oliver@x.dev", "arjun@patel.codes"}, base.Add(-48*time.Hour))
+	if err != nil {
+		t.Fatalf("thread arjun: %v", err)
+	}
+	if _, err := s.InsertMessage(Message{
+		ThreadID: arjun.ID, UserID: uid, Direction: "out", FromName: "oliver", FromAddr: "oliver@x.dev",
+		ToAddrs: []string{"arjun@patel.codes"}, BCCAddrs: []string{"hidden@example.com"},
+		Subject: "invite code for shmail", BodyText: "got you covered", CreatedAt: base.Add(-48 * time.Hour),
+	}); err != nil {
+		t.Fatalf("msg arjun: %v", err)
+	}
+
+	tests := []struct {
+		name  string
+		query string
+		want  []int64
+	}{
+		{"from address", "from:maya@chen.dev", []int64{maya.ID}},
+		{"from quoted name", `from:"Maya Chen"`, []int64{maya.ID}},
+		{"from outgoing user", "from:oliver", []int64{arjun.ID}},
+		{"to recipient", "to:arjun@patel.codes", []int64{maya.ID, arjun.ID}},
+		{"to bcc", "to:hidden@example.com", []int64{arjun.ID}},
+		{"subject", "subject:invite", []int64{arjun.ID}},
+		{"is unread", "is:unread", []int64{maya.ID}},
+		{"is read", "is:read", []int64{arjun.ID}},
+		{"before date", "before:2026-01-09", []int64{arjun.ID}},
+		{"after date", "after:2026-01-09", []int64{maya.ID}},
+		{"operators combine with text", "from:maya is:unread ssh", []int64{maya.ID}},
+		{"conflicting operators", "from:maya is:read", nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := s.SearchThreads(uid, tc.query)
+			if err != nil {
+				t.Fatalf("SearchThreads(%q): %v", tc.query, err)
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("SearchThreads(%q) returned %d threads, want %d", tc.query, len(got), len(tc.want))
+			}
+			for i := range tc.want {
+				if got[i].ID != tc.want[i] {
+					t.Fatalf("SearchThreads(%q)[%d] = %d, want %d", tc.query, i, got[i].ID, tc.want[i])
+				}
+			}
+		})
+	}
+}
+
 func TestSeedDemoMail(t *testing.T) {
 	s := openTestStore(t)
 	uid := insertUser(t, s.DB(), "oliver", true)

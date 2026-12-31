@@ -87,14 +87,19 @@ func (b inboxBackend) LoadThreads(query string) ([]tui.Thread, error) {
 		}
 		for _, m := range smsgs {
 			ut.Messages = append(ut.Messages, tui.Message{
-				ID:        strconv.FormatInt(m.ID, 10),
-				FromName:  m.FromName,
-				FromEmail: m.FromAddr,
-				To:        strings.Join(m.ToAddrs, ", "),
-				Date:      tui.FormatMessageTime(m.CreatedAt),
-				Body:      m.BodyText,
-				Status:    m.Status,
-				Error:     m.ErrorText,
+				ID:            strconv.FormatInt(m.ID, 10),
+				FromName:      m.FromName,
+				FromEmail:     m.FromAddr,
+				To:            strings.Join(m.ToAddrs, ", "),
+				CC:            strings.Join(m.CCAddrs, ", "),
+				BCC:           strings.Join(m.BCCAddrs, ", "),
+				Date:          tui.FormatMessageTime(m.CreatedAt),
+				Body:          m.BodyText,
+				Status:        m.Status,
+				Error:         m.ErrorText,
+				Delivery:      m.DeliveryStatus,
+				DeliveryError: m.DeliveryError,
+				Raw:           rawMessageText(m),
 			})
 		}
 		out = append(out, ut)
@@ -156,9 +161,20 @@ func (b inboxBackend) Keys() ([]tui.SSHKeyInfo, error) {
 // Send stores the message as queued and delivers it through Resend. The
 // outbound From is always the signed-in user's own address.
 func (b inboxBackend) Send(req tui.SendRequest) (tui.SendOutcome, error) {
-	to := mail.NormalizeAddress(req.To)
-	if err := mail.ValidateAddress(to); err != nil {
-		return tui.SendOutcome{}, errors.New("that doesn't look like an email address")
+	toAddrs, err := parseRecipientField(req.To)
+	if err != nil {
+		return tui.SendOutcome{}, err
+	}
+	if len(toAddrs) == 0 {
+		return tui.SendOutcome{}, errors.New("add a recipient")
+	}
+	ccAddrs, err := parseRecipientField(req.CC)
+	if err != nil {
+		return tui.SendOutcome{}, errors.New("Cc: " + err.Error())
+	}
+	bccAddrs, err := parseRecipientField(req.BCC)
+	if err != nil {
+		return tui.SendOutcome{}, errors.New("Bcc: " + err.Error())
 	}
 	subject := strings.TrimSpace(req.Subject)
 	body := strings.TrimSpace(req.Body)
@@ -173,11 +189,13 @@ func (b inboxBackend) Send(req tui.SendRequest) (tui.SendOutcome, error) {
 		UserID:   b.user.ID,
 		FromName: b.user.Username,
 		FromAddr: b.email(),
-		ToAddrs:  []string{to},
+		ToAddrs:  toAddrs,
+		CCAddrs:  ccAddrs,
+		BCCAddrs: bccAddrs,
 		Subject:  subject,
 		BodyText: body,
 	}
-	if req.Mode == "reply" {
+	if req.Mode == "reply" || req.Mode == "reply-all" {
 		tid, err := strconv.ParseInt(req.ThreadID, 10, 64)
 		if err != nil {
 			return tui.SendOutcome{}, errors.New("that thread is gone — try :refresh")
@@ -213,7 +231,7 @@ func (b inboxBackend) Send(req tui.SendRequest) (tui.SendOutcome, error) {
 	out := tui.SendOutcome{
 		MessageID: strconv.FormatInt(msg.ID, 10),
 		ThreadID:  strconv.FormatInt(th.ID, 10),
-		To:        to,
+		To:        strings.Join(toAddrs, ", "),
 	}
 	if err := b.deliver(context.Background(), msg, outReq); err != nil {
 		return out, err
@@ -254,6 +272,7 @@ func (b inboxBackend) Retry(messageID string) (tui.SendOutcome, error) {
 		ThreadID:  m.ThreadID,
 		ToAddrs:   m.ToAddrs,
 		CCAddrs:   m.CCAddrs,
+		BCCAddrs:  m.BCCAddrs,
 		Subject:   m.Subject,
 		BodyText:  m.BodyText,
 		MessageID: m.MessageIDHeader,
@@ -272,6 +291,7 @@ func (b inboxBackend) deliver(ctx context.Context, msg store.Message, req store.
 		From:    mail.FormatAddress(req.FromName, req.FromAddr),
 		To:      req.ToAddrs,
 		CC:      req.CCAddrs,
+		BCC:     req.BCCAddrs,
 		Subject: req.Subject,
 		Text:    req.BodyText,
 	}
@@ -384,6 +404,179 @@ func friendlySendErr(err error) error {
 		}
 	}
 	return errors.New("couldn't reach Resend — try again")
+}
+
+// rawMessageText renders the stored headers and body text for :raw.
+func rawMessageText(m store.Message) string {
+	var b strings.Builder
+	add := func(k, v string) {
+		if strings.TrimSpace(v) != "" {
+			b.WriteString(k + ": " + v + "\n")
+		}
+	}
+	add("From", mail.FormatAddress(m.FromName, m.FromAddr))
+	add("To", strings.Join(m.ToAddrs, ", "))
+	add("Cc", strings.Join(m.CCAddrs, ", "))
+	add("Bcc", strings.Join(m.BCCAddrs, ", "))
+	add("Subject", m.Subject)
+	add("Date", m.CreatedAt.Local().Format(time.RFC1123Z))
+	add("Message-ID", m.MessageIDHeader)
+	add("In-Reply-To", m.InReplyTo)
+	add("References", m.Refs)
+	add("Status", m.Status)
+	if m.DeliveryStatus != "" {
+		delivery := m.DeliveryStatus
+		if m.DeliveryError != "" {
+			delivery += " — " + m.DeliveryError
+		}
+		add("Delivery", delivery)
+	}
+	add("Resend-ID", m.ResendID)
+	add("Error", m.ErrorText)
+	if strings.TrimSpace(m.BodyText) != "" {
+		b.WriteString("\n" + m.BodyText)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// parseRecipientField parses a comma-separated address list from compose,
+// normalizes every address, and rejects anything malformed.
+func parseRecipientField(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	addrs, err := mail.SplitAddressList(raw)
+	if err != nil {
+		return nil, errors.New("that doesn't look like an email address")
+	}
+	out := make([]string, 0, len(addrs))
+	seen := make(map[string]bool, len(addrs))
+	for _, a := range addrs {
+		addr := mail.NormalizeAddress(a.Addr)
+		if err := mail.ValidateAddress(addr); err != nil {
+			return nil, errors.New("that doesn't look like an email address")
+		}
+		if seen[addr] {
+			continue
+		}
+		seen[addr] = true
+		out = append(out, addr)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("that doesn't look like an email address")
+	}
+	return out, nil
+}
+
+// BlockSender adds or removes addr from the signed-in user's blocked list.
+func (b inboxBackend) BlockSender(addr string, blocked bool) error {
+	addr = mail.NormalizeAddress(addr)
+	if err := mail.ValidateAddress(addr); err != nil {
+		return errors.New("that doesn't look like an email address")
+	}
+	if blocked {
+		if err := b.st.BlockSender(b.user.ID, addr, time.Now()); err != nil {
+			return errors.New("couldn't block that sender — try again")
+		}
+		return nil
+	}
+	if err := b.st.UnblockSender(b.user.ID, addr); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errors.New("that sender isn't blocked")
+		}
+		return errors.New("couldn't unblock that sender — try again")
+	}
+	return nil
+}
+
+func draftInfoFromStore(d store.Draft) tui.DraftInfo {
+	return tui.DraftInfo{
+		ID:       strconv.FormatInt(d.ID, 10),
+		Mode:     d.Mode,
+		ThreadID: strconv.FormatInt(d.ThreadID, 10),
+		To:       d.To,
+		CC:       d.CC,
+		BCC:      d.BCC,
+		Subject:  d.Subject,
+		Body:     d.Body,
+		Updated:  d.UpdatedAt,
+	}
+}
+
+// SaveDraft creates or updates a compose draft for the signed-in user.
+func (b inboxBackend) SaveDraft(d tui.DraftInfo) (tui.DraftInfo, error) {
+	var id int64
+	if d.ID != "" {
+		parsed, err := strconv.ParseInt(d.ID, 10, 64)
+		if err != nil {
+			return tui.DraftInfo{}, errors.New("that draft is gone — try again")
+		}
+		id = parsed
+	}
+	var threadID int64
+	if d.ThreadID != "" {
+		if parsed, err := strconv.ParseInt(d.ThreadID, 10, 64); err == nil {
+			threadID = parsed
+		}
+	}
+	draft := store.Draft{
+		ID:       id,
+		UserID:   b.user.ID,
+		ThreadID: threadID,
+		Mode:     d.Mode,
+		To:       d.To,
+		CC:       d.CC,
+		BCC:      d.BCC,
+		Subject:  d.Subject,
+		Body:     d.Body,
+	}
+	saved, err := b.st.SaveDraft(draft, time.Now())
+	if errors.Is(err, store.ErrNotFound) && id != 0 {
+		// The draft was deleted elsewhere; save it as a fresh one.
+		draft.ID = 0
+		saved, err = b.st.SaveDraft(draft, time.Now())
+	}
+	if err != nil {
+		return tui.DraftInfo{}, errors.New("couldn't save draft")
+	}
+	return draftInfoFromStore(saved), nil
+}
+
+// ListDrafts returns the signed-in user's saved drafts, newest first.
+func (b inboxBackend) ListDrafts() ([]tui.DraftInfo, error) {
+	drafts, err := b.st.ListDrafts(b.user.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]tui.DraftInfo, 0, len(drafts))
+	for _, d := range drafts {
+		out = append(out, draftInfoFromStore(d))
+	}
+	return out, nil
+}
+
+// DeleteDraft removes a saved draft by its id.
+func (b inboxBackend) DeleteDraft(id string) error {
+	draftID, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return errors.New("that draft is already gone")
+	}
+	if err := b.st.DeleteDraft(b.user.ID, draftID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errors.New("that draft is already gone")
+		}
+		return errors.New("couldn't delete that draft — try again")
+	}
+	return nil
+}
+
+// MarkAllRead clears every unread count for the signed-in user.
+func (b inboxBackend) MarkAllRead() error {
+	if err := b.st.MarkAllThreadsRead(b.user.ID); err != nil {
+		return err
+	}
+	return nil
 }
 
 func keyTypeLabel(t string) string {

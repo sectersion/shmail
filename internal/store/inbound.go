@@ -21,6 +21,7 @@ type InboundRequest struct {
 	FromAddr        string
 	ToAddrs         []string
 	CCAddrs         []string
+	BCCAddrs        []string
 	Subject         string
 	BodyText        string
 	BodyHTML        string
@@ -169,6 +170,7 @@ func (s *Store) InsertInbound(req InboundRequest) (Message, Thread, error) {
 		FromAddr:        req.FromAddr,
 		ToAddrs:         req.ToAddrs,
 		CCAddrs:         req.CCAddrs,
+		BCCAddrs:        req.BCCAddrs,
 		Subject:         subject,
 		BodyText:        req.BodyText,
 		BodyHTML:        req.BodyHTML,

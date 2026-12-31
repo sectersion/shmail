@@ -64,6 +64,7 @@ type SendRequest struct {
 	From    string
 	To      []string
 	CC      []string
+	BCC     []string
 	Subject string
 	Text    string
 	Headers map[string]string
@@ -108,6 +109,7 @@ type sendPayload struct {
 	From    string            `json:"from"`
 	To      []string          `json:"to"`
 	CC      []string          `json:"cc,omitempty"`
+	BCC     []string          `json:"bcc,omitempty"`
 	Subject string            `json:"subject"`
 	Text    string            `json:"text"`
 	Headers map[string]string `json:"headers,omitempty"`
@@ -160,6 +162,7 @@ func (c *Client) Send(ctx context.Context, req SendRequest) (SendResult, error) 
 		From:    req.From,
 		To:      req.To,
 		CC:      req.CC,
+		BCC:     req.BCC,
 		Subject: req.Subject,
 		Text:    req.Text,
 		Headers: req.Headers,

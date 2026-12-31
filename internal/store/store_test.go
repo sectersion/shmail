@@ -35,7 +35,7 @@ func TestOpenAppliesMigrations(t *testing.T) {
 	s := openTestStore(t)
 	db := s.DB()
 
-	for _, table := range []string{"users", "ssh_keys", "invites", "threads", "messages", "schema_migrations"} {
+	for _, table := range []string{"users", "ssh_keys", "invites", "threads", "messages", "blocked_senders", "drafts", "schema_migrations"} {
 		var name string
 		err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&name)
 		if err != nil {
@@ -54,8 +54,8 @@ func TestOpenAppliesMigrations(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&applied); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if applied != 2 {
-		t.Fatalf("applied migrations = %d, want 2", applied)
+	if applied != 4 {
+		t.Fatalf("applied migrations = %d, want 4", applied)
 	}
 
 	var fk, journal string
@@ -94,8 +94,8 @@ func TestOpenReusesExistingDatabase(t *testing.T) {
 	if err := s2.DB().QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 2 {
-		t.Errorf("migrations after reopen = %d, want 2", count)
+	if count != 4 {
+		t.Errorf("migrations after reopen = %d, want 4", count)
 	}
 	var username string
 	if err := s2.DB().QueryRow(`SELECT username FROM users WHERE id = ?`, uid).Scan(&username); err != nil {
