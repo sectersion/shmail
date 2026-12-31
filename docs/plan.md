@@ -27,7 +27,7 @@ Built for **Hack Club Clanker** — open source, live link, ship by **January 15
 - **Send real email**: compose and reply in the TUI; delivered via Resend with DKIM for the domain.
 - **Threads**: replies grouped into conversations via `In-Reply-To`/`References` with a normalized-subject fallback; thread count shown in the list.
 - **One timeline**: incoming and outgoing threads share a single list (incoming shows `from:`, outgoing shows `to:`) — no folders in the MVP.
-- **TUI**: keyboard-first, vim bindings, `bubbles/help` menu, `:` command palette, account widget, Charm's lipgloss palette.
+- **TUI**: keyboard-first, vim bindings, `bubbles/help` menu, `:` command palette, account widget, custom Coolors palette (see TUI section).
 - **Try command**: `ssh register@shmail.vaultless.dev -p 2222` — the single public entry point, printed in the README and on the Clanker submission. (Bare port 22 would need a dedicated VPS; on Nest, port 2222 + IPv6 is the trade-off.)
 
 ## 2. Non-goals (deferred, on purpose)
@@ -170,14 +170,14 @@ func teaHandler(s ssh.Session) (tea.Model, []tea.ProgramOption) {
 
 Two interactive mockups live under `design/` (gitignored, local reference only): `tui-mockup.html` (inbox, reading pane, compose/reply, help, `:` command palette, search, SSH keys, `:invite`) and `register-mockup.html` (the full `ssh register@…` wizard: invite → username → done, with expired/used/taken states and the 15-minute countdown). Both are browser stand-ins for the Bubble Tea app — no mail is sent, no accounts are created, data is simulated.
 
-- **Layout**: account widget top-left (`oliver@shmail.vaultless.dev`, connection + unread count); a slim list header (`✉ all mail · n threads`); left column = threads (`from:` for incoming, `to:` for outgoing, subject, `(n)` thread count, unread dot, time); right = reading pane (headers + messages); `bubbles/help`-style key bar at the bottom.
+- **Layout**: account widget top-left (`oliver@shmail.vaultless.dev`, connection + unread count); a slim list header (`✉ all mail · n threads`); left column = threads (`from:` for incoming, `to:` for outgoing, subject, `(n)` thread count, unread dot, time); right = reading pane (headers + messages); `bubbles/help`-style key bar at the bottom. Keep chrome minimal: no top-right status/port label and no thread count in the footer (only the search match count appears there while searching).
 - **Keys**: `↑`/`k`, `↓`/`j`, `g`/`G`, `Enter` open, `Esc` back, `c` compose, `r` reply, `u` toggle read, `/` search, `:` command palette, `?` help, `q` quit.
 - **Commands**: `:compose`, `:refresh`, `:keys`, `:keys add` (enroll a backup key), `:invite` (owner only), `:help`, `:quit`.
 - **`:invite`**: owner-only; mints a single-use code valid for 15 minutes and shows it in a modal (`SH-7K2Q-9FMA`, "single use · expires in 15 minutes"). Non-owners get an "owner only" error in the command bar.
 - **Compose**: `bubbles/textinput` (To, Subject) + `bubbles/textarea` (body); `Tab` cycles fields, `Ctrl+D` sends, `Esc` cancels; validation, sending spinner, error banner.
 - **Help**: `bubbles/help` full view, driven by the same `key.Binding` map as the handlers.
 - **Register wizard** (`design/register-mockup.html`): shows the offered key (`ed25519 SHA256:…`) and a live 15-minute countdown; invite step rejects empty, malformed, expired, and already-used codes (`SH-7K2Q-9FMA` format) → username step with live validation, availability spinner, and a taken-name suggestion → success screen with the `ssh <user>@shmail.vaultless.dev` command, key added, invite used, and the backup-key reminder (`:keys add`).
-- **Colors** (Charm TUI, dark): indigo `#7571F9`, subtle indigo `#514DC1`, fuchsia `#EE6FF8`, cream `#FFFDF5`, green `#04B575`, red `#ED567A`, subtle `#5C5C5C`; logo = cream on `#5A56E0`.
+- **Colors** (Oliver's Coolors palette — Light Coral `#EF767A`, Baltic Blue `#456990`, Ocean Mist `#49BEAA`, Turquoise `#49DCB1`, Sunlit Clay `#EEB868`; every role has a light/dark adaptive tint or shade in `internal/tui/styles.go`): primary interactive (from:, links, keys) baltic `#8FB6D9` dark / `#3D6188` light; accent markers, unread dots, active labels turquoise `#49DCB1` / `#127E6C`; success/connected ocean mist `#49BEAA` / `#2A8C7B`; errors coral `#EF767A` / `#C9444B`; warnings clay `#EEB868` / `#A26A22`; ink `#EAF0F4` / `#1E2832`, dim `#8A9BAA` / `#5E6D7A`, selection `#1F3D52` / `#E4EEF0`, border `#2E4C61` / `#C2D2D9`; logo = cream `#F5F2EA` on baltic `#456990`.
 - **Safety**: strip ANSI/control characters from inbound mail before rendering (terminal escape injection); wrap and truncate long subjects.
 
 ## 4. Milestones (16 days to Jan 15, ~4 h target — plan for 6–8 h with buffer)

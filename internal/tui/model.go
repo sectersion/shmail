@@ -1,0 +1,943 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"charm.land/bubbles/v2/help"
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/textinput"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+type screen int
+
+const (
+	screenInbox screen = iota
+	screenRegister
+)
+
+type modalKind int
+
+const (
+	modalNone modalKind = iota
+	modalHelp
+	modalKeys
+	modalInvite
+	modalCompose
+	modalCommand
+	modalDisconnected
+)
+
+type focusKind int
+
+const (
+	focusList focusKind = iota
+	focusPreview
+)
+
+// Model is the UI lab: real Bubble Tea / Bubbles components over fake data.
+type Model struct {
+	styles Styles
+	keys   KeyMap
+	help   help.Model
+
+	width, height int
+	ready         bool
+
+	screen screen
+	focus  focusKind
+
+	account  Account
+	threads  []Thread
+	selected int
+	query    string
+
+	modal modalKind
+
+	viewport   viewport.Model
+	previewFor string
+
+	searching   bool
+	searchInput textinput.Model
+	cmdInput    textinput.Model
+	cmdError    string
+	inviteCode  string
+
+	compose composeState
+	reg     registerState
+
+	spinner  spinner.Model
+	busy     bool
+	busyWhat string
+
+	toast    string
+	toastErr bool
+	toastSeq int
+
+	uid int
+}
+
+// NewLab builds the fake-data UI lab model.
+func NewLab() Model {
+	st := NewStyles(true)
+	km := DefaultKeyMap()
+	h := help.New()
+	h.Styles = st.Help
+
+	sp := spinner.New(spinner.WithSpinner(spinner.MiniDot))
+	sp.Style = st.Spinner
+
+	m := Model{
+		styles:      st,
+		keys:        km,
+		help:        h,
+		screen:      screenInbox,
+		focus:       focusList,
+		account:     SeedAccount(),
+		threads:     SeedThreads(),
+		viewport:    viewport.New(viewport.WithWidth(60), viewport.WithHeight(20)),
+		searchInput: newSearchInput(st),
+		cmdInput:    newInput(st, "type a command…", 40),
+		spinner:     sp,
+		uid:         100,
+	}
+	return m
+}
+
+func newSearchInput(st Styles) textinput.Model {
+	ti := newInput(st, "search from, subject, body…", 80)
+	ti.Prompt = "/ "
+	return ti
+}
+
+func newInput(st Styles, placeholder string, limit int) textinput.Model {
+	ti := textinput.New()
+	ti.Prompt = ""
+	ti.Placeholder = placeholder
+	ti.CharLimit = limit
+	ti.SetStyles(st.Input)
+	return ti
+}
+
+// Init implements tea.Model.
+func (m Model) Init() tea.Cmd {
+	return tea.Batch(m.spinner.Tick, tea.RequestBackgroundColor)
+}
+
+// Update implements tea.Model.
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		m.ready = true
+		m.help.SetWidth(m.width)
+		m.layout()
+		return m, nil
+
+	case tea.BackgroundColorMsg:
+		m.styles = NewStyles(msg.IsDark())
+		m.help.Styles = m.styles.Help
+		m.spinner.Style = m.styles.Spinner
+		m.applyStylesToInputs()
+		m.layout()
+		return m, nil
+
+	case spinner.TickMsg:
+		if !m.busy {
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.spinner, cmd = m.spinner.Update(msg)
+		return m, cmd
+
+	case toastExpiredMsg:
+		if msg.seq == m.toastSeq {
+			m.toast = ""
+		}
+		return m, nil
+
+	case refreshDoneMsg:
+		m.busy = false
+		m.busyWhat = ""
+		m.toastNow("Inbox synced · no new mail", false)
+		return m, m.toastCmd()
+
+	case sendDoneMsg:
+		return m.finishSend(msg), m.toastCmd()
+
+	case registerCheckedMsg:
+		cmd := m.finishRegisterCheck(msg)
+		return m, cmd
+
+	case tea.KeyPressMsg:
+		if m.screen == screenRegister {
+			return m.handleRegisterKey(msg)
+		}
+		return m.handleInboxKey(msg)
+	}
+	return m, nil
+}
+
+func (m *Model) applyStylesToInputs() {
+	st := m.styles
+	m.searchInput.SetStyles(st.Input)
+	m.cmdInput.SetStyles(st.Input)
+	m.compose.to.SetStyles(st.Input)
+	m.compose.subject.SetStyles(st.Input)
+	m.compose.body.SetStyles(st.TextArea)
+	m.reg.invite.SetStyles(st.Input)
+	m.reg.username.SetStyles(st.Input)
+}
+
+// ---------- threads ----------
+
+func (m Model) visibleIdx() []int {
+	q := strings.ToLower(strings.TrimSpace(m.query))
+	var idx []int
+	for i, t := range m.threads {
+		if q == "" {
+			idx = append(idx, i)
+			continue
+		}
+		hay := strings.ToLower(t.FromName + " " + t.FromEmail + " " + t.To + " " + t.Subject)
+		for _, msg := range t.Messages {
+			hay += " " + strings.ToLower(msg.Body)
+		}
+		if strings.Contains(hay, q) {
+			idx = append(idx, i)
+		}
+	}
+	return idx
+}
+
+func (m Model) selectedThreadIdx() int {
+	idx := m.visibleIdx()
+	if len(idx) == 0 {
+		return -1
+	}
+	if m.selected < 0 {
+		return idx[0]
+	}
+	if m.selected >= len(idx) {
+		return idx[len(idx)-1]
+	}
+	return idx[m.selected]
+}
+
+func (m Model) unreadCount() int {
+	n := 0
+	for _, t := range m.threads {
+		if t.Unread {
+			n++
+		}
+	}
+	return n
+}
+
+func (m Model) clampSelection() {
+	n := len(m.visibleIdx())
+	if n == 0 {
+		m.selected = 0
+		return
+	}
+	if m.selected >= n {
+		m.selected = n - 1
+	}
+	if m.selected < 0 {
+		m.selected = 0
+	}
+}
+
+func (m *Model) moveSelection(delta int) {
+	n := len(m.visibleIdx())
+	if n == 0 {
+		return
+	}
+	next := m.selected + delta
+	if next < 0 {
+		next = 0
+	}
+	if next >= n {
+		next = n - 1
+	}
+	m.selected = next
+	m.focus = focusList
+	m.refreshPreview()
+}
+
+func (m *Model) jumpSelection(last bool) {
+	n := len(m.visibleIdx())
+	if n == 0 {
+		return
+	}
+	if last {
+		m.selected = n - 1
+	} else {
+		m.selected = 0
+	}
+	m.focus = focusList
+	m.refreshPreview()
+}
+
+func (m *Model) openSelected() {
+	i := m.selectedThreadIdx()
+	if i < 0 {
+		return
+	}
+	m.threads[i].Unread = false
+	m.focus = focusPreview
+	m.refreshPreview()
+	m.viewport.GotoTop()
+}
+
+func (m *Model) toggleUnread() {
+	i := m.selectedThreadIdx()
+	if i < 0 {
+		return
+	}
+	m.threads[i].Unread = !m.threads[i].Unread
+	if m.threads[i].Unread {
+		m.toastNow("Marked unread", false)
+	} else {
+		m.toastNow("Marked read", false)
+	}
+}
+
+// ---------- toast ----------
+
+func (m *Model) toastNow(text string, isErr bool) {
+	m.toastSeq++
+	m.toast = text
+	m.toastErr = isErr
+}
+
+func (m Model) toastCmd() tea.Cmd {
+	seq := m.toastSeq
+	return tea.Tick(2600*time.Millisecond, func(time.Time) tea.Msg {
+		return toastExpiredMsg{seq: seq}
+	})
+}
+
+// ---------- inbox keys ----------
+
+func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	k := msg.String()
+	if k == "ctrl+c" {
+		return m, tea.Quit
+	}
+
+	switch m.modal {
+	case modalDisconnected:
+		m.modal = modalNone
+		return m, nil
+	case modalHelp, modalKeys, modalInvite:
+		if k == "esc" || k == "?" || k == "q" || k == "enter" {
+			m.modal = modalNone
+		}
+		return m, nil
+	case modalCompose:
+		return m.updateComposeKey(msg)
+	case modalCommand:
+		return m.updateCommandKey(msg)
+	}
+
+	if m.searching {
+		switch k {
+		case "esc":
+			m.searching = false
+			m.searchInput.Blur()
+			m.query = ""
+			m.searchInput.SetValue("")
+			m.selected = 0
+			m.refreshPreview()
+			return m, nil
+		case "enter":
+			m.searching = false
+			m.searchInput.Blur()
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.searchInput, cmd = m.searchInput.Update(msg)
+		m.query = m.searchInput.Value()
+		m.selected = 0
+		m.clampSelection()
+		m.refreshPreview()
+		return m, cmd
+	}
+
+	switch {
+	case key.Matches(msg, m.keys.Help):
+		m.modal = modalHelp
+	case k == ":":
+		m.openCommand()
+		return m, m.cmdInput.Focus()
+	case key.Matches(msg, m.keys.Search):
+		m.searching = true
+		m.searchInput.SetValue("")
+		m.query = ""
+		m.selected = 0
+		m.refreshPreview()
+		return m, m.searchInput.Focus()
+	case key.Matches(msg, m.keys.Compose):
+		cmd := m.openCompose("new")
+		return m, cmd
+	case key.Matches(msg, m.keys.Reply):
+		if m.selectedThreadIdx() >= 0 {
+			cmd := m.openCompose("reply")
+			return m, cmd
+		}
+	case key.Matches(msg, m.keys.ToggleRead):
+		m.toggleUnread()
+		return m, m.toastCmd()
+	case key.Matches(msg, m.keys.Open):
+		m.openSelected()
+	case key.Matches(msg, m.keys.Back):
+		if m.query != "" {
+			m.query = ""
+			m.searchInput.SetValue("")
+			m.selected = 0
+			m.refreshPreview()
+		} else if m.focus == focusPreview {
+			m.focus = focusList
+		}
+	case key.Matches(msg, m.keys.Top):
+		if m.focus == focusPreview {
+			m.viewport.GotoTop()
+		} else {
+			m.jumpSelection(false)
+		}
+	case key.Matches(msg, m.keys.Bottom):
+		if m.focus == focusPreview {
+			m.viewport.GotoBottom()
+		} else {
+			m.jumpSelection(true)
+		}
+	case key.Matches(msg, m.keys.Up):
+		if m.focus == focusPreview {
+			m.viewport.ScrollUp(1)
+		} else {
+			m.moveSelection(-1)
+		}
+	case key.Matches(msg, m.keys.Down):
+		if m.focus == focusPreview {
+			m.viewport.ScrollDown(1)
+		} else {
+			m.moveSelection(1)
+		}
+	case key.Matches(msg, m.keys.Quit):
+		m.modal = modalDisconnected
+	}
+	return m, nil
+}
+
+// ---------- view ----------
+
+// View implements tea.Model.
+func (m Model) View() tea.View {
+	content := "loading…"
+	if m.ready {
+		if m.screen == screenRegister {
+			content = m.registerView()
+		} else {
+			content = m.inboxView()
+		}
+	}
+	v := tea.NewView(content)
+	v.AltScreen = true
+	v.WindowTitle = m.account.Email
+	return v
+}
+
+func (m Model) inboxView() string {
+	header := m.headerView()
+	mainH := m.mainHeight()
+	main := m.listPaneView(m.listWidth(), mainH)
+	if m.previewWidth() > 0 {
+		sep := strings.TrimSuffix(strings.Repeat(m.styles.Faint.Render("│")+"\n", mainH), "\n")
+		main = lipgloss.JoinHorizontal(lipgloss.Top, main, sep, m.previewPaneView(m.previewWidth(), mainH))
+	}
+	bottom := m.bottomView()
+	base := lipgloss.JoinVertical(lipgloss.Left, header, main, bottom)
+
+	switch m.modal {
+	case modalHelp:
+		base = overlayCenter(base, m.helpModalView(), m.width, m.height)
+	case modalKeys:
+		base = overlayCenter(base, m.keysModalView(), m.width, m.height)
+	case modalInvite:
+		base = overlayCenter(base, m.inviteModalView(), m.width, m.height)
+	case modalCompose:
+		base = overlayCenter(base, m.composeModalView(), m.width, m.height)
+	case modalCommand:
+		base = overlayCenter(base, m.commandModalView(), m.width, m.height)
+	case modalDisconnected:
+		base = overlayCenter(base, m.disconnectedView(), m.width, m.height)
+	}
+
+	if m.toast != "" {
+		box := m.toastView()
+		bw := lipgloss.Width(box)
+		bh := lipgloss.Height(box)
+		x := m.width - bw - 2
+		y := m.height - bh - 3
+		if x < 0 {
+			x = 0
+		}
+		if y < 0 {
+			y = 0
+		}
+		base = overlayAt(base, box, x, y)
+	}
+	return base
+}
+
+func (m Model) headerHeight() int { return 4 }
+
+func (m Model) mainHeight() int {
+	h := m.height - m.headerHeight() - 2
+	if h < 5 {
+		h = 5
+	}
+	return h
+}
+
+func (m Model) listWidth() int {
+	if m.width < 76 {
+		return m.width
+	}
+	w := m.width * 42 / 100
+	if w < 34 {
+		w = 34
+	}
+	if w > 64 {
+		w = 64
+	}
+	if m.width-w-1 < 24 {
+		w = m.width - 25
+	}
+	return w
+}
+
+func (m Model) previewWidth() int {
+	if m.width < 76 {
+		return 0
+	}
+	return m.width - m.listWidth() - 1
+}
+
+func (m Model) headerView() string {
+	st := m.styles
+	status := st.GreenText.Render("●") + " " + st.Dim.Render("connected")
+	if m.busy && m.busyWhat == "refresh" {
+		status = st.Spinner.Render(m.spinner.View()) + " " + st.Dim.Render("syncing…")
+	}
+	line1 := st.Logo.Render("shmail") + " " + st.AccountEmail.Render(m.account.Email)
+	line2 := status +
+		" " + st.Dim.Render("·") + " " + st.Dim.Render(fmt.Sprintf("%d unread", m.unreadCount())) +
+		" " + st.Dim.Render("·") + " " + st.IndigoText.Render(KeyType) + " " + st.Dim.Render(KeyFP)
+	box := st.AccountBox.Render(line1 + "\n" + line2)
+
+	return m.padLines(box, m.width)
+}
+
+func (m Model) listPaneView(width, height int) string {
+	st := m.styles
+	idx := m.visibleIdx()
+	m.clampSelection()
+	innerW := width - 2
+	if innerW < 10 {
+		innerW = 10
+	}
+
+	head := st.ListHeader.Render("✉ all mail") + " " + st.Dim.Render(fmt.Sprintf("· %d thread%s", len(m.threads), plural(len(m.threads))))
+	if m.query != "" {
+		head += "  " + st.FuchsiaText.Render("/"+m.query)
+	}
+
+	visibleRows := (height - 1) / 2
+	if visibleRows < 1 {
+		visibleRows = 1
+	}
+	start := 0
+	if m.selected >= visibleRows {
+		start = m.selected - visibleRows + 1
+	}
+	if start+visibleRows > len(idx) {
+		start = len(idx) - visibleRows
+	}
+	if start < 0 {
+		start = 0
+	}
+
+	lines := make([]string, 0, height)
+	lines = append(lines, m.paneLine(head, width))
+
+	if len(idx) == 0 {
+		empty := st.Dim.Render("No messages match “" + m.query + "” — press esc to clear search")
+		lines = append(lines, m.paneLine("", width), m.paneLine(empty, width))
+	} else {
+		for row := start; row < len(idx) && row < start+visibleRows; row++ {
+			t := m.threads[idx[row]]
+			selected := row == m.selected
+			l1, l2 := m.threadLines(t, selected, innerW)
+			style := lipgloss.NewStyle()
+			if selected {
+				style = st.RowSelected
+			}
+			lines = append(lines, style.Width(width).Render(" "+l1+" "))
+			lines = append(lines, style.Width(width).Render(" "+l2+" "))
+		}
+	}
+	for len(lines) < height {
+		lines = append(lines, m.paneLine("", width))
+	}
+	if len(lines) > height {
+		lines = lines[:height]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m Model) paneLine(content string, width int) string {
+	inner := width - 2
+	if inner < 1 {
+		inner = 1
+	}
+	return lipgloss.NewStyle().Width(width).Render(" " + padRight(content, inner) + " ")
+}
+
+func (m Model) threadLines(t Thread, selected bool, width int) (string, string) {
+	st := m.styles
+	who, addr := "from", t.FromEmail
+	if t.IsSent() {
+		who, addr = "to", t.To
+	}
+
+	marker := " "
+	if selected {
+		marker = st.Marker.Render("›")
+	}
+	dot := " "
+	if t.Unread {
+		dot = st.Dot.Render("●")
+	}
+	fromStyle := st.FromRead
+	if t.Unread {
+		fromStyle = st.FromUnread
+	}
+	left := marker + " " + dot + " " + fromStyle.Render(who+": "+addr)
+	if n := len(t.Messages); n > 1 {
+		left += " " + st.Count.Render(fmt.Sprintf("(%d)", n))
+	}
+	timeStyle := st.Time
+	if t.Unread {
+		timeStyle = st.TimeUnread
+	}
+	line1 := padBetween(left, timeStyle.Render(t.Time), width)
+
+	subjectStyle := st.SubjectRead
+	if selected {
+		subjectStyle = st.SubjectSel
+	} else if t.Unread {
+		subjectStyle = st.SubjectUnread
+	}
+	subj := subjectStyle.Render(t.Subject)
+	snippet := st.Snippet.Render(" — " + t.Snippet())
+	line2 := ansi.Truncate("  "+subj+snippet, width, "…")
+	if w := ansi.StringWidth(line2); w < width {
+		line2 += strings.Repeat(" ", width-w)
+	}
+	return padRight(line1, width), line2
+}
+
+func (m Model) previewPaneView(width, height int) string {
+	st := m.styles
+	innerW := width - 4
+	innerH := height - 2
+	if innerW < 10 {
+		innerW = 10
+	}
+	if innerH < 1 {
+		innerH = 1
+	}
+	m.viewport.SetWidth(innerW)
+	m.viewport.SetHeight(innerH)
+
+	lines := make([]string, 0, height)
+	lines = append(lines, strings.Repeat(" ", width))
+	vpLines := strings.Split(m.viewport.View(), "\n")
+	for i := 0; i < innerH; i++ {
+		line := ""
+		if i < len(vpLines) {
+			line = vpLines[i]
+		}
+		lines = append(lines, "  "+padRight(line, innerW)+"  ")
+	}
+	lines = append(lines, strings.Repeat(" ", width))
+	if len(lines) > height {
+		lines = lines[:height]
+	}
+	_ = st
+	return strings.Join(lines, "\n")
+}
+
+func (m Model) bottomView() string {
+	st := m.styles
+	rule := st.Faint.Render(strings.Repeat("─", m.width))
+	var left, right string
+	if m.searching {
+		left = m.searchInput.View()
+		hint := "type to filter · enter keep · esc clear"
+		if m.query != "" {
+			n := len(m.visibleIdx())
+			hint = fmt.Sprintf("%d match%s · enter keep · esc clear", n, pluralS(n))
+		}
+		right = st.Faint.Render(hint)
+	} else {
+		bindings := m.keys.ShortHelp()
+		if m.focus == focusPreview {
+			bindings = m.keys.PreviewHelp()
+		}
+		left = m.help.ShortHelpView(bindings)
+	}
+	inner := m.width - 2
+	if inner < 1 {
+		inner = 1
+	}
+	var line string
+	if rightW := ansi.StringWidth(right); rightW > 0 && rightW+8 < inner {
+		left = ansi.Truncate(left, inner-rightW-2, "…")
+		gap := inner - ansi.StringWidth(left) - rightW
+		if gap < 1 {
+			gap = 1
+		}
+		line = " " + left + strings.Repeat(" ", gap) + right + " "
+	} else {
+		left = ansi.Truncate(left, inner, "…")
+		line = " " + left + strings.Repeat(" ", inner-ansi.StringWidth(left)) + " "
+	}
+	return rule + "\n" + line
+}
+
+// layout recomputes viewport dimensions and preview content after resizes.
+func (m *Model) layout() {
+	m.clampSelection()
+	m.refreshPreview()
+}
+
+// refreshPreview rebuilds the reading-pane viewport from the selected thread.
+func (m *Model) refreshPreview() {
+	if m.width < 76 || m.height == 0 {
+		return
+	}
+	innerW := m.previewWidth() - 4
+	innerH := m.mainHeight() - 2
+	if innerW < 10 {
+		innerW = 10
+	}
+	if innerH < 1 {
+		innerH = 1
+	}
+	m.viewport.SetWidth(innerW)
+	m.viewport.SetHeight(innerH)
+
+	i := m.selectedThreadIdx()
+	if i < 0 {
+		m.viewport.SetContent(m.styles.Dim.Render("No conversation selected"))
+		m.previewFor = ""
+		return
+	}
+	t := m.threads[i]
+	m.viewport.SetContent(m.previewContent(t, innerW))
+	if m.previewFor != t.ID {
+		m.viewport.GotoTop()
+		m.previewFor = t.ID
+	}
+}
+
+func (m Model) previewContent(t Thread, width int) string {
+	st := m.styles
+	var b strings.Builder
+
+	b.WriteString(st.PreviewSubject.Width(width).Render(t.Subject))
+	b.WriteString("\n\n")
+
+	for i, msg := range t.Messages {
+		if i > 0 {
+			sep := fmt.Sprintf("─── %d of %d ───", i+1, len(t.Messages))
+			b.WriteString(st.Separator.Render(centerIn(sep, width)))
+			b.WriteString("\n\n")
+		}
+		initial := "?"
+		name := msg.FromName
+		if name == "" {
+			name = msg.FromEmail
+		}
+		if name != "" {
+			initial = strings.ToUpper(string([]rune(name)[0]))
+		}
+		b.WriteString(st.Avatar.Render(initial))
+		b.WriteString(" ")
+		b.WriteString(st.PreviewFrom.Render(msg.FromName))
+		b.WriteString(" ")
+		b.WriteString(st.PreviewAddr.Render("<" + msg.FromEmail + ">"))
+		b.WriteString("\n")
+		meta := "to " + msg.To + " · " + msg.Date
+		for _, ml := range strings.Split(st.PreviewTo.Width(width-2).Render(meta), "\n") {
+			b.WriteString("  " + ml + "\n")
+		}
+		b.WriteString("\n")
+
+		lines := strings.Split(msg.Body, "\n")
+		for i := 0; i < len(lines); {
+			trimmed := strings.TrimSpace(lines[i])
+			if trimmed == "" {
+				b.WriteString("\n")
+				i++
+				continue
+			}
+			if strings.HasPrefix(trimmed, ">") {
+				var parts []string
+				for i < len(lines) {
+					t := strings.TrimSpace(lines[i])
+					if !strings.HasPrefix(t, ">") {
+						break
+					}
+					parts = append(parts, strings.TrimSpace(strings.TrimPrefix(t, ">")))
+					i++
+				}
+				quote := "> " + strings.Join(parts, " ")
+				b.WriteString(st.PreviewQuote.Width(width).Render(quote))
+				b.WriteString("\n")
+				continue
+			}
+			var parts []string
+			for i < len(lines) {
+				t := strings.TrimSpace(lines[i])
+				if t == "" || strings.HasPrefix(t, ">") {
+					break
+				}
+				parts = append(parts, t)
+				i++
+			}
+			b.WriteString(st.PreviewBody.Width(width).Render(strings.Join(parts, " ")))
+			b.WriteString("\n")
+		}
+		b.WriteString("\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// ---------- small helpers ----------
+
+func plural(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
+func pluralS(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "es"
+}
+
+func padRight(s string, width int) string {
+	w := ansi.StringWidth(s)
+	if w > width {
+		s = ansi.Truncate(s, width, "…")
+		w = ansi.StringWidth(s)
+	}
+	if w < width {
+		s += strings.Repeat(" ", width-w)
+	}
+	return s
+}
+
+func padBetween(left, right string, width int) string {
+	rw := ansi.StringWidth(right)
+	lw := ansi.StringWidth(left)
+	if lw+rw+1 > width {
+		left = ansi.Truncate(left, width-rw-2, "…")
+		lw = ansi.StringWidth(left)
+	}
+	gap := width - lw - rw
+	if gap < 1 {
+		gap = 1
+	}
+	return left + strings.Repeat(" ", gap) + right
+}
+
+func centerIn(s string, width int) string {
+	w := ansi.StringWidth(s)
+	if w >= width {
+		return s
+	}
+	left := (width - w) / 2
+	return strings.Repeat(" ", left) + s + strings.Repeat(" ", width-w-left)
+}
+
+func (m Model) padLines(block string, width int) string {
+	lines := strings.Split(block, "\n")
+	for i, l := range lines {
+		lines[i] = padRight(l, width)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// overlayAt splices box onto base at cell coordinates (x, y).
+func overlayAt(base, box string, x, y int) string {
+	baseLines := strings.Split(base, "\n")
+	boxLines := strings.Split(box, "\n")
+	bw := 0
+	for _, l := range boxLines {
+		if w := ansi.StringWidth(l); w > bw {
+			bw = w
+		}
+	}
+	for i, bl := range boxLines {
+		row := y + i
+		if row < 0 || row >= len(baseLines) {
+			continue
+		}
+		line := baseLines[row]
+		if lw := ansi.StringWidth(line); lw < x {
+			line += strings.Repeat(" ", x-lw)
+		}
+		left := ansi.Truncate(line, x, "")
+		if lw := ansi.StringWidth(left); lw < x {
+			left += strings.Repeat(" ", x-lw)
+		}
+		right := ansi.TruncateLeft(line, x+bw, "")
+		baseLines[row] = left + "\x1b[0m" + bl + "\x1b[0m" + right
+	}
+	return strings.Join(baseLines, "\n")
+}
+
+func overlayCenter(base, box string, w, h int) string {
+	bw := lipgloss.Width(box)
+	bh := lipgloss.Height(box)
+	x := (w - bw) / 2
+	y := (h - bh) / 2
+	if x < 0 {
+		x = 0
+	}
+	if y < 0 {
+		y = 0
+	}
+	return overlayAt(base, box, x, y)
+}
+
+// unused import guards for components referenced from other files
+var (
+	_ = textarea.New
+	_ = textinput.New
+)
