@@ -1,0 +1,112 @@
+// Package sshserver wires shmail's Wish SSH server: public-key authentication
+// against stored fingerprints, the register@ entry point, and Bubble Tea
+// session middleware.
+package sshserver
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/ssh"
+	"charm.land/wish/v2"
+	wishbtea "charm.land/wish/v2/bubbletea"
+	gossh "golang.org/x/crypto/ssh"
+
+	"github.com/sectersion/shmail/internal/config"
+	"github.com/sectersion/shmail/internal/store"
+)
+
+// RegisterUser is the SSH username reserved for signup. It can never be
+// claimed as an account name.
+const RegisterUser = "register"
+
+// SessionHandler builds the Bubble Tea model for an authenticated session.
+// s.PublicKey() is the key that completed the SSH handshake.
+type SessionHandler func(s ssh.Session, st *store.Store, cfg config.Config) (tea.Model, []tea.ProgramOption)
+
+// New builds the Wish server with shmail's auth rules:
+//
+//   - register@ accepts any key (the handshake still proves the client owns it)
+//   - every other username must present a key fingerprint enrolled on that account
+//   - password and keyboard-interactive auth are always refused
+func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler SessionHandler) (*ssh.Server, error) {
+	hostKey := cfg.HostKeyPath()
+	if err := os.MkdirAll(filepath.Dir(hostKey), 0o700); err != nil {
+		return nil, fmt.Errorf("create host key directory: %w", err)
+	}
+
+	srv, err := wish.NewServer(
+		wish.WithAddress(cfg.SSHAddr),
+		wish.WithHostKeyPath(hostKey),
+		wish.WithPublicKeyAuth(func(ctx ssh.Context, key ssh.PublicKey) bool {
+			user := ctx.User()
+			fp := gossh.FingerprintSHA256(key)
+			if user == RegisterUser {
+				return true
+			}
+			ok, err := st.KeyBelongsTo(user, fp)
+			if err != nil {
+				logger.Error("ssh auth lookup failed", "user", user, "err", err)
+				return false
+			}
+			if !ok {
+				logger.Info("ssh auth rejected unknown key", "user", user, "fingerprint", fp, "remote", ctx.RemoteAddr())
+			}
+			return ok
+		}),
+		wish.WithPasswordAuth(func(ssh.Context, string) bool { return false }),
+		wish.WithKeyboardInteractiveAuth(func(ssh.Context, gossh.KeyboardInteractiveChallenge) bool { return false }),
+		wish.WithMiddleware(wishbtea.MiddlewareWithProgramHandler(func(s ssh.Session) *tea.Program {
+			m, opts := handler(s, st, cfg)
+			if m == nil {
+				return nil
+			}
+			all := make([]tea.ProgramOption, 0, len(opts)+6)
+			all = append(all, opts...)
+			all = append(all, wishbtea.MakeOptions(s)...)
+			if runtime.GOOS == "windows" {
+				all = append(all, tea.WithOutput(newlineWriter{s}))
+			}
+			return tea.NewProgram(m, all...)
+		})),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create ssh server: %w", err)
+	}
+	return srv, nil
+}
+
+// newlineWriter turns bare LF bytes into an explicit cursor-down move. On
+// Windows, SSH PTY sessions rewrite every LF to CRLF before it reaches the
+// client, while Bubble Tea's renderer assumes LF keeps the cursor's column
+// (its newline mapping is off on Windows) and builds relative moves on that
+// assumption. The CRLF reset drops those writes into column 0. An explicit
+// CSI cursor-down keeps the renderer's model and the screen in agreement.
+type newlineWriter struct {
+	w io.Writer
+}
+
+func (n newlineWriter) Write(p []byte) (int, error) {
+	if !bytes.ContainsRune(p, '\n') {
+		return n.w.Write(p)
+	}
+	var b bytes.Buffer
+	b.Grow(len(p) + 8)
+	for _, c := range p {
+		if c == '\n' {
+			b.WriteString("\x1b[1B")
+			continue
+		}
+		b.WriteByte(c)
+	}
+	if _, err := n.w.Write(b.Bytes()); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}

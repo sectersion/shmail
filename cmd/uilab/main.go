@@ -137,46 +137,30 @@ func feed(m tui.Model, keys ...string) (tui.Model, tea.Cmd) {
 }
 
 // settle runs commands until none are pending, skipping animation ticks.
+// Batches can nest, so commands are walked recursively.
 func settle(m tui.Model, cmd tea.Cmd) tui.Model {
-	for i := 0; cmd != nil && i < 32; i++ {
-		msg := cmd()
+	var run func(c tea.Cmd, depth int) tui.Model
+	run = func(c tea.Cmd, depth int) tui.Model {
+		if c == nil || depth > 16 {
+			return m
+		}
+		msg := c()
 		if msg == nil {
 			return m
 		}
 		if batch, ok := msg.(tea.BatchMsg); ok {
-			var next tea.Cmd
-			for _, c := range batch {
-				if c == nil {
-					continue
-				}
-				m2, c2 := applyMsg(m, c())
-				m = m2
-				if c2 != nil {
-					next = c2
-				}
+			for _, sub := range batch {
+				m = run(sub, depth+1)
 			}
-			cmd = next
-			continue
+			return m
 		}
-		if _, ok := msg.(spinner.TickMsg); ok {
-			cmd = nil
-			continue
+		switch msg.(type) {
+		case spinner.TickMsg, tea.QuitMsg:
+			return m
 		}
-		m2, c2 := applyMsg(m, msg)
-		m = m2
-		cmd = c2
+		nm, next := m.Update(msg)
+		m = nm.(tui.Model)
+		return run(next, depth+1)
 	}
-	return m
-}
-
-func applyMsg(m tui.Model, msg tea.Msg) (tui.Model, tea.Cmd) {
-	if msg == nil {
-		return m, nil
-	}
-	switch msg.(type) {
-	case spinner.TickMsg, tea.QuitMsg:
-		return m, nil
-	}
-	nm, cmd := m.Update(msg)
-	return nm.(tui.Model), cmd
+	return run(cmd, 0)
 }

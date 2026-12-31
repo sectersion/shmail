@@ -1,42 +1,119 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"charm.land/wish/v2"
-	wishbtea "charm.land/wish/v2/bubbletea"
 	"charm.land/wish/v2/testsession"
+	"github.com/charmbracelet/x/ansi"
 	gossh "golang.org/x/crypto/ssh"
+
+	"github.com/sectersion/shmail/internal/config"
+	sshserver "github.com/sectersion/shmail/internal/ssh"
+	"github.com/sectersion/shmail/internal/store"
 )
 
-func TestHelloOverSSH(t *testing.T) {
-	srv, err := wish.NewServer(
-		wish.WithHostKeyPath(filepath.Join(t.TempDir(), "host_key")),
-		wish.WithMiddleware(wishbtea.Middleware(helloHandler)),
-	)
+func testConfig(t *testing.T) config.Config {
+	t.Helper()
+	dir := t.TempDir()
+	return config.Config{
+		Domain:          "shmail.test",
+		Owner:           "oliver",
+		DB:              filepath.Join(dir, "shmail.db"),
+		SSHAddr:         ":0",
+		HTTPAddr:        "127.0.0.1:0",
+		DailySendBudget: 60,
+	}
+}
+
+func newTestServer(t *testing.T) (config.Config, *store.Store, string) {
+	t.Helper()
+	cfg := testConfig(t)
+	st, err := store.Open(cfg.DB)
 	if err != nil {
-		t.Fatalf("new server: %v", err)
+		t.Fatalf("open store: %v", err)
 	}
-	cfg := &gossh.ClientConfig{
-		User: "oliver",
-		Auth: []gossh.AuthMethod{gossh.Password("anything")},
+	t.Cleanup(func() { _ = st.Close() })
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv, err := sshserver.New(cfg, st, logger, sessionHandler)
+	if err != nil {
+		t.Fatalf("new ssh server: %v", err)
 	}
-	sess := testsession.New(t, srv, cfg)
-	if err := sess.RequestPty("xterm-256color", 24, 80, gossh.TerminalModes{}); err != nil {
+	return cfg, st, testsession.Listen(t, srv)
+}
+
+func newClientKey(t *testing.T) (gossh.Signer, string) {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	signer, err := gossh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatalf("signer: %v", err)
+	}
+	return signer, gossh.FingerprintSHA256(signer.PublicKey())
+}
+
+func testKeyInput(fp string) store.KeyInput {
+	return store.KeyInput{Fingerprint: fp, PublicKey: "ssh-ed25519 AAAA" + fp, KeyType: "ssh-ed25519"}
+}
+
+func clientConfig(user string, signer gossh.Signer) *gossh.ClientConfig {
+	return &gossh.ClientConfig{
+		User:            user,
+		Auth:            []gossh.AuthMethod{gossh.PublicKeys(signer)},
+		HostKeyCallback: gossh.InsecureIgnoreHostKey(),
+		Timeout:         5 * time.Second,
+	}
+}
+
+type outChunk struct {
+	data []byte
+	err  error
+}
+
+type testSession struct {
+	t    *testing.T
+	sess *gossh.Session
+	inW  *os.File
+	ch   chan outChunk
+	got  strings.Builder
+}
+
+func dialSession(t *testing.T, addr, user string, signer gossh.Signer) *testSession {
+	t.Helper()
+	return dialSessionSize(t, addr, user, signer, 30, 100)
+}
+
+func dialSessionSize(t *testing.T, addr, user string, signer gossh.Signer, rows, cols int) *testSession {
+	t.Helper()
+	client, err := gossh.Dial("tcp", addr, clientConfig(user, signer))
+	if err != nil {
+		t.Fatalf("dial %s: %v", user, err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	sess, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("new session: %v", err)
+	}
+	if err := sess.RequestPty("xterm-256color", rows, cols, gossh.TerminalModes{}); err != nil {
 		t.Fatalf("request pty: %v", err)
 	}
 	inR, inW, err := os.Pipe()
 	if err != nil {
 		t.Fatalf("pipe: %v", err)
 	}
-	defer inR.Close()
-	defer inW.Close()
+	t.Cleanup(func() { _ = inW.Close(); _ = inR.Close() })
 	sess.Stdin = inR
-
 	out, err := sess.StdoutPipe()
 	if err != nil {
 		t.Fatalf("stdout pipe: %v", err)
@@ -44,56 +121,263 @@ func TestHelloOverSSH(t *testing.T) {
 	if err := sess.Shell(); err != nil {
 		t.Fatalf("shell: %v", err)
 	}
-
-	type chunk struct {
-		data []byte
-		err  error
-	}
-	ch := make(chan chunk, 16)
+	ts := &testSession{t: t, sess: sess, inW: inW, ch: make(chan outChunk, 64)}
 	go func() {
 		b := make([]byte, 4096)
 		for {
 			n, err := out.Read(b)
 			if n > 0 {
-				ch <- chunk{data: append([]byte(nil), b[:n]...)}
+				ts.ch <- outChunk{data: append([]byte(nil), b[:n]...)}
 			}
 			if err != nil {
-				ch <- chunk{err: err}
+				ts.ch <- outChunk{err: err}
 				return
 			}
 		}
 	}()
+	return ts
+}
 
-	var got strings.Builder
-	deadline := time.After(5 * time.Second)
-	for !strings.Contains(got.String(), "Hello, oliver!") {
+func (s *testSession) plain() string {
+	return ansi.Strip(s.got.String())
+}
+
+func (s *testSession) waitFor(substr string) {
+	s.t.Helper()
+	deadline := time.After(10 * time.Second)
+	for !strings.Contains(s.plain(), substr) {
 		select {
-		case c := <-ch:
+		case c := <-s.ch:
 			if len(c.data) > 0 {
-				got.Write(c.data)
+				s.got.Write(c.data)
 			}
 			if c.err != nil {
-				t.Fatalf("output closed before hello: %v; got %q", c.err, got.String())
+				s.t.Fatalf("session closed while waiting for %q; got:\n%s", substr, s.plain())
 			}
 		case <-deadline:
-			t.Fatalf("timed out waiting for hello; got %q", got.String())
+			s.t.Fatalf("timed out waiting for %q; got:\n%s", substr, s.plain())
 		}
 	}
-	if !strings.Contains(got.String(), "This is shmail over SSH.") {
-		t.Fatalf("missing hello text; got %q", got.String())
+}
+
+func (s *testSession) send(text string) {
+	s.t.Helper()
+	if _, err := s.inW.Write([]byte(text)); err != nil {
+		s.t.Fatalf("send %q: %v", text, err)
+	}
+}
+
+func (s *testSession) waitExit() {
+	s.t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- s.sess.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			s.t.Fatalf("session wait: %v\noutput:\n%s", err, s.plain())
+		}
+	case <-time.After(10 * time.Second):
+		s.t.Fatalf("session did not exit; output:\n%s", s.plain())
+	}
+}
+
+func TestRegisterWithInviteThenLogin(t *testing.T) {
+	cfg, st, addr := newTestServer(t)
+	owner, err := st.RegisterOwner(cfg.Owner, cfg.Owner, testKeyInput("SHA256:owner"), time.Now())
+	if err != nil {
+		t.Fatalf("RegisterOwner: %v", err)
+	}
+	const code = "SH-7K2Q-9FMA"
+	if _, err := st.CreateInvite(code, owner.ID, time.Now(), 15*time.Minute); err != nil {
+		t.Fatalf("CreateInvite: %v", err)
 	}
 
-	if _, err := inW.Write([]byte("q")); err != nil {
-		t.Fatalf("write q: %v", err)
+	signer, fp := newClientKey(t)
+	s := dialSession(t, addr, "register", signer)
+	s.waitFor("You're invited")
+	s.send(code + "\r")
+	s.waitFor("Pick a username")
+	s.send("maya\r")
+	s.waitFor("Account created")
+	if got := s.plain(); !strings.Contains(got, "maya@"+cfg.Domain) || !strings.Contains(got, fp) {
+		t.Fatalf("done screen missing address or key fingerprint:\n%s", got)
 	}
-	waitDone := make(chan error, 1)
-	go func() { waitDone <- sess.Wait() }()
-	select {
-	case err := <-waitDone:
-		if err != nil {
-			t.Fatalf("session wait: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("session did not exit after q")
+	if !strings.Contains(s.plain(), "invite "+code+" used") {
+		t.Fatalf("done screen missing invite line:\n%s", s.plain())
+	}
+	s.send("\r")
+	s.waitExit()
+
+	u, err := st.UserByUsername("maya")
+	if err != nil {
+		t.Fatalf("user maya not created: %v", err)
+	}
+	if u.IsOwner {
+		t.Fatal("maya should not be owner")
+	}
+	if ok, err := st.KeyBelongsTo("maya", fp); err != nil || !ok {
+		t.Fatalf("maya key enrolled = %v, %v", ok, err)
+	}
+	if err := st.CheckInvite(code, time.Now()); !errors.Is(err, store.ErrInviteUsed) {
+		t.Fatalf("invite after registration = %v, want ErrInviteUsed", err)
+	}
+
+	// The freshly registered key logs in as maya.
+	s2 := dialSession(t, addr, "maya", signer)
+	s2.waitFor("Signed in as maya@" + cfg.Domain)
+	s2.send("q")
+	s2.waitExit()
+}
+
+func TestRegisterRejections(t *testing.T) {
+	cfg, st, addr := newTestServer(t)
+	now := time.Now()
+	owner, err := st.RegisterOwner(cfg.Owner, cfg.Owner, testKeyInput("SHA256:owner"), now)
+	if err != nil {
+		t.Fatalf("RegisterOwner: %v", err)
+	}
+	maya, err := st.CreateUser("maya", false, now)
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if _, err := st.CreateInvite("SH-EXPD-2345", owner.ID, now.Add(-20*time.Minute), 15*time.Minute); err != nil {
+		t.Fatalf("expired invite: %v", err)
+	}
+	if _, err := st.CreateInvite("SH-USED-6789", owner.ID, now, 15*time.Minute); err != nil {
+		t.Fatalf("used invite: %v", err)
+	}
+	if _, err := st.RegisterWithInvite("SH-USED-6789", "arjun", testKeyInput("SHA256:arjun"), now); err != nil {
+		t.Fatalf("consume used invite: %v", err)
+	}
+	if _, err := st.CreateInvite("SH-NWNR-2345", maya.ID, now, 15*time.Minute); err != nil {
+		t.Fatalf("non-owner invite: %v", err)
+	}
+	usersBefore, _ := st.CountUsers()
+
+	tests := []struct {
+		name string
+		code string
+		want string
+	}{
+		{"malformed", "nope", "format is SH-XXXX-XXXX"},
+		{"missing", "SH-AAAA-BBBB", "wasn't found"},
+		{"expired", "SH-EXPD-2345", "expired"},
+		{"used", "SH-USED-6789", "already been used"},
+		{"non-owner", "SH-NWNR-2345", "isn't a valid invite"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			signer, _ := newClientKey(t)
+			s := dialSession(t, addr, "register", signer)
+			s.waitFor("You're invited")
+			s.send(tc.code + "\r")
+			s.waitFor(tc.want)
+			s.send("\x03")
+			s.waitExit()
+		})
+	}
+	if n, _ := st.CountUsers(); n != usersBefore {
+		t.Fatalf("rejected registrations created users: %d -> %d", usersBefore, n)
+	}
+}
+
+func TestOwnerBootstrapAndInviteRequiredAfter(t *testing.T) {
+	cfg, st, addr := newTestServer(t)
+
+	signer, fp := newClientKey(t)
+	s := dialSession(t, addr, "register", signer)
+	s.waitFor("You're invited")
+	// Blank code on an empty DB: owner bootstrap only.
+	s.send("\r")
+	s.waitFor("Pick a username")
+	s.send("maya\r")
+	s.waitFor("owner username (" + cfg.Owner + ")")
+	// Clear "maya" and claim the owner name instead.
+	s.send("\x7f\x7f\x7f\x7f" + cfg.Owner + "\r")
+	s.waitFor("Account created")
+	if !strings.Contains(s.plain(), "owner account created") {
+		t.Fatalf("done screen missing owner note:\n%s", s.plain())
+	}
+	s.send("\r")
+	s.waitExit()
+
+	owner, err := st.UserByUsername(cfg.Owner)
+	if err != nil {
+		t.Fatalf("owner not created: %v", err)
+	}
+	if !owner.IsOwner {
+		t.Fatal("bootstrap user should be owner")
+	}
+	if ok, _ := st.KeyBelongsTo(cfg.Owner, fp); !ok {
+		t.Fatal("owner key not enrolled")
+	}
+
+	// Once an owner exists, a blank code is no longer accepted.
+	signer2, _ := newClientKey(t)
+	s2 := dialSession(t, addr, "register", signer2)
+	s2.waitFor("You're invited")
+	s2.send("\r")
+	s2.waitFor("an invite code is required")
+	s2.send("\x03")
+	s2.waitExit()
+}
+
+func TestRegisterReservedAndTakenUsername(t *testing.T) {
+	cfg, st, addr := newTestServer(t)
+	now := time.Now()
+	owner, err := st.RegisterOwner(cfg.Owner, cfg.Owner, testKeyInput("SHA256:owner"), now)
+	if err != nil {
+		t.Fatalf("RegisterOwner: %v", err)
+	}
+	const code = "SH-7K2Q-9FMA"
+	if _, err := st.CreateInvite(code, owner.ID, now, 15*time.Minute); err != nil {
+		t.Fatalf("CreateInvite: %v", err)
+	}
+
+	signer, fp := newClientKey(t)
+	s := dialSession(t, addr, "register", signer)
+	s.waitFor("You're invited")
+	s.send(code + "\r")
+	s.waitFor("Pick a username")
+
+	s.send("admin\r")
+	s.waitFor("reserved")
+	s.send("\x7f\x7f\x7f\x7f\x7f" + cfg.Owner + "\r")
+	s.waitFor("that username is taken")
+	s.send("\x7f\x7f\x7f\x7f\x7f\x7f" + "oliver2\r")
+	s.waitFor("Account created")
+	s.send("\r")
+	s.waitExit()
+
+	if ok, _ := st.KeyBelongsTo("oliver2", fp); !ok {
+		t.Fatal("oliver2 key not enrolled")
+	}
+}
+
+func TestLoginRejectsUnknownKeyAndPassword(t *testing.T) {
+	cfg, st, addr := newTestServer(t)
+	if _, err := st.RegisterOwner(cfg.Owner, cfg.Owner, testKeyInput("SHA256:owner"), time.Now()); err != nil {
+		t.Fatalf("RegisterOwner: %v", err)
+	}
+
+	other, _ := newClientKey(t)
+	if client, err := gossh.Dial("tcp", addr, clientConfig(cfg.Owner, other)); err == nil {
+		_ = client.Close()
+		t.Fatal("login with an unknown key should be rejected")
+	}
+	if client, err := gossh.Dial("tcp", addr, clientConfig("nobody", other)); err == nil {
+		_ = client.Close()
+		t.Fatal("login for an unknown user should be rejected")
+	}
+
+	pwCfg := &gossh.ClientConfig{
+		User:            cfg.Owner,
+		Auth:            []gossh.AuthMethod{gossh.Password("hunter2")},
+		HostKeyCallback: gossh.InsecureIgnoreHostKey(),
+		Timeout:         5 * time.Second,
+	}
+	if client, err := gossh.Dial("tcp", addr, pwCfg); err == nil {
+		_ = client.Close()
+		t.Fatal("password auth should be rejected")
 	}
 }

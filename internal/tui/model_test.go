@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
+	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -411,6 +413,191 @@ func TestLayoutFitsAllStates(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+type fakeRegisterBackend struct {
+	inviteErr error
+	userErr   error
+	regErr    error
+
+	lastCode   string
+	lastUser   string
+	registered string
+}
+
+func (f *fakeRegisterBackend) CheckInvite(code string) error {
+	f.lastCode = code
+	return f.inviteErr
+}
+
+func (f *fakeRegisterBackend) CheckUsername(code, username string) error {
+	return f.userErr
+}
+
+func (f *fakeRegisterBackend) Register(code, username string) (Account, error) {
+	f.registered = code + "|" + username
+	if f.regErr != nil {
+		return Account{}, f.regErr
+	}
+	return Account{Username: username, Email: username + "@" + Domain}, nil
+}
+
+func (f *fakeRegisterBackend) KeyInfo() (string, string) {
+	return "ssh-ed25519", "SHA256:livekey"
+}
+
+func (f *fakeRegisterBackend) Domain() string { return Domain }
+
+// settleCmd runs async commands returned by Update so backend checks resolve.
+// Batches can nest (a key handler's batch may contain another batch), so it
+// walks commands recursively.
+func settleCmd(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	var run func(c tea.Cmd, depth int) Model
+	run = func(c tea.Cmd, depth int) Model {
+		if c == nil || depth > 16 {
+			return m
+		}
+		msg := c()
+		if msg == nil {
+			return m
+		}
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, sub := range batch {
+				m = run(sub, depth+1)
+			}
+			return m
+		}
+		if _, ok := msg.(spinner.TickMsg); ok {
+			return m
+		}
+		nm, next := m.Update(msg)
+		m = nm.(Model)
+		return run(next, depth+1)
+	}
+	return run(cmd, 0)
+}
+
+func TestLiveRegisterSession(t *testing.T) {
+	backend := &fakeRegisterBackend{}
+	m := NewRegisterSession(backend)
+	nm, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = nm.(Model)
+	if m.screen != screenRegister || m.reg.step != regStepInvite {
+		t.Fatal("NewRegisterSession should start at the invite step")
+	}
+
+	// Blank code is allowed for owner bootstrap; backend decides.
+	m, cmd := press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if backend.lastCode != "" {
+		t.Fatalf("blank code passed to backend = %q", backend.lastCode)
+	}
+	if m.reg.step != regStepUsername || m.busy {
+		t.Fatalf("after invite check step=%d busy=%v err=%q", m.reg.step, m.busy, m.reg.err)
+	}
+
+	// Reserved usernames are rejected locally, before the backend.
+	m = typeText(t, m, "admin")
+	m, _ = press(t, m, "enter")
+	if !strings.Contains(m.reg.err, "reserved") || m.busy {
+		t.Fatalf("admin should be rejected as reserved, err=%q busy=%v", m.reg.err, m.busy)
+	}
+
+	m.reg.username.SetValue("")
+	m = typeText(t, m, "oliver2")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if backend.registered != "|oliver2" {
+		t.Fatalf("registered = %q, want |oliver2", backend.registered)
+	}
+	if m.reg.step != regStepDone || m.reg.account.Email != "oliver2@"+Domain {
+		t.Fatalf("step=%d account=%+v err=%q", m.reg.step, m.reg.account, m.reg.err)
+	}
+	view := m.View().Content
+	if !strings.Contains(view, "oliver2@"+Domain) || !strings.Contains(view, "SHA256:livekey") {
+		t.Fatalf("done view missing account or key: %s", ansi.Strip(view))
+	}
+
+	// Enter on done quits the session (no fake inbox for a live session).
+	m, cmd = press(t, m, "enter")
+	if !cmdHasQuit(cmd) {
+		t.Fatal("enter on live done screen should quit")
+	}
+}
+
+func cmdHasQuit(cmd tea.Cmd) bool {
+	if cmd == nil {
+		return false
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, sub := range batch {
+			if cmdHasQuit(sub) {
+				return true
+			}
+		}
+		return false
+	}
+	_, ok := msg.(tea.QuitMsg)
+	return ok
+}
+
+func TestLiveRegisterErrors(t *testing.T) {
+	// Backend rejects the invite.
+	b1 := &fakeRegisterBackend{inviteErr: errors.New("that code expired — invite codes are only good for 15 minutes")}
+	m := NewRegisterSession(b1)
+	nm, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = nm.(Model)
+	m = typeText(t, m, "sh-7k2q-9fma")
+	m, cmd := press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if m.reg.step != regStepInvite || !strings.Contains(m.reg.err, "expired") || m.busy {
+		t.Fatalf("step=%d err=%q busy=%v", m.reg.step, m.reg.err, m.busy)
+	}
+	if b1.lastCode != "SH-7K2Q-9FMA" {
+		t.Fatalf("code passed to backend = %q, want normalized uppercase", b1.lastCode)
+	}
+
+	// Malformed code never reaches the backend.
+	m.reg.invite.SetValue("")
+	m = typeText(t, m, "nope")
+	m, _ = press(t, m, "enter")
+	if !strings.Contains(m.reg.err, "SH-XXXX-XXXX") || b1.lastCode != "SH-7K2Q-9FMA" {
+		t.Fatalf("malformed code err=%q lastCode=%q", m.reg.err, b1.lastCode)
+	}
+
+	// Backend rejects the username at the check step.
+	b2 := &fakeRegisterBackend{userErr: errors.New("that username is taken — try another")}
+	m2 := NewRegisterSession(b2)
+	nm, _ = m2.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m2 = nm.(Model)
+	m2, cmd = press(t, m2, "enter")
+	m2 = settleCmd(t, m2, cmd)
+	m2 = typeText(t, m2, "maya")
+	m2, cmd = press(t, m2, "enter")
+	m2 = settleCmd(t, m2, cmd)
+	if m2.reg.step != regStepUsername || !strings.Contains(m2.reg.err, "taken") {
+		t.Fatalf("step=%d err=%q", m2.reg.step, m2.reg.err)
+	}
+	if b2.registered != "" {
+		t.Fatalf("Register should not run after failed username check: %q", b2.registered)
+	}
+
+	// Backend fails at account creation (e.g. invite was just used).
+	b3 := &fakeRegisterBackend{regErr: errors.New("that code has already been used — each invite works once")}
+	m3 := NewRegisterSession(b3)
+	nm, _ = m3.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m3 = nm.(Model)
+	m3 = typeText(t, m3, "SH-7K2Q-9FMA")
+	m3, cmd = press(t, m3, "enter")
+	m3 = settleCmd(t, m3, cmd)
+	m3 = typeText(t, m3, "maya")
+	m3, cmd = press(t, m3, "enter")
+	m3 = settleCmd(t, m3, cmd)
+	if m3.reg.step != regStepUsername || !strings.Contains(m3.reg.err, "already been used") || m3.busy {
+		t.Fatalf("step=%d err=%q busy=%v", m3.reg.step, m3.reg.err, m3.busy)
 	}
 }
 

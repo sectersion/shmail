@@ -1,39 +1,53 @@
-// Command shmail is the shmail SSH server. Right now it is the baseline
-// skeleton: a Wish server on :2222 that serves a Hello World Bubble Tea app
-// over SSH.
+// Command shmail is the shmail SSH server: a Wish server that serves the
+// register wizard at register@ and (for now) a signed-in placeholder at every
+// other username, with public-key authentication against the SQLite store.
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
-	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/ssh"
-	"charm.land/wish/v2"
-	wishbtea "charm.land/wish/v2/bubbletea"
+	gossh "golang.org/x/crypto/ssh"
+
+	"github.com/sectersion/shmail/internal/config"
+	sshserver "github.com/sectersion/shmail/internal/ssh"
+	"github.com/sectersion/shmail/internal/store"
+	"github.com/sectersion/shmail/internal/tui"
 )
+
+// demoInviteCode is the known code SHMAIL_SEED_DEMO creates for local testing.
+const demoInviteCode = "SH-7K2Q-9FMA"
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
-	addr := envOr("SHMAIL_SSH_ADDR", ":2222")
-	hostKey := envOr("SHMAIL_HOST_KEY", filepath.Join("data", "host_key"))
-	if err := os.MkdirAll(filepath.Dir(hostKey), 0o700); err != nil {
-		logger.Error("create host key directory", "err", err)
+	cfg, err := config.Load()
+	if err != nil {
+		logger.Error("load config", "err", err)
 		os.Exit(1)
 	}
 
-	srv, err := wish.NewServer(
-		wish.WithAddress(addr),
-		wish.WithHostKeyPath(hostKey),
-		wish.WithMiddleware(wishbtea.Middleware(helloHandler)),
-	)
+	st, err := store.Open(cfg.DB)
+	if err != nil {
+		logger.Error("open database", "db", cfg.DB, "err", err)
+		os.Exit(1)
+	}
+	defer func() { _ = st.Close() }()
+
+	if cfg.SeedDemo {
+		seedDemoInvite(st, cfg, logger)
+	}
+
+	srv, err := sshserver.New(cfg, st, logger, sessionHandler)
 	if err != nil {
 		logger.Error("create ssh server", "err", err)
 		os.Exit(1)
@@ -43,7 +57,7 @@ func main() {
 	signal.Notify(done, os.Interrupt, syscall.SIGTERM)
 
 	go func() {
-		logger.Info("shmail ssh server listening", "addr", addr, "try", "ssh -p 2222 localhost")
+		logger.Info("shmail ssh server listening", "addr", cfg.SSHAddr, "domain", cfg.Domain, "owner", cfg.Owner, "try", "ssh -p 2222 register@localhost")
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, ssh.ErrServerClosed) {
 			logger.Error("ssh server stopped", "err", err)
 			os.Exit(1)
@@ -58,24 +72,152 @@ func main() {
 	}
 }
 
-func envOr(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+func seedDemoInvite(st *store.Store, cfg config.Config, logger *slog.Logger) {
+	ok, err := st.SeedDemoInvite(cfg.Owner, demoInviteCode, time.Now(), 24*time.Hour)
+	if err != nil {
+		logger.Error("seed demo invite", "err", err)
+		return
 	}
-	return fallback
+	if !ok {
+		logger.Info("demo invite skipped: owner is not registered yet", "owner", cfg.Owner)
+		return
+	}
+	logger.Info("seeded demo invite", "code", demoInviteCode, "valid_for", "24h")
 }
 
-func helloHandler(s ssh.Session) (tea.Model, []tea.ProgramOption) {
-	return helloModel{user: s.User()}, nil
+// sessionHandler routes register@ to the signup wizard and everyone else to
+// their session model.
+func sessionHandler(s ssh.Session, st *store.Store, cfg config.Config) (tea.Model, []tea.ProgramOption) {
+	if s.User() == sshserver.RegisterUser {
+		backend := registerBackend{st: st, cfg: cfg, key: keyInputFromSSH(s.PublicKey())}
+		return tui.NewRegisterSession(backend), nil
+	}
+	return inboxModel{user: s.User(), domain: cfg.Domain}, nil
 }
 
-type helloModel struct {
-	user string
+func keyInputFromSSH(key ssh.PublicKey) store.KeyInput {
+	if key == nil {
+		return store.KeyInput{}
+	}
+	return store.KeyInput{
+		Fingerprint: gossh.FingerprintSHA256(key),
+		PublicKey:   strings.TrimSpace(string(gossh.MarshalAuthorizedKey(key))),
+		KeyType:     key.Type(),
+	}
 }
 
-func (m helloModel) Init() tea.Cmd { return nil }
+// registerBackend implements tui.RegisterBackend on top of the store.
+type registerBackend struct {
+	st  *store.Store
+	cfg config.Config
+	key store.KeyInput
+}
 
-func (m helloModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (b registerBackend) KeyInfo() (keyType, fingerprint string) {
+	return b.key.KeyType, b.key.Fingerprint
+}
+
+func (b registerBackend) Domain() string { return b.cfg.Domain }
+
+func (b registerBackend) CheckInvite(code string) error {
+	if code == "" {
+		n, err := b.st.CountUsers()
+		if err != nil {
+			return errors.New("couldn't reach the server right now — try again")
+		}
+		if n == 0 {
+			return nil
+		}
+		return errors.New("an invite code is required")
+	}
+	return friendlyInviteErr(b.st.CheckInvite(code, time.Now()))
+}
+
+func (b registerBackend) CheckUsername(code, username string) error {
+	if code == "" {
+		n, err := b.st.CountUsers()
+		if err != nil {
+			return errors.New("couldn't reach the server right now — try again")
+		}
+		if n != 0 {
+			return errors.New("an invite code is required")
+		}
+		if username != b.cfg.Owner {
+			return fmt.Errorf("the first account must be the owner username (%s)", b.cfg.Owner)
+		}
+		return nil
+	}
+	taken, err := b.st.UsernameTaken(username)
+	if err != nil {
+		return errors.New("couldn't check that username right now — try again")
+	}
+	if taken {
+		return errors.New("that username is taken — try another")
+	}
+	return nil
+}
+
+func (b registerBackend) Register(code, username string) (tui.Account, error) {
+	now := time.Now()
+	var (
+		u   store.User
+		err error
+	)
+	if code == "" {
+		u, err = b.st.RegisterOwner(b.cfg.Owner, username, b.key, now)
+	} else {
+		u, err = b.st.RegisterWithInvite(code, username, b.key, now)
+	}
+	if err != nil {
+		return tui.Account{}, friendlyRegisterErr(err, b.cfg.Owner)
+	}
+	return tui.Account{Username: u.Username, Email: u.Username + "@" + b.cfg.Domain}, nil
+}
+
+func friendlyInviteErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, store.ErrInviteExpired):
+		return errors.New("that code expired — invite codes are only good for 15 minutes")
+	case errors.Is(err, store.ErrInviteUsed):
+		return errors.New("that code has already been used — each invite works once")
+	case errors.Is(err, store.ErrInviteNotFound):
+		return errors.New("that invite code wasn't found — check it and try again")
+	case errors.Is(err, store.ErrInviteNotOwner):
+		return errors.New("that code isn't a valid invite")
+	default:
+		return errors.New("couldn't check that invite code right now — try again")
+	}
+}
+
+func friendlyRegisterErr(err error, owner string) error {
+	switch {
+	case errors.Is(err, store.ErrUsernameTaken):
+		return errors.New("that username is taken — try another")
+	case errors.Is(err, store.ErrKeyExists):
+		return errors.New("this SSH key is already registered on another account")
+	case errors.Is(err, store.ErrOwnerExists):
+		return errors.New("an owner is already registered — an invite code is required")
+	case errors.Is(err, store.ErrOwnerName):
+		return fmt.Errorf("the first account must be the owner username (%s)", owner)
+	case errors.Is(err, store.ErrInviteExpired), errors.Is(err, store.ErrInviteUsed),
+		errors.Is(err, store.ErrInviteNotFound), errors.Is(err, store.ErrInviteNotOwner):
+		return friendlyInviteErr(err)
+	default:
+		return errors.New("couldn't create the account right now — try again")
+	}
+}
+
+// inboxModel is the signed-in placeholder until the real inbox lands in M1.
+type inboxModel struct {
+	user   string
+	domain string
+}
+
+func (m inboxModel) Init() tea.Cmd { return nil }
+
+func (m inboxModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if k, ok := msg.(tea.KeyPressMsg); ok {
 		switch k.String() {
 		case "q", "ctrl+c", "esc":
@@ -85,10 +227,6 @@ func (m helloModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m helloModel) View() tea.View {
-	name := m.user
-	if name == "" {
-		name = "world"
-	}
-	return tea.NewView("Hello, " + name + "! This is shmail over SSH.\n\nPress q to quit.\n")
+func (m inboxModel) View() tea.View {
+	return tea.NewView("Signed in as " + m.user + "@" + m.domain + ".\n\nYour inbox lands in M1. Press q to quit.\n")
 }

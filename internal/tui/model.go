@@ -70,8 +70,11 @@ type Model struct {
 	cmdError    string
 	inviteCode  string
 
-	compose composeState
-	reg     registerState
+	compose    composeState
+	reg        registerState
+	regBackend RegisterBackend
+	regDomain  string
+	initCmd    tea.Cmd
 
 	spinner  spinner.Model
 	busy     bool
@@ -128,7 +131,7 @@ func newInput(st Styles, placeholder string, limit int) textinput.Model {
 
 // Init implements tea.Model.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.spinner.Tick, tea.RequestBackgroundColor)
+	return tea.Batch(m.spinner.Tick, tea.RequestBackgroundColor, m.initCmd)
 }
 
 // Update implements tea.Model.
@@ -155,6 +158,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
+		if m.screen == screenRegister {
+			// Repaint the register card in full on every spinner frame too:
+			// incremental diffs are what garble the screen on some terminals.
+			return m, tea.Batch(cmd, clearScreenCmd())
+		}
 		return m, cmd
 
 	case toastExpiredMsg:
@@ -174,11 +182,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case registerCheckedMsg:
 		cmd := m.finishRegisterCheck(msg)
-		return m, cmd
+		return m, tea.Batch(cmd, clearScreenCmd())
+
+	case registerDoneMsg:
+		return m.finishRegisterDone(msg), clearScreenCmd()
 
 	case tea.KeyPressMsg:
 		if m.screen == screenRegister {
-			return m.handleRegisterKey(msg)
+			nm, cmd := m.handleRegisterKey(msg)
+			return nm, tea.Batch(cmd, clearScreenCmd())
 		}
 		return m.handleInboxKey(msg)
 	}
@@ -452,6 +464,9 @@ func (m Model) View() tea.View {
 	v := tea.NewView(content)
 	v.AltScreen = true
 	v.WindowTitle = m.account.Email
+	if m.screen == screenRegister {
+		v.WindowTitle = "register@" + Domain
+	}
 	return v
 }
 
