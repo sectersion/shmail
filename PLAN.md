@@ -25,7 +25,7 @@ Built for **Hack Club Clanker** — open source, live link, ship by **January 15
 - **Receive real email**: mail to `<user>@shmail.vaultless.dev` lands in the inbox (Resend Receiving + webhook).
 - **Send real email**: compose and reply in the TUI; delivered via Resend with DKIM for the domain.
 - **Threads**: replies grouped into conversations via `In-Reply-To`/`References` with a normalized-subject fallback; thread count shown in the list.
-- **Folders**: Inbox, Sent, Spam. `!` marks a thread as spam; unread counts per folder.
+- **One timeline**: incoming and outgoing threads share a single list (incoming shows `from:`, outgoing shows `to:`) — no folders in the MVP.
 - **TUI**: keyboard-first, vim bindings, `bubbles/help` menu, `:` command palette, account widget, Charm's lipgloss palette.
 - **Try command**: `ssh register@shmail.vaultless.dev` — the single public entry point, printed in the README and on the Clanker submission.
 
@@ -34,7 +34,7 @@ Built for **Hack Club Clanker** — open source, live link, ship by **January 15
 - **Any web UI** — no landing page, no webmail, no browser terminal. The HTTP port exists solely for the Resend webhook. SSH only.
 - **Linking existing inboxes (Gmail etc.)** — deferred. Leave room with a `source` column on accounts/messages and an importer interface so it can be added later without a migration.
 - **Self-hosted SMTP/MX** — a headache; Resend handles both directions now. Keep a `Mailer` interface (`Send`, `FetchReceived`) so a Postfix/SMTP backend can be dropped in later. The shmail *app* stays self-hostable (single binary + SQLite + Dockerfile).
-- **Multiple inboxes/labels per account, rich spam filters, attachments UI, vanity `shmail.sh` domain, key-rotation UI.**
+- **Folders/labels (Inbox/Sent/Spam), multiple inboxes per account, spam filters, attachments UI, vanity `shmail.sh` domain, key-rotation UI.** Cut from the MVP — one timeline for now; the data model keeps `direction` so folders can be layered on later.
 - **Normal email clients (IMAP/SMTP)** — keys aren't passwords; out of scope.
 - **Admin CLI** — codes are minted by the owner from the TUI, not from a command line.
 
@@ -69,9 +69,9 @@ ssh client ──▶ shmail (single Go binary, SQLite)
 users(id, username UNIQUE, is_owner INTEGER, created_at)
 ssh_keys(id, user_id, fingerprint UNIQUE, public_key, comment, created_at)
 invites(code PK, created_by, expires_at, used_by, used_at, created_at)
-threads(id, user_id, folder, subject, norm_subject, participants,
+threads(id, user_id, subject, norm_subject, participants,
         message_count, unread_count, last_message_at)
-messages(id, thread_id, user_id, direction, folder,
+messages(id, thread_id, user_id, direction,
          message_id_header, in_reply_to, references,
          from_name, from_addr, to_addrs, cc_addrs, subject,
          body_text, body_html, snippet, created_at, status, resend_id)
@@ -82,21 +82,60 @@ messages(id, thread_id, user_id, direction, folder,
 - **Invite codes**: single-use, `expires_at = created_at + 15 minutes`, minted only by the owner via `:invite` in the TUI (format like `SH-7K2Q-9FMA`, unambiguous alphabet). A code is valid only if unused, unexpired, and the owner created it. Expired/used codes are rejected with a clear message in the register wizard; old rows can be pruned.
 - **Owner**: `SHMAIL_OWNER` env (default `oliver`) marks the account allowed to mint codes. On an empty DB, `register@` lets that username register without a code; afterwards codes are required for everyone.
 
-### Auth
+### SSH key auth (how it works)
 
-- `wish.WithPublicKeyAuth`: hash the offered key to a SHA-256 fingerprint.
-  - `register@`: accept any key; the wizard records the fingerprint.
-  - `<user>@`: fingerprint must exist in `ssh_keys` for that username.
+Public-key auth is handled by the SSH handshake itself — the server never sees or stores a private key.
+
+1. **Client side**: the user already has a keypair (`ssh-keygen -t ed25519`, default `~/.ssh/id_ed25519`). The private key stays on their machine; the public key is offered on connect.
+2. **Server challenge**: `wish.WithPublicKeyAuth(handler)` decides whether to accept the offered public key. If it returns true, the SSH server sends a challenge; the client signs it with the private key and the server verifies the signature against the offered public key. Returning true therefore proves the client holds the matching private key.
+3. **Who is connecting**: `ctx.User()` is the username from `ssh <user>@shmail.vaultless.dev`; `ssh.FingerprintSHA256(key)` is the key's stable ID. The handler logic:
+   - `register` → return true for **any** key (signup accepts all keys; the handshake still proves the client owns it).
+   - `<username>` → return true only if `(username, fingerprint)` exists in `ssh_keys`.
+4. **Storing the key**: in the register wizard, save `fingerprint` (SHA-256), the authorized-key line (`ssh.MarshalAuthorizedKey(key)`), the key type, and the comment. From then on, connecting as `ssh <username>@…` with that private key authenticates the session as that user. Only public keys and fingerprints are stored.
+5. **Session routing**: the Bubble Tea handler receives `ssh.Session`; `s.User()` picks the model and `s.PublicKey()` gives the key that just authenticated, so `register@` can show "key offered: ed25519 SHA256:…" and the inbox knows exactly which user is connected.
+6. **No other auth methods**: Wish accepts password and public key by default, so explicitly reject the others. Persist the server host key (`wish.WithHostKeyPath`) so clients don't get host-key-changed warnings.
+
+```go
+srv, _ := wish.NewServer(
+    wish.WithAddress(":22"),
+    wish.WithHostKeyPath("/data/ssh/shmail_ed25519"),
+    wish.WithPublicKeyAuth(func(ctx ssh.Context, key ssh.PublicKey) bool {
+        fp := ssh.FingerprintSHA256(key)
+        if ctx.User() == "register" {
+            return true // any key can start signup; the handshake proves ownership
+        }
+        ok, err := store.KeyBelongsTo(ctx.User(), fp)
+        return err == nil && ok
+    }),
+    wish.WithPasswordAuth(func(ssh.Context, string) bool { return false }),
+    wish.WithKeyboardInteractiveAuth(func(ssh.Context, gossh.KeyboardInteractiveChallenge) bool { return false }),
+    wish.WithMiddleware(
+        bubbletea.Middleware(teaHandler),
+        activeterm.Middleware(),
+        logging.Middleware(),
+    ),
+)
+
+func teaHandler(s ssh.Session) (tea.Model, []tea.ProgramOption) {
+    fp := ssh.FingerprintSHA256(s.PublicKey())
+    if s.User() == "register" {
+        return newRegisterModel(store, s.PublicKey(), fp), nil
+    }
+    return newInboxModel(store, s.User(), fp), nil
+}
+```
+
+- **Consequences**: no password reset and no email verification — if you lose every key on an account, you lose the account (v2: add/remove keys from an authenticated session via `:keys`). The SSH client may offer several keys from its agent; the server accepts whichever one matches, so `IdentitiesOnly`/`-i ~/.ssh/id_ed25519` is the troubleshooting tip if a client offers the wrong key first.
 - Never trust a `From` from the client: outbound mail is always sent from the authenticated user's address.
 - Rate limit: 30 outbound/day and 5/min per user (protect Resend quota and domain reputation).
 
 ### TUI (matches `design/tui-mockup.html`)
 
-An interactive mockup lives at `design/tui-mockup.html` (gitignored, local reference only): keyboard-navigable, covers the inbox, reading pane, compose/reply, help, `:` command palette, search, SSH keys, `:invite`, and the register wizard. It's a browser stand-in for the Bubble Tea app — no mail is sent and data is simulated.
+An interactive mockup lives at `design/tui-mockup.html` (gitignored, local reference only): keyboard-navigable, covers the single-timeline inbox, reading pane, compose/reply, help, `:` command palette, search, SSH keys, `:invite`, and the register wizard. It's a browser stand-in for the Bubble Tea app — no mail is sent and data is simulated.
 
-- **Layout**: account widget top-left (`oliver@shmail.vaultless.dev`, connection + unread count); folder tabs above the thread list; left column = threads (`from:`, subject, `(n)` thread count, unread dot, time); right = reading pane (headers + messages); `bubbles/help`-style key bar at the bottom.
-- **Keys**: `↑`/`k`, `↓`/`j`, `g`/`G`, `Enter` open, `Esc` back, `c` compose, `r` reply, `!` spam, `u` toggle read, `/` search, `:` command palette, `?` help, `1`/`2`/`3` folders, `q` quit.
-- **Commands**: `:inbox`, `:sent`, `:spam`, `:compose`, `:refresh`, `:keys`, `:invite` (owner only), `:help`, `:quit`.
+- **Layout**: account widget top-left (`oliver@shmail.vaultless.dev`, connection + unread count); a slim list header (`✉ all mail · n threads`); left column = threads (`from:` for incoming, `to:` for outgoing, subject, `(n)` thread count, unread dot, time); right = reading pane (headers + messages); `bubbles/help`-style key bar at the bottom.
+- **Keys**: `↑`/`k`, `↓`/`j`, `g`/`G`, `Enter` open, `Esc` back, `c` compose, `r` reply, `u` toggle read, `/` search, `:` command palette, `?` help, `q` quit.
+- **Commands**: `:compose`, `:refresh`, `:keys`, `:invite` (owner only), `:help`, `:quit`.
 - **`:invite`**: owner-only; mints a single-use code valid for 15 minutes and shows it in a modal (`SH-7K2Q-9FMA`, "single use · expires in 15 minutes"). Non-owners get an "owner only" error in the command bar.
 - **Compose**: `bubbles/textinput` (To, Subject) + `bubbles/textarea` (body); `Tab` cycles fields, `Ctrl+D` sends, `Esc` cancels; validation, sending spinner, error banner.
 - **Help**: `bubbles/help` full view, driven by the same `key.Binding` map as the handlers.
@@ -109,11 +148,11 @@ An interactive mockup lives at `design/tui-mockup.html` (gitignored, local refer
 | # | Milestone | Days | Time | Done when |
 |---|-----------|------|------|-----------|
 | M0 | Skeleton + register | 1 | ~1.5 h | Plan + `.gitignore` pushed; SQLite schema; Wish server; pubkey auth; owner bootstrap; `register@` wizard validates invite codes (insert a test code in SQLite); login rejects unknown keys |
-| M1 | Inbox UI + `:invite` | 2–3 | ~2 h | Layout, thread list, preview, help, `:` palette, vim keys; owner `:invite` mints a 15-minute single-use code shown in a modal; `SHMAIL_SEED_DEMO=1` inserts demo mail for dev |
-| M2 | Outbound | 4–5 | ~1.5 h | Compose/reply sends via Resend; Sent folder updates; errors shown; rate limit |
+| M1 | Inbox UI + `:invite` | 2–3 | ~2 h | Single-timeline layout, thread list, preview, help, `:` palette, vim keys; owner `:invite` mints a 15-minute single-use code shown in a modal; `SHMAIL_SEED_DEMO=1` inserts demo mail for dev |
+| M2 | Outbound | 4–5 | ~1.5 h | Compose/reply sends via Resend; sent thread appears in the timeline as `to:`; errors shown; rate limit |
 | M3 | Inbound | 6–8 | ~2 h | MX + webhook + signature verify; real Gmail → shmail reply lands in the inbox and threads correctly |
 | M4 | Deploy + try command | 9–10 | ~1.5 h | VPS + Docker + Caddy (webhook TLS) + DNS + Resend domain/receiving; `ssh register@shmail.vaultless.dev` works from a phone/another network with a fresh `:invite` code; README leads with the try command + `vhs` demo GIF |
-| M5 | Polish + ship | 11–12 | ~1 h | Spam action, search, empty states; README complete; **real-TUI screenshot** captured; repo public with >1 commit; Clanker submission sent |
+| M5 | Polish + ship | 11–12 | ~1 h | Search, unread toggle, empty states; README complete; **real-TUI screenshot** captured; repo public with >1 commit; Clanker submission sent |
 | — | Buffer | 13–15 | — | Fix what broke, final end-to-end test from a clean network |
 
 ## 5. Risks & mitigations
