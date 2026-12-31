@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -489,5 +490,30 @@ func TestSendWithoutAPIKeyAndValidation(t *testing.T) {
 	msgs, _ := st2.ListUserMessages(b2.user.ID)
 	if len(msgs) != 1 || msgs[0].Status != "failed" {
 		t.Fatalf("message after no-key retry = %+v", msgs)
+	}
+}
+
+func TestSendRetriesMessageIDLookup(t *testing.T) {
+	rc := newResendCapture(t)
+	var gets atomic.Int32
+	rc.getFn = func(w http.ResponseWriter, id string) {
+		w.Header().Set("Content-Type", "application/json")
+		if gets.Add(1) == 1 {
+			// Resend can briefly return a null message_id right after send.
+			_, _ = w.Write([]byte(`{"id":"` + id + `","message_id":null}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"` + id + `","message_id":"<` + id + `@resend.dev>"}`))
+	}
+	_, st, b := newOutboundBackend(t, rc, "re_live_key")
+	if _, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hi", Body: "msg"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if n := gets.Load(); n != 2 {
+		t.Fatalf("message id lookups = %d, want 2", n)
+	}
+	msgs, _ := st.ListUserMessages(b.user.ID)
+	if len(msgs) != 1 || msgs[0].MessageIDHeader != "<email_1@resend.dev>" || msgs[0].Status != "sent" {
+		t.Fatalf("stored message = %+v", msgs)
 	}
 }
