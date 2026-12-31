@@ -59,6 +59,9 @@ func (s *Store) CreateInvite(code string, createdBy int64, now time.Time, ttl ti
 		`INSERT INTO invites (code, created_by, expires_at, created_at) VALUES (?, ?, ?, ?)`,
 		code, createdBy, expires.Unix(), now.Unix(),
 	); err != nil {
+		if isUniqueErr(err) {
+			return Invite{}, ErrInviteExists
+		}
 		return Invite{}, fmt.Errorf("create invite: %w", err)
 	}
 	return Invite{Code: code, CreatedBy: createdBy, ExpiresAt: fromUnix(expires.Unix()), CreatedAt: fromUnix(now.Unix())}, nil
