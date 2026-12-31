@@ -197,6 +197,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sendDoneMsg:
 		return m.finishSend(msg), m.toastCmd()
 
+	case sendResultMsg:
+		return m.finishSendResult(msg)
+
 	case registerCheckedMsg:
 		cmd := m.finishRegisterCheck(msg)
 		return m, tea.Batch(cmd, clearScreenCmd())
@@ -442,16 +445,10 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.refreshPreview()
 		return m, m.searchInput.Focus()
 	case key.Matches(msg, m.keys.Compose):
-		if m.liveInbox() {
-			return m.composeUnavailable()
-		}
 		cmd := m.openCompose("new")
 		return m, cmd
 	case key.Matches(msg, m.keys.Reply):
 		if m.selectedThreadIdx() >= 0 {
-			if m.liveInbox() {
-				return m.composeUnavailable()
-			}
 			cmd := m.openCompose("reply")
 			return m, cmd
 		}
@@ -510,12 +507,6 @@ func (m Model) quitSession() (tea.Model, tea.Cmd) {
 	}
 	m.modal = modalDisconnected
 	return m, nil
-}
-
-// composeUnavailable reports that outbound mail is not wired up yet.
-func (m Model) composeUnavailable() (tea.Model, tea.Cmd) {
-	m.toastNow("Sending isn't wired up yet", true)
-	return m, m.toastCmd()
 }
 
 // ---------- view ----------
@@ -623,8 +614,13 @@ func (m Model) previewWidth() int {
 func (m Model) headerView() string {
 	st := m.styles
 	status := st.GreenText.Render("●") + " " + st.Dim.Render("connected")
-	if m.busy && m.busyWhat == "refresh" {
-		status = st.Spinner.Render(m.spinner.View()) + " " + st.Dim.Render("syncing…")
+	if m.busy {
+		switch m.busyWhat {
+		case "refresh":
+			status = st.Spinner.Render(m.spinner.View()) + " " + st.Dim.Render("syncing…")
+		case "send", "retry":
+			status = st.Spinner.Render(m.spinner.View()) + " " + st.Dim.Render("sending…")
+		}
 	}
 	keyType, keyFP := KeyType, KeyFP
 	if m.account.KeyType != "" {
@@ -739,11 +735,21 @@ func (m Model) threadLines(t Thread, selected bool, width int) (string, string) 
 	if n := len(t.Messages); n > 1 {
 		left += " " + st.Count.Render(fmt.Sprintf("(%d)", n))
 	}
+	when := t.Time
 	timeStyle := st.Time
 	if t.Unread {
 		timeStyle = st.TimeUnread
 	}
-	line1 := padBetween(left, timeStyle.Render(t.Time), width)
+	if n := len(t.Messages); n > 0 {
+		switch t.Messages[n-1].Status {
+		case "failed":
+			when = "failed"
+			timeStyle = st.ErrorText
+		case "queued":
+			when = "queued"
+		}
+	}
+	line1 := padBetween(left, timeStyle.Render(when), width)
 
 	subjectStyle := st.SubjectRead
 	if selected {
@@ -899,6 +905,19 @@ func (m Model) previewContent(t Thread, width int) string {
 		meta := "to " + msg.To + " · " + msg.Date
 		for _, ml := range strings.Split(st.PreviewTo.Width(width-2).Render(meta), "\n") {
 			b.WriteString("  " + ml + "\n")
+		}
+		switch msg.Status {
+		case "queued":
+			b.WriteString("  " + st.Dim.Render("queued — sending via Resend…") + "\n")
+		case "failed":
+			reason := strings.TrimSpace(msg.Error)
+			if reason == "" {
+				reason = "couldn't send"
+			}
+			line := "failed — " + reason + " · :retry to try again"
+			for _, sl := range strings.Split(st.ErrorText.Width(width-2).Render(line), "\n") {
+				b.WriteString("  " + sl + "\n")
+			}
 		}
 		b.WriteString("\n")
 

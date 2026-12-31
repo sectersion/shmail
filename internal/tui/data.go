@@ -19,13 +19,17 @@ type Account struct {
 	KeyFP    string
 }
 
-// Message is one email inside a thread.
+// Message is one email inside a thread. Status is empty for received/lab
+// mail and "queued", "sent", or "failed" for outbound mail.
 type Message struct {
+	ID        string
 	FromName  string
 	FromEmail string
 	To        string
 	Date      string
 	Body      string
+	Status    string
+	Error     string
 }
 
 // Thread is a conversation. Sent threads have To set; incoming threads do not.

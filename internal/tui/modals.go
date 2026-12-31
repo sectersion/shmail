@@ -377,14 +377,12 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 
 	switch name {
 	case "compose":
-		if m.liveInbox() {
-			m.modal = modalNone
-			m.toastNow("Sending isn't wired up yet", true)
-			return m, m.toastCmd()
-		}
 		m.modal = modalNone
 		cmd := m.openCompose("new")
 		return m, cmd
+	case "retry":
+		m.modal = modalNone
+		return m.retrySelectedFailed()
 	case "refresh":
 		m.modal = modalNone
 		m.busy = true

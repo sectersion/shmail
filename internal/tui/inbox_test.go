@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -20,10 +21,55 @@ type fakeInboxBackend struct {
 	keysErr   error
 	invite    InviteInfo
 
+	sendErr      error
+	sendOutcome  SendOutcome
+	onSend       func(SendRequest) (SendOutcome, error)
+	retryErr     error
+	retryOutcome SendOutcome
+	onRetry      func(string) (SendOutcome, error)
+
 	loadCalls  int
 	lastQuery  string
 	unreadCall []string
 	mintCalls  int
+	sendCalls  []SendRequest
+	retryCalls []string
+}
+
+func (f *fakeInboxBackend) Send(req SendRequest) (SendOutcome, error) {
+	f.sendCalls = append(f.sendCalls, req)
+	if f.onSend != nil {
+		return f.onSend(req)
+	}
+	if f.sendErr != nil {
+		return f.sendOutcome, f.sendErr
+	}
+	out := f.sendOutcome
+	if out.MessageID == "" {
+		out.MessageID = fmt.Sprintf("m%d", len(f.sendCalls))
+	}
+	if out.To == "" {
+		out.To = req.To
+	}
+	return out, nil
+}
+
+func (f *fakeInboxBackend) Retry(messageID string) (SendOutcome, error) {
+	f.retryCalls = append(f.retryCalls, messageID)
+	if f.onRetry != nil {
+		return f.onRetry(messageID)
+	}
+	if f.retryErr != nil {
+		return f.retryOutcome, f.retryErr
+	}
+	out := f.retryOutcome
+	if out.MessageID == "" {
+		out.MessageID = messageID
+	}
+	if out.To == "" {
+		out.To = "maya@chen.dev"
+	}
+	return out, nil
 }
 
 func (f *fakeInboxBackend) LoadThreads(query string) ([]Thread, error) {
@@ -34,7 +80,7 @@ func (f *fakeInboxBackend) LoadThreads(query string) ([]Thread, error) {
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
-		return f.threads, nil
+		return cloneThreads(f.threads), nil
 	}
 	var out []Thread
 	for _, t := range f.threads {
@@ -46,7 +92,16 @@ func (f *fakeInboxBackend) LoadThreads(query string) ([]Thread, error) {
 			out = append(out, t)
 		}
 	}
-	return out, nil
+	return cloneThreads(out), nil
+}
+
+func cloneThreads(in []Thread) []Thread {
+	out := make([]Thread, len(in))
+	for i, t := range in {
+		t.Messages = append([]Message(nil), t.Messages...)
+		out[i] = t
+	}
+	return out
 }
 
 func (f *fakeInboxBackend) SetThreadUnread(id string, unread bool) error {
@@ -432,27 +487,278 @@ func TestLiveInboxQuitKeysAndCommands(t *testing.T) {
 	_ = view
 }
 
-func TestLiveInboxComposeGated(t *testing.T) {
+func TestLiveInboxComposeSends(t *testing.T) {
 	backend := &fakeInboxBackend{threads: liveThreads()}
+	backend.onSend = func(req SendRequest) (SendOutcome, error) {
+		backend.threads = append([]Thread{{
+			ID: "3", FromName: "oliver", FromEmail: "oliver@shmail.test", To: req.To,
+			Subject: req.Subject, Time: "now",
+			Messages: []Message{{
+				ID: "m-new", FromName: "oliver", FromEmail: "oliver@shmail.test", To: req.To,
+				Date: "Dec 31, 2026 · 18:00", Body: req.Body, Status: "sent",
+			}},
+		}}, backend.threads...)
+		return SendOutcome{MessageID: "m-new", ThreadID: "3", To: req.To}, nil
+	}
 	m := newLiveInbox(t, backend, liveAccount(true))
 
-	m, cmd := press(t, m, "c")
-	if m.modal != modalNone {
-		t.Fatalf("live c should not open compose, modal=%v", m.modal)
+	m, _ = press(t, m, "c")
+	if m.modal != modalCompose || m.compose.mode != "new" {
+		t.Fatalf("live c modal=%v mode=%q", m.modal, m.compose.mode)
 	}
-	if !m.toastErr || !strings.Contains(m.toast, "isn't wired up yet") {
+	m = typeText(t, m, "friend@example.com")
+	m, _ = press(t, m, "tab")
+	m = typeText(t, m, "hello over ssh")
+	m, _ = press(t, m, "tab")
+	m = typeText(t, m, "real mail now")
+	m, cmd := press(t, m, "ctrl+d")
+	if !m.compose.sending || !m.busy || m.busyWhat != "send" {
+		t.Fatalf("sending=%v busy=%v what=%q err=%q", m.compose.sending, m.busy, m.busyWhat, m.compose.err)
+	}
+	m = settleCmd(t, m, cmd)
+	if len(backend.sendCalls) != 1 {
+		t.Fatalf("send calls = %d, want 1", len(backend.sendCalls))
+	}
+	call := backend.sendCalls[0]
+	if call.Mode != "new" || call.To != "friend@example.com" || call.Subject != "hello over ssh" || call.Body != "real mail now" {
+		t.Fatalf("send req = %+v", call)
+	}
+	if m.modal != modalNone || m.busy || m.busyWhat != "" {
+		t.Fatalf("after send modal=%v busy=%v what=%q", m.modal, m.busy, m.busyWhat)
+	}
+	if m.toastErr || !strings.Contains(m.toast, "Sent to friend@example.com") {
 		t.Fatalf("toast = %q err=%v", m.toast, m.toastErr)
 	}
-	_ = cmd
-
-	m, _ = press(t, m, "r")
-	if m.modal != modalNone || !strings.Contains(m.toast, "isn't wired up yet") {
-		t.Fatalf("live r modal=%v toast=%q", m.modal, m.toast)
+	if len(m.threads) != 3 || m.threads[0].Subject != "hello over ssh" || m.threads[0].Messages[0].Status != "sent" {
+		t.Fatalf("threads after reload = %+v", m.threads)
 	}
 
+	// Reply from the live inbox prefills the selected thread and sends with its id.
+	backend.sendCalls = nil
+	m, _ = press(t, m, "j")
+	m, _ = press(t, m, "r")
+	if m.modal != modalCompose || m.compose.mode != "reply" {
+		t.Fatalf("live r modal=%v mode=%q", m.modal, m.compose.mode)
+	}
+	if got := m.compose.to.Value(); got != "maya@chen.dev" {
+		t.Fatalf("reply to = %q", got)
+	}
+	m = typeText(t, m, "sounds good")
+	m, cmd = press(t, m, "ctrl+d")
+	m = settleCmd(t, m, cmd)
+	if len(backend.sendCalls) != 1 || backend.sendCalls[0].Mode != "reply" || backend.sendCalls[0].ThreadID != "1" {
+		t.Fatalf("reply calls = %+v", backend.sendCalls)
+	}
+	if m.modal != modalNone || !strings.Contains(m.toast, "Sent to maya@chen.dev") {
+		t.Fatalf("reply modal=%v toast=%q", m.modal, m.toast)
+	}
+
+	// :compose opens the modal in a live session too.
 	m, _ = press(t, m, ":", "c", "o", "m", "p", "o", "s", "e", "enter")
-	if m.modal != modalNone || !strings.Contains(m.toast, "isn't wired up yet") {
-		t.Fatalf("live :compose modal=%v toast=%q", m.modal, m.toast)
+	if m.modal != modalCompose || m.compose.mode != "new" {
+		t.Fatalf("live :compose modal=%v mode=%q", m.modal, m.compose.mode)
+	}
+}
+
+func TestLiveInboxSendFailureKeepsDraftAndRetries(t *testing.T) {
+	backend := &fakeInboxBackend{threads: liveThreads()}
+	backend.onSend = func(req SendRequest) (SendOutcome, error) {
+		backend.threads = append([]Thread{{
+			ID: "3", FromName: "oliver", FromEmail: "oliver@shmail.test", To: req.To,
+			Subject: req.Subject, Time: "failed",
+			Messages: []Message{{
+				ID: "42", FromName: "oliver", FromEmail: "oliver@shmail.test", To: req.To,
+				Date: "Dec 31, 2026 · 18:00", Body: req.Body, Status: "failed",
+				Error: "Resend daily limit reached — try again after 00:00 UTC",
+			}},
+		}}, backend.threads...)
+		return SendOutcome{MessageID: "42", ThreadID: "3", To: req.To}, errors.New("Resend daily limit reached — try again after 00:00 UTC")
+	}
+	m := newLiveInbox(t, backend, liveAccount(true))
+	m, _ = press(t, m, "c")
+	m = typeText(t, m, "friend@example.com")
+	m, _ = press(t, m, "tab")
+	m = typeText(t, m, "hello")
+	m, _ = press(t, m, "tab")
+	m = typeText(t, m, "first try")
+	m, cmd := press(t, m, "ctrl+d")
+	m = settleCmd(t, m, cmd)
+
+	if m.modal != modalCompose {
+		t.Fatalf("failed send should keep compose open, modal=%v", m.modal)
+	}
+	if m.compose.sending || m.busy {
+		t.Fatalf("sending=%v busy=%v after failure", m.compose.sending, m.busy)
+	}
+	if !strings.Contains(m.compose.err, "Resend daily limit") || m.compose.retryID != "42" {
+		t.Fatalf("err=%q retryID=%q", m.compose.err, m.compose.retryID)
+	}
+	if m.compose.to.Value() != "friend@example.com" || m.compose.subject.Value() != "hello" || !strings.Contains(m.compose.body.Value(), "first try") {
+		t.Fatalf("draft lost: to=%q subject=%q body=%q", m.compose.to.Value(), m.compose.subject.Value(), m.compose.body.Value())
+	}
+	if len(m.threads) != 3 || m.threads[0].Messages[0].Status != "failed" {
+		t.Fatalf("failed thread not reloaded: %+v", m.threads)
+	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "ctrl+d retry") {
+		t.Fatalf("compose hint missing retry:\n%s", view)
+	}
+
+	// Retrying while the draft is unchanged reuses the stored message id.
+	backend.onRetry = func(id string) (SendOutcome, error) {
+		return SendOutcome{MessageID: id, To: "friend@example.com"}, errors.New("Resend daily limit reached — try again after 00:00 UTC")
+	}
+	m, cmd = press(t, m, "ctrl+d")
+	if !m.compose.sending {
+		t.Fatalf("retry should be sending, err=%q", m.compose.err)
+	}
+	m = settleCmd(t, m, cmd)
+	if len(backend.sendCalls) != 1 {
+		t.Fatalf("retry should not call Send again, sendCalls=%d", len(backend.sendCalls))
+	}
+	if len(backend.retryCalls) != 1 || backend.retryCalls[0] != "42" {
+		t.Fatalf("retry calls = %v", backend.retryCalls)
+	}
+	if m.modal != modalCompose || m.compose.retryID != "42" || !strings.Contains(m.compose.err, "Resend daily limit") {
+		t.Fatalf("after failed retry modal=%v retryID=%q err=%q", m.modal, m.compose.retryID, m.compose.err)
+	}
+
+	// A successful retry closes compose, toasts, and reloads the timeline.
+	backend.onRetry = func(id string) (SendOutcome, error) {
+		backend.threads = append([]Thread{{
+			ID: "3", FromName: "oliver", FromEmail: "oliver@shmail.test", To: "friend@example.com",
+			Subject: "hello", Time: "now",
+			Messages: []Message{{
+				ID: "42", FromName: "oliver", FromEmail: "oliver@shmail.test", To: "friend@example.com",
+				Date: "Dec 31, 2026 · 18:01", Body: "first try", Status: "sent",
+			}},
+		}}, backend.threads[1:]...)
+		return SendOutcome{MessageID: id, ThreadID: "3", To: "friend@example.com"}, nil
+	}
+	m, cmd = press(t, m, "ctrl+d")
+	m = settleCmd(t, m, cmd)
+	if m.modal != modalNone || m.busy {
+		t.Fatalf("successful retry modal=%v busy=%v", m.modal, m.busy)
+	}
+	if m.toastErr || !strings.Contains(m.toast, "Sent to friend@example.com") {
+		t.Fatalf("toast = %q err=%v", m.toast, m.toastErr)
+	}
+	if len(m.threads) != 3 || m.threads[0].Messages[0].Status != "sent" || len(backend.sendCalls) != 1 {
+		t.Fatalf("threads=%+v sendCalls=%d", m.threads, len(backend.sendCalls))
+	}
+}
+
+func TestLiveInboxEditedDraftSendsNewMessage(t *testing.T) {
+	backend := &fakeInboxBackend{threads: liveThreads()}
+	backend.onSend = func(req SendRequest) (SendOutcome, error) {
+		if !strings.Contains(req.Body, "fixed") {
+			return SendOutcome{MessageID: "42", ThreadID: "3", To: req.To}, errors.New("Resend rejected the message — check the recipient address")
+		}
+		return SendOutcome{MessageID: "43", ThreadID: "3", To: req.To}, nil
+	}
+	m := newLiveInbox(t, backend, liveAccount(true))
+	m, _ = press(t, m, "c")
+	m = typeText(t, m, "friend@example.com")
+	m, _ = press(t, m, "tab")
+	m = typeText(t, m, "hello")
+	m, _ = press(t, m, "tab")
+	m = typeText(t, m, "bad draft")
+	m, cmd := press(t, m, "ctrl+d")
+	m = settleCmd(t, m, cmd)
+	if m.modal != modalCompose || m.compose.retryID != "42" {
+		t.Fatalf("after failed send modal=%v retryID=%q err=%q", m.modal, m.compose.retryID, m.compose.err)
+	}
+
+	// Editing the draft turns the next ctrl+d into a fresh send.
+	m = typeText(t, m, " fixed")
+	m, cmd = press(t, m, "ctrl+d")
+	m = settleCmd(t, m, cmd)
+	if len(backend.sendCalls) != 2 || len(backend.retryCalls) != 0 {
+		t.Fatalf("edited draft sendCalls=%d retryCalls=%v", len(backend.sendCalls), backend.retryCalls)
+	}
+	if m.modal != modalNone || !strings.Contains(m.toast, "Sent to friend@example.com") {
+		t.Fatalf("after edited send modal=%v toast=%q", m.modal, m.toast)
+	}
+}
+
+func TestLiveInboxRetryCommand(t *testing.T) {
+	failedThread := Thread{
+		ID: "3", FromName: "oliver", FromEmail: "oliver@shmail.test", To: "friend@example.com",
+		Subject: "hello", Time: "failed",
+		Messages: []Message{{
+			ID: "41", FromName: "oliver", FromEmail: "oliver@shmail.test", To: "friend@example.com",
+			Date: "Dec 31, 2026 · 17:50", Body: "hi", Status: "failed",
+			Error: "Resend daily limit reached — try again after 00:00 UTC",
+		}},
+	}
+	threadsWithFailed := func(status string) []Thread {
+		th := failedThread
+		th.Time = "now"
+		th.Messages = append([]Message(nil), failedThread.Messages...)
+		th.Messages[0].Status = status
+		if status == "sent" {
+			th.Messages[0].Error = ""
+		}
+		return []Thread{th, liveThreads()[1]}
+	}
+	backend := &fakeInboxBackend{threads: threadsWithFailed("failed")}
+	backend.onRetry = func(id string) (SendOutcome, error) {
+		backend.threads = threadsWithFailed("sent")
+		return SendOutcome{MessageID: id, ThreadID: "3", To: "friend@example.com"}, nil
+	}
+	m := newLiveInbox(t, backend, liveAccount(true))
+
+	// Failed state renders in the list time slot and the reading pane.
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "failed") {
+		t.Fatalf("failed state missing from list:\n%s", view)
+	}
+	preview := ansi.Strip(m.previewContent(m.threads[0], 200))
+	if !strings.Contains(preview, "failed — Resend daily limit reached — try again after 00:00 UTC · :retry to try again") {
+		t.Fatalf("failed status missing from preview:\n%s", preview)
+	}
+
+	m, cmd := press(t, m, ":", "r", "e", "t", "r", "y", "enter")
+	if !m.busy || m.busyWhat != "retry" {
+		t.Fatalf("retry busy=%v what=%q", m.busy, m.busyWhat)
+	}
+	if m.threads[0].Messages[0].Status != "queued" {
+		t.Fatalf("optimistic status = %q, want queued", m.threads[0].Messages[0].Status)
+	}
+	if queued := ansi.Strip(m.previewContent(m.threads[0], 200)); !strings.Contains(queued, "queued — sending via Resend…") {
+		t.Fatalf("queued status missing from preview:\n%s", queued)
+	}
+	m = settleCmd(t, m, cmd)
+	if len(backend.retryCalls) != 1 || backend.retryCalls[0] != "41" {
+		t.Fatalf("retry calls = %v", backend.retryCalls)
+	}
+	if m.busy || m.toastErr || !strings.Contains(m.toast, "Sent to friend@example.com") {
+		t.Fatalf("after retry busy=%v toast=%q err=%v", m.busy, m.toast, m.toastErr)
+	}
+	if m.threads[0].Messages[0].Status != "sent" {
+		t.Fatalf("status after reload = %q", m.threads[0].Messages[0].Status)
+	}
+
+	// Retry failure surfaces the backend error and restores the failed thread.
+	backend2 := &fakeInboxBackend{threads: threadsWithFailed("failed")}
+	backend2.retryErr = errors.New("slow down — max 3 sends per minute, try again in 12s")
+	m2 := newLiveInbox(t, backend2, liveAccount(true))
+	m2, cmd = press(t, m2, ":", "r", "e", "t", "r", "y", "enter")
+	m2 = settleCmd(t, m2, cmd)
+	if !m2.toastErr || !strings.Contains(m2.toast, "slow down") {
+		t.Fatalf("retry failure toast = %q err=%v", m2.toast, m2.toastErr)
+	}
+	if m2.threads[0].Messages[0].Status != "failed" {
+		t.Fatalf("failed status should be restored, got %q", m2.threads[0].Messages[0].Status)
+	}
+
+	// No failed message in the selected thread.
+	backend3 := &fakeInboxBackend{threads: liveThreads()}
+	m3 := newLiveInbox(t, backend3, liveAccount(true))
+	m3, _ = press(t, m3, ":", "r", "e", "t", "r", "y", "enter")
+	if !m3.toastErr || !strings.Contains(m3.toast, "No failed message in this thread") {
+		t.Fatalf("no-failed toast = %q err=%v", m3.toast, m3.toastErr)
+	}
+	if len(backend3.retryCalls) != 0 {
+		t.Fatalf("retry calls = %v, want none", backend3.retryCalls)
 	}
 }
 

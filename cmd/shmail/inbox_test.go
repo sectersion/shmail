@@ -1,0 +1,493 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sectersion/shmail/internal/config"
+	"github.com/sectersion/shmail/internal/resend"
+	"github.com/sectersion/shmail/internal/store"
+	"github.com/sectersion/shmail/internal/tui"
+)
+
+type resendCapture struct {
+	mu     sync.Mutex
+	sends  []map[string]any
+	auths  []string
+	gets   []string
+	sendFn func(w http.ResponseWriter, payload map[string]any)
+	getFn  func(w http.ResponseWriter, id string)
+	srv    *httptest.Server
+}
+
+func newResendCapture(t *testing.T) *resendCapture {
+	t.Helper()
+	rc := &resendCapture{}
+	rc.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc.mu.Lock()
+		rc.auths = append(rc.auths, r.Header.Get("Authorization"))
+		sendFn, getFn := rc.sendFn, rc.getFn
+		rc.mu.Unlock()
+
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/emails":
+			var payload map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Errorf("decode send payload: %v", err)
+			}
+			rc.mu.Lock()
+			rc.sends = append(rc.sends, payload)
+			rc.mu.Unlock()
+			if sendFn != nil {
+				sendFn(w, payload)
+				return
+			}
+			rc.mu.Lock()
+			id := fmt.Sprintf("email_%d", len(rc.sends))
+			rc.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"` + id + `"}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/emails/"):
+			id := strings.TrimPrefix(r.URL.Path, "/emails/")
+			rc.mu.Lock()
+			rc.gets = append(rc.gets, id)
+			rc.mu.Unlock()
+			if getFn != nil {
+				getFn(w, id)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"` + id + `","message_id":"<` + id + `@resend.dev>"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(rc.srv.Close)
+	return rc
+}
+
+func (rc *resendCapture) setSendFn(fn func(w http.ResponseWriter, payload map[string]any)) {
+	rc.mu.Lock()
+	rc.sendFn = fn
+	rc.mu.Unlock()
+}
+
+func (rc *resendCapture) client(apiKey string) *resend.Client {
+	c := resend.New(apiKey)
+	c.BaseURL = rc.srv.URL
+	return c
+}
+
+func (rc *resendCapture) sendCount() int {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	return len(rc.sends)
+}
+
+func (rc *resendCapture) sendAt(i int) map[string]any {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	return rc.sends[i]
+}
+
+func (rc *resendCapture) lastSend() map[string]any {
+	return rc.sendAt(rc.sendCount() - 1)
+}
+
+func (rc *resendCapture) getCalls() []string {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	return append([]string(nil), rc.gets...)
+}
+
+func (rc *resendCapture) authHeaders() []string {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	return append([]string(nil), rc.auths...)
+}
+
+func newOutboundBackend(t *testing.T, rc *resendCapture, apiKey string) (config.Config, *store.Store, inboxBackend) {
+	t.Helper()
+	cfg := testConfig(t)
+	st, err := store.Open(cfg.DB)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	u, err := st.RegisterOwner(cfg.Owner, cfg.Owner, testKeyInput("SHA256:owner"), time.Now())
+	if err != nil {
+		t.Fatalf("register owner: %v", err)
+	}
+	mailer := resend.New(apiKey)
+	if rc != nil {
+		mailer = rc.client(apiKey)
+	}
+	b := inboxBackend{
+		st:        st,
+		user:      u,
+		cfg:       cfg,
+		sessionFP: "SHA256:owner",
+		mailer:    mailer,
+		limits: store.SendLimits{
+			PerUserDay: perUserDayLimit,
+			PerUserMin: perUserMinLimit,
+			GlobalDay:  cfg.DailySendBudget,
+		},
+	}
+	return cfg, st, b
+}
+
+func TestSendStoresAndDeliversThroughResend(t *testing.T) {
+	rc := newResendCapture(t)
+	cfg, st, b := newOutboundBackend(t, rc, "re_live_key")
+
+	out, err := b.Send(tui.SendRequest{Mode: "new", To: "Maya@Chen.dev", Subject: "hello", Body: "hi from ssh"})
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if out.MessageID == "" || out.ThreadID == "" || out.To != "maya@chen.dev" {
+		t.Fatalf("outcome = %+v", out)
+	}
+	if rc.sendCount() != 1 {
+		t.Fatalf("send count = %d, want 1", rc.sendCount())
+	}
+	payload := rc.lastSend()
+	if payload["from"] != "oliver <oliver@"+cfg.Domain+">" {
+		t.Fatalf("from = %v, want the signed-in user's address", payload["from"])
+	}
+	if payload["subject"] != "hello" || payload["text"] != "hi from ssh" {
+		t.Fatalf("payload = %v", payload)
+	}
+	to, _ := payload["to"].([]any)
+	if len(to) != 1 || to[0] != "maya@chen.dev" {
+		t.Fatalf("payload to = %v", payload["to"])
+	}
+	if _, ok := payload["headers"]; ok {
+		t.Fatalf("new message should carry no threading headers: %v", payload["headers"])
+	}
+	for _, auth := range rc.authHeaders() {
+		if auth != "Bearer re_live_key" {
+			t.Fatalf("Authorization = %q", auth)
+		}
+	}
+	if gets := rc.getCalls(); len(gets) != 1 || gets[0] != "email_1" {
+		t.Fatalf("message id lookups = %v, want [email_1]", gets)
+	}
+
+	msgs, err := st.ListUserMessages(b.user.ID)
+	if err != nil {
+		t.Fatalf("ListUserMessages: %v", err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("messages = %d, want 1", len(msgs))
+	}
+	m := msgs[0]
+	if m.Status != "sent" || m.ResendID != "email_1" || m.MessageIDHeader != "<email_1@resend.dev>" {
+		t.Fatalf("stored message = %+v", m)
+	}
+	if m.Direction != "out" || m.FromAddr != "oliver@"+cfg.Domain || m.ErrorText != "" {
+		t.Fatalf("stored message = %+v", m)
+	}
+
+	ths, err := b.LoadThreads("")
+	if err != nil {
+		t.Fatalf("LoadThreads: %v", err)
+	}
+	if len(ths) != 1 || ths[0].To != "maya@chen.dev" || ths[0].Subject != "hello" {
+		t.Fatalf("threads = %+v", ths)
+	}
+	if ths[0].Messages[0].Status != "sent" || ths[0].Messages[0].ID == "" || ths[0].Messages[0].Error != "" {
+		t.Fatalf("thread message = %+v", ths[0].Messages[0])
+	}
+}
+
+func TestReplyThreadsUnderLastMessage(t *testing.T) {
+	rc := newResendCapture(t)
+	_, st, b := newOutboundBackend(t, rc, "re_live_key")
+
+	first, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hello", Body: "first"})
+	if err != nil {
+		t.Fatalf("Send new: %v", err)
+	}
+	reply, err := b.Send(tui.SendRequest{Mode: "reply", ThreadID: first.ThreadID, To: "maya@chen.dev", Subject: "Re: hello", Body: "second"})
+	if err != nil {
+		t.Fatalf("Send reply: %v", err)
+	}
+	if reply.ThreadID != first.ThreadID {
+		t.Fatalf("reply thread = %q, want %q", reply.ThreadID, first.ThreadID)
+	}
+	if rc.sendCount() != 2 {
+		t.Fatalf("send count = %d, want 2", rc.sendCount())
+	}
+	headers, _ := rc.lastSend()["headers"].(map[string]any)
+	if headers["In-Reply-To"] != "<email_1@resend.dev>" || headers["References"] != "<email_1@resend.dev>" {
+		t.Fatalf("reply headers = %v", headers)
+	}
+	if rc.lastSend()["subject"] != "Re: hello" || rc.lastSend()["text"] != "second" {
+		t.Fatalf("reply payload = %v", rc.lastSend())
+	}
+	threads, err := st.ListThreads(b.user.ID)
+	if err != nil {
+		t.Fatalf("ListThreads: %v", err)
+	}
+	if len(threads) != 1 || threads[0].MessageCount != 2 {
+		t.Fatalf("threads after reply = %+v", threads)
+	}
+
+	// Replying to a thread that isn't there fails before calling Resend.
+	if _, err := b.Send(tui.SendRequest{Mode: "reply", ThreadID: "999", To: "maya@chen.dev", Subject: "Re: gone", Body: "hi"}); err == nil || !strings.Contains(err.Error(), "thread is gone") {
+		t.Fatalf("reply to missing thread = %v", err)
+	}
+	if rc.sendCount() != 2 {
+		t.Fatalf("missing-thread reply should not call Resend, sends=%d", rc.sendCount())
+	}
+}
+
+func TestSendFailureMarksFailedAndRetryResends(t *testing.T) {
+	rc := newResendCapture(t)
+	_, st, b := newOutboundBackend(t, rc, "re_live_key")
+	rc.setSendFn(func(w http.ResponseWriter, payload map[string]any) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"statusCode":422,"name":"daily_quota_exceeded","message":"You have reached your daily email sending quota."}`))
+	})
+
+	out, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hello", Body: "first try"})
+	if err == nil || err.Error() != "Resend daily limit reached — try again after 00:00 UTC" {
+		t.Fatalf("Send error = %v", err)
+	}
+	if out.MessageID == "" || out.ThreadID == "" || out.To != "maya@chen.dev" {
+		t.Fatalf("failed outcome should still identify the stored message: %+v", out)
+	}
+	msgs, _ := st.ListUserMessages(b.user.ID)
+	if len(msgs) != 1 {
+		t.Fatalf("messages = %d, want 1", len(msgs))
+	}
+	if msgs[0].Status != "failed" || msgs[0].ErrorText != "Resend daily limit reached — try again after 00:00 UTC" || msgs[0].ResendID != "" {
+		t.Fatalf("failed message = %+v", msgs[0])
+	}
+
+	// Retry with Resend healthy again: same row, now sent.
+	rc.setSendFn(nil)
+	retryOut, err := b.Retry(out.MessageID)
+	if err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	if retryOut.MessageID != out.MessageID || retryOut.ThreadID != out.ThreadID || retryOut.To != "maya@chen.dev" {
+		t.Fatalf("retry outcome = %+v", retryOut)
+	}
+	if rc.sendCount() != 2 {
+		t.Fatalf("send count = %d, want 2", rc.sendCount())
+	}
+	msgs, _ = st.ListUserMessages(b.user.ID)
+	if len(msgs) != 1 {
+		t.Fatalf("retry duplicated the message: %d rows", len(msgs))
+	}
+	if msgs[0].Status != "sent" || msgs[0].ResendID != "email_2" || msgs[0].MessageIDHeader != "<email_2@resend.dev>" || msgs[0].ErrorText != "" {
+		t.Fatalf("message after retry = %+v", msgs[0])
+	}
+
+	// A sent message can't be retried, and an unknown id errors cleanly.
+	if _, err := b.Retry(out.MessageID); err == nil || !strings.Contains(err.Error(), "can't be retried") {
+		t.Fatalf("retry sent message = %v", err)
+	}
+	if _, err := b.Retry("nope"); err == nil || !strings.Contains(err.Error(), "can't be retried") {
+		t.Fatalf("retry bad id = %v", err)
+	}
+}
+
+func TestSendRateLimits(t *testing.T) {
+	t.Run("per-minute", func(t *testing.T) {
+		rc := newResendCapture(t)
+		_, st, b := newOutboundBackend(t, rc, "re_live_key")
+		for i := 0; i < perUserMinLimit; i++ {
+			if _, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hi", Body: "msg"}); err != nil {
+				t.Fatalf("send %d: %v", i, err)
+			}
+		}
+		_, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hi", Body: "too fast"})
+		if err == nil || !strings.Contains(err.Error(), "slow down — max 3 sends per minute, try again in") {
+			t.Fatalf("minute limit error = %v", err)
+		}
+		if rc.sendCount() != perUserMinLimit {
+			t.Fatalf("rate-limited send reached Resend: sends=%d", rc.sendCount())
+		}
+		msgs, _ := st.ListUserMessages(b.user.ID)
+		if len(msgs) != perUserMinLimit {
+			t.Fatalf("rate-limited send was stored: %d rows", len(msgs))
+		}
+	})
+
+	t.Run("per-day", func(t *testing.T) {
+		rc := newResendCapture(t)
+		_, st, b := newOutboundBackend(t, rc, "re_live_key")
+		b.limits = store.SendLimits{PerUserDay: 1}
+		if _, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hi", Body: "one"}); err != nil {
+			t.Fatalf("first send: %v", err)
+		}
+		_, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hi", Body: "two"})
+		if err == nil || err.Error() != "you've hit today's send limit (1/day) — try again after 00:00 UTC" {
+			t.Fatalf("day limit error = %v", err)
+		}
+		if msgs, _ := st.ListUserMessages(b.user.ID); len(msgs) != 1 {
+			t.Fatalf("day-limited send was stored: %d rows", len(msgs))
+		}
+	})
+
+	t.Run("global", func(t *testing.T) {
+		rc := newResendCapture(t)
+		_, _, b := newOutboundBackend(t, rc, "re_live_key")
+		b.limits = store.SendLimits{GlobalDay: 1}
+		if _, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hi", Body: "one"}); err != nil {
+			t.Fatalf("first send: %v", err)
+		}
+		_, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hi", Body: "two"})
+		if err == nil || err.Error() != "Resend daily limit reached — try again after 00:00 UTC" {
+			t.Fatalf("global limit error = %v", err)
+		}
+		if rc.sendCount() != 1 {
+			t.Fatalf("global-limited send reached Resend: sends=%d", rc.sendCount())
+		}
+	})
+}
+
+func TestSendResendErrorMapping(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{
+			name:   "daily quota",
+			status: http.StatusUnprocessableEntity,
+			body:   `{"statusCode":422,"name":"daily_quota_exceeded","message":"You have reached your daily email sending quota."}`,
+			want:   "Resend daily limit reached — try again after 00:00 UTC",
+		},
+		{
+			name:   "monthly quota",
+			status: http.StatusUnprocessableEntity,
+			body:   `{"statusCode":422,"name":"monthly_quota_exceeded","message":"You have reached your monthly email sending quota."}`,
+			want:   "Resend monthly limit reached — sending resumes next month",
+		},
+		{
+			name:   "rate limited",
+			status: http.StatusTooManyRequests,
+			body:   `{"statusCode":429,"name":"rate_limit_exceeded","message":"Too many requests"}`,
+			want:   "Resend is rate limiting sends — try again in a moment",
+		},
+		{
+			name:   "bad api key",
+			status: http.StatusUnauthorized,
+			body:   `{"statusCode":401,"name":"validation_error","message":"API key is invalid"}`,
+			want:   "Resend rejected the API key — check RESEND_API_KEY",
+		},
+		{
+			name:   "server error",
+			status: http.StatusInternalServerError,
+			body:   `{"statusCode":500,"name":"application_error","message":"Something went wrong"}`,
+			want:   "Resend had a server error — try again in a moment",
+		},
+		{
+			name:   "rejected message",
+			status: http.StatusUnprocessableEntity,
+			body:   `{"statusCode":422,"name":"validation_error","message":"Invalid to field"}`,
+			want:   "Resend rejected the message — check the recipient address",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rc := newResendCapture(t)
+			_, st, b := newOutboundBackend(t, rc, "re_live_key")
+			rc.setSendFn(func(w http.ResponseWriter, payload map[string]any) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			})
+			_, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hi", Body: "msg"})
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("Send error = %v, want %q", err, tc.want)
+			}
+			msgs, _ := st.ListUserMessages(b.user.ID)
+			if len(msgs) != 1 || msgs[0].Status != "failed" || msgs[0].ErrorText != tc.want {
+				t.Fatalf("stored failure = %+v", msgs)
+			}
+		})
+	}
+
+	t.Run("network", func(t *testing.T) {
+		rc := newResendCapture(t)
+		_, st, b := newOutboundBackend(t, rc, "re_live_key")
+		b.mailer.BaseURL = "http://127.0.0.1:1"
+		_, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hi", Body: "msg"})
+		if err == nil || err.Error() != "couldn't reach Resend — try again" {
+			t.Fatalf("network error = %v", err)
+		}
+		msgs, _ := st.ListUserMessages(b.user.ID)
+		if len(msgs) != 1 || msgs[0].Status != "failed" {
+			t.Fatalf("stored network failure = %+v", msgs)
+		}
+	})
+}
+
+func TestSendWithoutAPIKeyAndValidation(t *testing.T) {
+	rc := newResendCapture(t)
+	_, st, b := newOutboundBackend(t, rc, "")
+
+	// No API key: no Resend call, no stored row, clear message.
+	if _, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hi", Body: "msg"}); err == nil || err.Error() != "Resend isn't configured on this server — set RESEND_API_KEY" {
+		t.Fatalf("no-key Send error = %v", err)
+	}
+	if rc.sendCount() != 0 {
+		t.Fatalf("no-key send called Resend: %d", rc.sendCount())
+	}
+	if msgs, _ := st.ListUserMessages(b.user.ID); len(msgs) != 0 {
+		t.Fatalf("no-key send stored rows: %+v", msgs)
+	}
+
+	// Validation guards the backend even if the TUI is bypassed.
+	for _, tc := range []struct {
+		name string
+		req  tui.SendRequest
+		want string
+	}{
+		{"bad address", tui.SendRequest{Mode: "new", To: "not-an-email", Subject: "s", Body: "b"}, "that doesn't look like an email address"},
+		{"empty subject", tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "  ", Body: "b"}, "add a subject"},
+		{"empty body", tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "s", Body: "  "}, "write a message first"},
+	} {
+		if _, err := b.Send(tc.req); err == nil || err.Error() != tc.want {
+			t.Fatalf("%s error = %v, want %q", tc.name, err, tc.want)
+		}
+	}
+	if rc.sendCount() != 0 {
+		t.Fatalf("invalid sends called Resend: %d", rc.sendCount())
+	}
+
+	// A failed message can't be retried without a key, and stays failed.
+	rc2 := newResendCapture(t)
+	_, st2, b2 := newOutboundBackend(t, rc2, "re_live_key")
+	rc2.setSendFn(func(w http.ResponseWriter, payload map[string]any) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"statusCode":500,"name":"application_error","message":"boom"}`))
+	})
+	out, err := b2.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hi", Body: "msg"})
+	if err == nil || out.MessageID == "" {
+		t.Fatalf("failed send = %+v, %v", out, err)
+	}
+	b2.mailer = resend.New("")
+	retryOut, err := b2.Retry(out.MessageID)
+	if err == nil || err.Error() != "Resend isn't configured on this server — set RESEND_API_KEY" {
+		t.Fatalf("no-key Retry error = %v", err)
+	}
+	if retryOut.MessageID != out.MessageID {
+		t.Fatalf("no-key Retry outcome = %+v, want message id preserved", retryOut)
+	}
+	msgs, _ := st2.ListUserMessages(b2.user.ID)
+	if len(msgs) != 1 || msgs[0].Status != "failed" {
+		t.Fatalf("message after no-key retry = %+v", msgs)
+	}
+}

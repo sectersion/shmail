@@ -1,0 +1,238 @@
+package resend
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func testClient(t *testing.T, handler http.HandlerFunc) *Client {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	c := New("re_test_key")
+	c.BaseURL = srv.URL + "/"
+	return c
+}
+
+func TestSendRequestShape(t *testing.T) {
+	var (
+		method, path, auth, contentType string
+		got                             map[string]any
+	)
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		method, path = r.Method, r.URL.Path
+		auth = r.Header.Get("Authorization")
+		contentType = r.Header.Get("Content-Type")
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Errorf("decode body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"email_abc123"}`))
+	})
+
+	res, err := c.Send(context.Background(), SendRequest{
+		From:    "oliver <oliver@shmail.test>",
+		To:      []string{"maya@chen.dev"},
+		CC:      []string{"arjun@patel.codes"},
+		Subject: "Re: hello",
+		Text:    "hi there",
+		Headers: map[string]string{
+			"In-Reply-To": "<msg1@shmail.test>",
+			"References":  "<msg1@shmail.test>",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if res.ID != "email_abc123" {
+		t.Fatalf("id = %q", res.ID)
+	}
+	if method != http.MethodPost || path != "/emails" {
+		t.Fatalf("request = %s %s", method, path)
+	}
+	if auth != "Bearer re_test_key" {
+		t.Fatalf("Authorization = %q", auth)
+	}
+	if contentType != "application/json" {
+		t.Fatalf("Content-Type = %q", contentType)
+	}
+	if got["from"] != "oliver <oliver@shmail.test>" || got["subject"] != "Re: hello" || got["text"] != "hi there" {
+		t.Fatalf("payload = %v", got)
+	}
+	to, _ := got["to"].([]any)
+	if len(to) != 1 || to[0] != "maya@chen.dev" {
+		t.Fatalf("payload to = %v", got["to"])
+	}
+	cc, _ := got["cc"].([]any)
+	if len(cc) != 1 || cc[0] != "arjun@patel.codes" {
+		t.Fatalf("payload cc = %v", got["cc"])
+	}
+	headers, _ := got["headers"].(map[string]any)
+	if headers["In-Reply-To"] != "<msg1@shmail.test>" || headers["References"] != "<msg1@shmail.test>" {
+		t.Fatalf("payload headers = %v", got["headers"])
+	}
+}
+
+func TestSendWithoutHeadersOmitsField(t *testing.T) {
+	var got map[string]any
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_, _ = w.Write([]byte(`{"id":"email_1"}`))
+	})
+	if _, err := c.Send(context.Background(), SendRequest{From: "a@x.dev", To: []string{"b@y.dev"}, Subject: "s", Text: "t"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if _, ok := got["headers"]; ok {
+		t.Fatalf("headers should be omitted when empty, got %v", got["headers"])
+	}
+	if _, ok := got["cc"]; ok {
+		t.Fatalf("cc should be omitted when empty, got %v", got["cc"])
+	}
+}
+
+func TestSendNoAPIKey(t *testing.T) {
+	called := false
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		_, _ = w.Write([]byte(`{"id":"email_1"}`))
+	})
+	c.APIKey = ""
+	if c.Configured() {
+		t.Fatal("Configured() should be false with an empty key")
+	}
+	_, err := c.Send(context.Background(), SendRequest{From: "a@x.dev", To: []string{"b@y.dev"}})
+	if !errors.Is(err, ErrNoAPIKey) {
+		t.Fatalf("Send error = %v, want ErrNoAPIKey", err)
+	}
+	if called {
+		t.Fatal("Send should not call the API without a key")
+	}
+}
+
+func TestSendAPIErrors(t *testing.T) {
+	tests := []struct {
+		name       string
+		status     int
+		body       string
+		wantName   string
+		wantMsg    string
+		quota      bool
+		rateLimted bool
+	}{
+		{
+			name:     "daily quota",
+			status:   http.StatusUnprocessableEntity,
+			body:     `{"statusCode":422,"name":"daily_quota_exceeded","message":"You have reached your daily email sending quota."}`,
+			wantName: "daily_quota_exceeded",
+			wantMsg:  "You have reached your daily email sending quota.",
+			quota:    true,
+		},
+		{
+			name:     "monthly quota",
+			status:   http.StatusUnprocessableEntity,
+			body:     `{"statusCode":422,"name":"monthly_quota_exceeded","message":"Monthly quota reached."}`,
+			wantName: "monthly_quota_exceeded",
+			wantMsg:  "Monthly quota reached.",
+			quota:    true,
+		},
+		{
+			name:       "rate limited",
+			status:     http.StatusTooManyRequests,
+			body:       `{"statusCode":429,"name":"rate_limit_exceeded","message":"Too many requests."}`,
+			wantName:   "rate_limit_exceeded",
+			wantMsg:    "Too many requests.",
+			rateLimted: true,
+		},
+		{
+			name:     "invalid api key",
+			status:   http.StatusUnauthorized,
+			body:     `{"statusCode":401,"name":"validation_error","message":"API key is invalid"}`,
+			wantName: "validation_error",
+			wantMsg:  "API key is invalid",
+		},
+		{
+			name:    "plain text error",
+			status:  http.StatusBadGateway,
+			body:    "upstream exploded",
+			wantMsg: "upstream exploded",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			})
+			_, err := c.Send(context.Background(), SendRequest{From: "a@x.dev", To: []string{"b@y.dev"}, Subject: "s", Text: "t"})
+			var ae *APIError
+			if !errors.As(err, &ae) {
+				t.Fatalf("Send error = %v, want *APIError", err)
+			}
+			if ae.StatusCode != tc.status || ae.Name != tc.wantName || ae.Message != tc.wantMsg {
+				t.Fatalf("APIError = %+v, want status=%d name=%q msg=%q", ae, tc.status, tc.wantName, tc.wantMsg)
+			}
+			if IsQuota(err) != tc.quota {
+				t.Fatalf("IsQuota(%v) = %v, want %v", err, IsQuota(err), tc.quota)
+			}
+			if IsRateLimited(err) != tc.rateLimted {
+				t.Fatalf("IsRateLimited(%v) = %v, want %v", err, IsRateLimited(err), tc.rateLimted)
+			}
+		})
+	}
+}
+
+func TestSendBadResponses(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"not json", `not json`},
+		{"missing id", `{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			})
+			if _, err := c.Send(context.Background(), SendRequest{From: "a@x.dev", To: []string{"b@y.dev"}, Subject: "s", Text: "t"}); err == nil {
+				t.Fatal("Send should fail on malformed response")
+			}
+		})
+	}
+}
+
+func TestMessageIDLookup(t *testing.T) {
+	var method, path, auth string
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		method, path, auth = r.Method, r.URL.Path, r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"id":"email_abc123","message_id":"<abc123@resend.dev>"}`))
+	})
+	mid, err := c.MessageID(context.Background(), "email_abc123")
+	if err != nil {
+		t.Fatalf("MessageID: %v", err)
+	}
+	if mid != "<abc123@resend.dev>" {
+		t.Fatalf("message id = %q", mid)
+	}
+	if method != http.MethodGet || path != "/emails/email_abc123" || auth != "Bearer re_test_key" {
+		t.Fatalf("request = %s %s auth=%q", method, path, auth)
+	}
+
+	failing := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"statusCode":404,"name":"not_found","message":"Email not found"}`))
+	})
+	if _, err := failing.MessageID(context.Background(), "email_missing"); err == nil {
+		t.Fatal("MessageID should error on 404")
+	}
+	if _, err := failing.MessageID(context.Background(), ""); err == nil {
+		t.Fatal("MessageID should reject an empty id")
+	}
+	noKey := New("")
+	if _, err := noKey.MessageID(context.Background(), "email_1"); !errors.Is(err, ErrNoAPIKey) {
+		t.Fatalf("MessageID without key = %v, want ErrNoAPIKey", err)
+	}
+}

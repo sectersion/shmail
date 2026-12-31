@@ -326,6 +326,37 @@ func TestOwnerInboxReadSearchInviteRegister(t *testing.T) {
 	maya.waitExit()
 }
 
+func TestComposeWithoutResendKeyShowsConfigError(t *testing.T) {
+	cfg, st, addr := newTestServer(t)
+	now := time.Now()
+	ownerSigner, ownerFP := newClientKey(t)
+	owner, err := st.RegisterOwner(cfg.Owner, cfg.Owner, testKeyInput(ownerFP), now)
+	if err != nil {
+		t.Fatalf("RegisterOwner: %v", err)
+	}
+
+	s := dialSession(t, addr, cfg.Owner, ownerSigner)
+	s.waitFor("Inbox is empty")
+	s.send("c")
+	s.waitFor("New message")
+	s.send("friend@example.com")
+	s.send("\t")
+	s.send("hello over ssh")
+	s.send("\t")
+	s.send("hi from ssh")
+	s.send("\x04")
+	s.waitFor("Resend isn't configured on this server")
+	// The compose modal stays open with the draft and the error.
+	if got := s.plain(); !strings.Contains(got, "ctrl+d send") || !strings.Contains(got, "hello over ssh") {
+		t.Fatalf("compose modal should stay open after the error:\n%s", got)
+	}
+	if msgs, err := st.ListUserMessages(owner.ID); err != nil || len(msgs) != 0 {
+		t.Fatalf("no-key compose should not store a message: %+v, %v", msgs, err)
+	}
+	s.send("\x03")
+	s.waitExit()
+}
+
 func TestRegisterRejections(t *testing.T) {
 	cfg, st, addr := newTestServer(t)
 	now := time.Now()

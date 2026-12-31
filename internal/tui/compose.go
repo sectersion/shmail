@@ -23,6 +23,17 @@ type composeState struct {
 	focus    int // 0 to, 1 subject, 2 body
 	err      string
 	sending  bool
+
+	// retryID and the draft snapshot remember a failed delivery so ctrl+d on
+	// the unchanged draft retries the stored message instead of duplicating it.
+	retryID      string
+	retryTo      string
+	retrySubject string
+	retryBody    string
+}
+
+func (cs composeState) retryDraft(to, subject, body string) bool {
+	return cs.retryID != "" && cs.retryTo == to && cs.retrySubject == subject && cs.retryBody == body
 }
 
 func (m *Model) composeBoxWidth() int {
@@ -202,6 +213,14 @@ func (m Model) sendCompose() (tea.Model, tea.Cmd) {
 	cs.err = ""
 	m.busy = true
 	m.busyWhat = "send"
+	if m.liveInbox() {
+		retryID := ""
+		if cs.retryDraft(to, subject, body) {
+			retryID = cs.retryID
+		}
+		req := SendRequest{Mode: cs.mode, ThreadID: cs.threadID, To: to, Subject: subject, Body: body}
+		return m, tea.Batch(m.spinner.Tick, m.sendMailCmd(req, retryID))
+	}
 	done := tea.Tick(850*time.Millisecond, func(time.Time) tea.Msg {
 		return sendDoneMsg{
 			mode:     cs.mode,
@@ -324,6 +343,9 @@ func (m Model) composeModalView() string {
 	hint := "tab next field · ctrl+d send · esc cancel"
 	if cs.mode == "reply" {
 		hint = "tab next field · ctrl+d send reply · esc cancel"
+	}
+	if !cs.sending && cs.retryDraft(strings.TrimSpace(cs.to.Value()), strings.TrimSpace(cs.subject.Value()), strings.TrimSpace(cs.body.Value())) {
+		hint = "tab next field · ctrl+d retry · esc cancel"
 	}
 	b.WriteString("  " + st.ModalHint.Render(hint))
 

@@ -23,6 +23,28 @@ type InboxBackend interface {
 	MintInvite() (InviteInfo, error)
 	// Keys lists the public keys enrolled on the account.
 	Keys() ([]SSHKeyInfo, error)
+	// Send stores and delivers a validated message from the signed-in user.
+	// On a delivery failure the returned outcome still carries the stored
+	// message id so the draft can be retried in place.
+	Send(req SendRequest) (SendOutcome, error)
+	// Retry resends a failed outbound message by its stored id.
+	Retry(messageID string) (SendOutcome, error)
+}
+
+// SendRequest is a validated outbound message handed to the mail backend.
+type SendRequest struct {
+	Mode     string // "new" or "reply"
+	ThreadID string
+	To       string
+	Subject  string
+	Body     string
+}
+
+// SendOutcome identifies the stored message after a send or retry.
+type SendOutcome struct {
+	MessageID string
+	ThreadID  string
+	To        string
 }
 
 // InviteInfo is a freshly minted invite code and when it stops working.
@@ -60,6 +82,14 @@ type inviteMintedMsg struct {
 type keysLoadedMsg struct {
 	keys []SSHKeyInfo
 	err  error
+}
+
+type sendResultMsg struct {
+	req     SendRequest
+	retry   bool
+	fromCmd bool
+	outcome SendOutcome
+	err     error
 }
 
 // NewInboxSession builds a signed-in inbox backed by a live mail service.
@@ -117,6 +147,115 @@ func (m Model) mintInviteCmd() tea.Cmd {
 		invite, err := backend.MintInvite()
 		return inviteMintedMsg{invite: invite, err: err}
 	}
+}
+
+// sendMailCmd sends req, or retries the stored message retryID when non-empty.
+func (m Model) sendMailCmd(req SendRequest, retryID string) tea.Cmd {
+	backend := m.inboxBackend
+	if backend == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		var (
+			out SendOutcome
+			err error
+		)
+		if retryID != "" {
+			out, err = backend.Retry(retryID)
+		} else {
+			out, err = backend.Send(req)
+		}
+		return sendResultMsg{req: req, retry: retryID != "", outcome: out, err: err}
+	}
+}
+
+// retryMailCmd retries a failed message from the command palette.
+func (m Model) retryMailCmd(messageID string) tea.Cmd {
+	backend := m.inboxBackend
+	if backend == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		out, err := backend.Retry(messageID)
+		return sendResultMsg{retry: true, fromCmd: true, outcome: out, err: err}
+	}
+}
+
+func (m Model) finishSendResult(msg sendResultMsg) (tea.Model, tea.Cmd) {
+	m.busy = false
+	m.busyWhat = ""
+	to := msg.outcome.To
+	if to == "" {
+		to = msg.req.To
+	}
+	if msg.fromCmd {
+		if msg.err != nil {
+			m.toastNow(msg.err.Error(), true)
+		} else {
+			m.toastNow("Sent to "+to, false)
+		}
+		return m, tea.Batch(m.loadThreadsCmd(m.query), m.toastCmd())
+	}
+	cs := &m.compose
+	if msg.err != nil {
+		cs.sending = false
+		cs.err = msg.err.Error()
+		if msg.outcome.MessageID != "" {
+			cs.retryID = msg.outcome.MessageID
+			cs.retryTo = msg.req.To
+			cs.retrySubject = msg.req.Subject
+			cs.retryBody = msg.req.Body
+		} else if msg.retry {
+			// The stored message is no longer retryable; the next ctrl+d
+			// sends the draft as a fresh message.
+			cs.retryID, cs.retryTo, cs.retrySubject, cs.retryBody = "", "", "", ""
+		}
+		return m, m.loadThreadsCmd(m.query)
+	}
+	m.modal = modalNone
+	m.compose = composeState{}
+	m.toastNow("Sent to "+to, false)
+	if msg.req.Mode == "new" {
+		m.query = ""
+		m.searchInput.SetValue("")
+		m.selected = 0
+		m.previewFor = ""
+		return m, tea.Batch(m.loadThreadsCmd(""), m.toastCmd())
+	}
+	return m, tea.Batch(m.loadThreadsCmd(m.query), m.toastCmd())
+}
+
+// selectedFailedMessage locates the newest failed message in the selected
+// thread, returning (-1, -1) when there is none.
+func (m Model) selectedFailedMessage() (int, int) {
+	i := m.selectedThreadIdx()
+	if i < 0 {
+		return -1, -1
+	}
+	msgs := m.threads[i].Messages
+	for j := len(msgs) - 1; j >= 0; j-- {
+		if msgs[j].Status == "failed" {
+			return i, j
+		}
+	}
+	return -1, -1
+}
+
+// retrySelectedFailed resends the last failed message in the selected thread.
+func (m Model) retrySelectedFailed() (tea.Model, tea.Cmd) {
+	ti, mi := m.selectedFailedMessage()
+	if ti < 0 || m.threads[ti].Messages[mi].ID == "" || !m.liveInbox() {
+		m.toastNow("No failed message in this thread", true)
+		return m, m.toastCmd()
+	}
+	msg := &m.threads[ti].Messages[mi]
+	id := msg.ID
+	msg.Status = "queued"
+	msg.Error = ""
+	m.busy = true
+	m.busyWhat = "retry"
+	m.refreshPreview()
+	return m, tea.Batch(m.spinner.Tick, m.retryMailCmd(id))
 }
 
 func (m Model) finishThreadsLoaded(msg threadsLoadedMsg) (tea.Model, tea.Cmd) {

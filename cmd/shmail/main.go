@@ -19,6 +19,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/sectersion/shmail/internal/config"
+	"github.com/sectersion/shmail/internal/resend"
 	sshserver "github.com/sectersion/shmail/internal/ssh"
 	"github.com/sectersion/shmail/internal/store"
 	"github.com/sectersion/shmail/internal/tui"
@@ -127,7 +128,18 @@ func sessionHandler(s ssh.Session, st *store.Store, cfg config.Config) (tea.Mode
 		KeyType:  keyType,
 		KeyFP:    shortFingerprint(fp),
 	}
-	backend := inboxBackend{st: st, user: u, cfg: cfg, sessionFP: fp}
+	backend := inboxBackend{
+		st:        st,
+		user:      u,
+		cfg:       cfg,
+		sessionFP: fp,
+		mailer:    resend.New(cfg.ResendAPIKey),
+		limits: store.SendLimits{
+			PerUserDay: perUserDayLimit,
+			PerUserMin: perUserMinLimit,
+			GlobalDay:  cfg.DailySendBudget,
+		},
+	}
 	return tui.NewInboxSession(acct, backend), nil
 }
 

@@ -25,8 +25,9 @@ keys.
 | Register wizard wired to real invites; `cmd/shmail` serves register@ + signed-in placeholder | Done |
 | `internal/store`: thread/message queries, ordering, unread toggle, search, demo mail seed | Done |
 | Live inbox over SSH: real threads/preview, read/unread persisted, search via store, owner `:invite` minting, `:keys` listing, `SHMAIL_SEED_DEMO` demo mail | Done |
+| Outbound mail via Resend: send client, live compose/reply, queued → sent → failed states, `:retry`, rate limits (10/day, 3/min, global budget) | Done (S3 code + tests; live send waits on `RESEND_API_KEY` + verified domain) |
 | CI, README stub, `.env.example` | Todo (S0) |
-| Everything else (S3–S6) | Todo |
+| Everything else (S4–S6) | Todo |
 
 ## Time budget
 
@@ -74,11 +75,11 @@ padding needed.
 
 ### S3 — M2: Outbound mail via Resend (~2 h)
 
-- [ ] `internal/resend`: raw `net/http` `Send` with `from` forced to the authenticated user's address; reply headers (`In-Reply-To`/`References`).
-- [ ] Compose/reply sends for real: queued → sent → failed states in the TUI, error text, retry.
-- [ ] Rate limits: 10/day and 3/min per user, global 60/day `SHMAIL_DAILY_SEND_BUDGET`; tests.
-- [ ] Store sent messages and append/prepend to the timeline as `to:` threads.
-- Done when: a real email from `oliver@shmail.vaultless.dev` lands in Oliver's Gmail, and a rate-limited send shows a clear error.
+- [x] `internal/resend`: raw `net/http` `Send` with `from` forced to the authenticated user's address; reply headers (`In-Reply-To`/`References`).
+- [x] Compose/reply sends for real: queued → sent → failed states in the TUI, error text, retry.
+- [x] Rate limits: 10/day and 3/min per user, global 60/day `SHMAIL_DAILY_SEND_BUDGET`; tests.
+- [x] Store sent messages and append/prepend to the timeline as `to:` threads.
+- Done when: a real email from `oliver@shmail.vaultless.dev` lands in Oliver's Gmail, and a rate-limited send shows a clear error. Code paths are verified against an `httptest` Resend server and the local SSH session; the live Gmail check waits on `RESEND_API_KEY` and the verified domain in S4/S5.
 
 ### S4 — M3: Inbound mail + webhook (~2.5 h)
 

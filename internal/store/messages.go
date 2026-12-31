@@ -43,6 +43,7 @@ type Message struct {
 	CreatedAt       time.Time
 	Status          string // received, queued, sent, failed
 	ResendID        string
+	ErrorText       string
 }
 
 // dbtx is the query surface shared by *sql.DB and *sql.Tx.
@@ -158,7 +159,7 @@ func escapeLike(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
-const messageColumns = `id, thread_id, user_id, direction, message_id_header, in_reply_to, refs, from_name, from_addr, to_addrs, cc_addrs, subject, body_text, body_html, snippet, created_at, status, resend_id`
+const messageColumns = `id, thread_id, user_id, direction, message_id_header, in_reply_to, refs, from_name, from_addr, to_addrs, cc_addrs, subject, body_text, body_html, snippet, created_at, status, resend_id, error_text`
 
 func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 	var (
@@ -168,7 +169,7 @@ func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 	)
 	if err := row.Scan(&m.ID, &m.ThreadID, &m.UserID, &m.Direction, &m.MessageIDHeader,
 		&m.InReplyTo, &m.Refs, &m.FromName, &m.FromAddr, &to, &cc, &m.Subject,
-		&m.BodyText, &m.BodyHTML, &m.Snippet, &created, &m.Status, &m.ResendID); err != nil {
+		&m.BodyText, &m.BodyHTML, &m.Snippet, &created, &m.Status, &m.ResendID, &m.ErrorText); err != nil {
 		return Message{}, err
 	}
 	m.ToAddrs = decodeList(to)
@@ -286,11 +287,11 @@ func insertMessage(q dbtx, m Message) (Message, error) {
 	res, err := q.Exec(
 		`INSERT INTO messages (thread_id, user_id, direction, message_id_header, in_reply_to, refs,
 		   from_name, from_addr, to_addrs, cc_addrs, subject, body_text, body_html, snippet,
-		   created_at, status, resend_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   created_at, status, resend_id, error_text)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ThreadID, m.UserID, m.Direction, m.MessageIDHeader, m.InReplyTo, m.Refs,
 		m.FromName, m.FromAddr, encodeList(m.ToAddrs), encodeList(m.CCAddrs), m.Subject,
-		m.BodyText, m.BodyHTML, m.Snippet, created, m.Status, m.ResendID,
+		m.BodyText, m.BodyHTML, m.Snippet, created, m.Status, m.ResendID, m.ErrorText,
 	)
 	if err != nil {
 		if isForeignKeyErr(err) {

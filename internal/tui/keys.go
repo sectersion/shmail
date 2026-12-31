@@ -20,6 +20,7 @@ type KeyMap struct {
 	Quit       key.Binding
 	Refresh    key.Binding
 	Keys       key.Binding
+	Retry      key.Binding
 	Invite     key.Binding
 }
 
@@ -41,6 +42,7 @@ func DefaultKeyMap() KeyMap {
 		Quit:       key.NewBinding(key.WithKeys("q"), key.WithHelp("q", "quit")),
 		Refresh:    key.NewBinding(key.WithKeys(":refresh"), key.WithHelp(":refresh", "sync mail from Resend")),
 		Keys:       key.NewBinding(key.WithKeys(":keys"), key.WithHelp(":keys", "ssh keys on this account")),
+		Retry:      key.NewBinding(key.WithKeys(":retry"), key.WithHelp(":retry", "resend failed mail")),
 		Invite:     key.NewBinding(key.WithKeys(":invite"), key.WithHelp(":invite", "mint a 15-minute invite code")),
 	}
 }
@@ -55,7 +57,7 @@ func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.Top, k.Bottom, k.Open, k.Back},
 		{k.Compose, k.Reply, k.ToggleRead, k.Search, k.Command, k.Help, k.Quit},
-		{k.Refresh, k.Keys, k.Invite},
+		{k.Refresh, k.Retry, k.Keys, k.Invite},
 	}
 }
 
@@ -73,6 +75,7 @@ var commands = []command{
 	{"compose", "write a new message"},
 	{"refresh", "sync mail from Resend"},
 	{"keys", "show SSH keys on this account"},
+	{"retry", "resend the failed message in this thread"},
 	{"invite", "mint a 15-minute invite code (owner)"},
 	{"help", "open the help menu"},
 	{"q", "close this SSH session"},
