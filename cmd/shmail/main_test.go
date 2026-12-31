@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -222,11 +223,107 @@ func TestRegisterWithInviteThenLogin(t *testing.T) {
 		t.Fatalf("invite after registration = %v, want ErrInviteUsed", err)
 	}
 
-	// The freshly registered key logs in as maya.
+	// The freshly registered key logs in as maya and lands in a real inbox.
 	s2 := dialSession(t, addr, "maya", signer)
-	s2.waitFor("Signed in as maya@" + cfg.Domain)
-	s2.send("q")
+	s2.waitFor("maya@" + cfg.Domain)
+	s2.waitFor("Inbox is empty")
+	s2.send("\x03")
 	s2.waitExit()
+}
+
+func waitThreadUnread(t *testing.T, st *store.Store, userID int64, subject string, want bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		threads, err := st.ListThreads(userID)
+		if err != nil {
+			t.Fatalf("ListThreads: %v", err)
+		}
+		for _, th := range threads {
+			if th.Subject == subject && (th.UnreadCount > 0) == want {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("thread %q unread never became %v", subject, want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestOwnerInboxReadSearchInviteRegister(t *testing.T) {
+	cfg, st, addr := newTestServer(t)
+	now := time.Now()
+	ownerSigner, ownerFP := newClientKey(t)
+	owner, err := st.RegisterOwner(cfg.Owner, cfg.Owner, testKeyInput(ownerFP), now)
+	if err != nil {
+		t.Fatalf("RegisterOwner: %v", err)
+	}
+	if ok, err := st.SeedDemoMail(owner.ID, owner.Username+"@"+cfg.Domain, now); err != nil || !ok {
+		t.Fatalf("SeedDemoMail = %v, %v", ok, err)
+	}
+
+	s := dialSession(t, addr, cfg.Owner, ownerSigner)
+	s.waitFor("Re: ssh email demo")
+	s.waitFor("to: arjun@patel.codes")
+	s.waitFor("Welcome to Clanker")
+	if got := s.plain(); !strings.Contains(got, cfg.Owner+"@"+cfg.Domain) {
+		t.Fatalf("header missing account address:\n%s", got)
+	}
+	// SSH sessions are not *os.File, so color must come from the client env.
+	if raw := s.got.String(); !strings.Contains(raw, "\x1b[38;") {
+		t.Fatalf("inbox stream has no color escapes:\n%q", raw)
+	}
+
+	// Toggle unread on the newest thread (the sent invite-code thread).
+	s.send("u")
+	waitThreadUnread(t, st, owner.ID, "invite code for shmail", true)
+
+	// Move to Maya's unread thread and open it: it becomes read in the store.
+	s.send("j\r")
+	waitThreadUnread(t, st, owner.ID, "Re: ssh email demo — can I try it?", false)
+	s.send("h")
+
+	// Search filters the timeline.
+	s.send("/maya\r")
+	s.waitFor("/maya")
+
+	// Mint a real invite from the owner TUI.
+	s.send(":invite\r")
+	s.waitFor("Invite code")
+	codeRe := regexp.MustCompile(`SH-[A-Z2-9]{4}-[A-Z2-9]{4}`)
+	matches := codeRe.FindAllString(s.plain(), -1)
+	if len(matches) == 0 {
+		t.Fatalf("no invite code in output:\n%s", s.plain())
+	}
+	match := matches[len(matches)-1]
+	if err := st.CheckInvite(match, time.Now()); err != nil {
+		t.Fatalf("minted code %s not valid in store: %v", match, err)
+	}
+	s.send("\x03")
+	s.waitExit()
+
+	// A second user registers with the minted code.
+	signer2, _ := newClientKey(t)
+	reg := dialSession(t, addr, "register", signer2)
+	reg.waitFor("You're invited")
+	reg.send(match + "\r")
+	reg.waitFor("Pick a username")
+	reg.send("maya\r")
+	reg.waitFor("Account created")
+	reg.send("\r")
+	reg.waitExit()
+	if err := st.CheckInvite(match, time.Now()); !errors.Is(err, store.ErrInviteUsed) {
+		t.Fatalf("minted invite after register = %v, want ErrInviteUsed", err)
+	}
+
+	// The new account can sign in and is refused :invite (owner only).
+	maya := dialSession(t, addr, "maya", signer2)
+	maya.waitFor("Inbox is empty")
+	maya.send(":invite\r")
+	maya.waitFor("owner only")
+	maya.send("\x03")
+	maya.waitExit()
 }
 
 func TestRegisterRejections(t *testing.T) {

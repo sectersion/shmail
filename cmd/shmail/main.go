@@ -1,6 +1,6 @@
 // Command shmail is the shmail SSH server: a Wish server that serves the
-// register wizard at register@ and (for now) a signed-in placeholder at every
-// other username, with public-key authentication against the SQLite store.
+// register wizard at register@ and the signed-in inbox at every other
+// username, with public-key authentication against the SQLite store.
 package main
 
 import (
@@ -45,6 +45,7 @@ func main() {
 
 	if cfg.SeedDemo {
 		seedDemoInvite(st, cfg, logger)
+		seedDemoMail(st, cfg, logger)
 	}
 
 	srv, err := sshserver.New(cfg, st, logger, sessionHandler)
@@ -85,14 +86,49 @@ func seedDemoInvite(st *store.Store, cfg config.Config, logger *slog.Logger) {
 	logger.Info("seeded demo invite", "code", demoInviteCode, "valid_for", "24h")
 }
 
+func seedDemoMail(st *store.Store, cfg config.Config, logger *slog.Logger) {
+	owner, err := st.UserByUsername(cfg.Owner)
+	if err != nil {
+		logger.Info("demo mail skipped: owner is not registered yet", "owner", cfg.Owner)
+		return
+	}
+	seeded, err := st.SeedDemoMail(owner.ID, owner.Username+"@"+cfg.Domain, time.Now())
+	if err != nil {
+		logger.Error("seed demo mail", "err", err)
+		return
+	}
+	if !seeded {
+		logger.Info("demo mail skipped: owner already has threads", "owner", cfg.Owner)
+		return
+	}
+	logger.Info("seeded demo mail", "owner", cfg.Owner)
+}
+
 // sessionHandler routes register@ to the signup wizard and everyone else to
-// their session model.
+// their signed-in inbox.
 func sessionHandler(s ssh.Session, st *store.Store, cfg config.Config) (tea.Model, []tea.ProgramOption) {
 	if s.User() == sshserver.RegisterUser {
 		backend := registerBackend{st: st, cfg: cfg, key: keyInputFromSSH(s.PublicKey())}
 		return tui.NewRegisterSession(backend), nil
 	}
-	return inboxModel{user: s.User(), domain: cfg.Domain}, nil
+	u, err := st.UserByUsername(s.User())
+	if err != nil {
+		return nil, nil
+	}
+	keyType, fp := "", ""
+	if key := s.PublicKey(); key != nil {
+		keyType = keyTypeLabel(key.Type())
+		fp = gossh.FingerprintSHA256(key)
+	}
+	acct := tui.Account{
+		Username: u.Username,
+		Email:    u.Username + "@" + cfg.Domain,
+		IsOwner:  u.IsOwner,
+		KeyType:  keyType,
+		KeyFP:    shortFingerprint(fp),
+	}
+	backend := inboxBackend{st: st, user: u, cfg: cfg, sessionFP: fp}
+	return tui.NewInboxSession(acct, backend), nil
 }
 
 func keyInputFromSSH(key ssh.PublicKey) store.KeyInput {
@@ -207,26 +243,4 @@ func friendlyRegisterErr(err error, owner string) error {
 	default:
 		return errors.New("couldn't create the account right now — try again")
 	}
-}
-
-// inboxModel is the signed-in placeholder until the real inbox lands in M1.
-type inboxModel struct {
-	user   string
-	domain string
-}
-
-func (m inboxModel) Init() tea.Cmd { return nil }
-
-func (m inboxModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if k, ok := msg.(tea.KeyPressMsg); ok {
-		switch k.String() {
-		case "q", "ctrl+c", "esc":
-			return m, tea.Quit
-		}
-	}
-	return m, nil
-}
-
-func (m inboxModel) View() tea.View {
-	return tea.NewView("Signed in as " + m.user + "@" + m.domain + ".\n\nYour inbox lands in M1. Press q to quit.\n")
 }

@@ -14,6 +14,9 @@ const (
 type Account struct {
 	Username string
 	Email    string
+	IsOwner  bool
+	KeyType  string
+	KeyFP    string
 }
 
 // Message is one email inside a thread.
@@ -63,7 +66,13 @@ func (t Thread) Snippet() string {
 
 // SeedAccount is the demo account used by the UI lab.
 func SeedAccount() Account {
-	return Account{Username: "oliver", Email: "oliver@" + Domain}
+	return Account{
+		Username: "oliver",
+		Email:    "oliver@" + Domain,
+		IsOwner:  true,
+		KeyType:  KeyType,
+		KeyFP:    KeyFP,
+	}
 }
 
 // SeedThreads returns the fake timeline used by the UI lab. Order is newest

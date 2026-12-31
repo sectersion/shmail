@@ -9,7 +9,6 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -331,13 +330,3 @@ func (m Model) composeModalView() string {
 	box := st.ModalBox.Width(m.composeBoxWidth()).Render(b.String())
 	return box
 }
-
-// max returns the larger of two ints.
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-var _ = lipgloss.NewStyle

@@ -2,17 +2,18 @@ package tui
 
 import (
 	"fmt"
+	"image/color"
 	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
-	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -42,7 +43,8 @@ const (
 	focusPreview
 )
 
-// Model is the UI lab: real Bubble Tea / Bubbles components over fake data.
+// Model is the shmail TUI: real Bubble Tea / Bubbles components, driven by
+// fake data in the UI lab or by a live InboxBackend in a signed-in session.
 type Model struct {
 	styles Styles
 	keys   KeyMap
@@ -64,17 +66,24 @@ type Model struct {
 	viewport   viewport.Model
 	previewFor string
 
-	searching   bool
-	searchInput textinput.Model
-	cmdInput    textinput.Model
-	cmdError    string
-	inviteCode  string
+	searching     bool
+	searchInput   textinput.Model
+	cmdInput      textinput.Model
+	cmdSel        int
+	cmdError      string
+	inviteCode    string
+	inviteExpires time.Time
 
-	compose    composeState
-	reg        registerState
-	regBackend RegisterBackend
-	regDomain  string
-	initCmd    tea.Cmd
+	sshKeys    []SSHKeyInfo
+	keysLoaded bool
+	keysErr    string
+
+	inboxBackend InboxBackend
+	compose      composeState
+	reg          registerState
+	regBackend   RegisterBackend
+	regDomain    string
+	initCmd      tea.Cmd
 
 	spinner  spinner.Model
 	busy     bool
@@ -152,6 +161,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.layout()
 		return m, nil
 
+	case tea.ColorProfileMsg:
+		if msg.Profile != colorprofile.TrueColor {
+			// Ask the terminal whether it speaks direct color; terminals that
+			// answer upgrade the renderer to TrueColor.
+			return m, tea.Batch(tea.RequestCapability("RGB"), tea.RequestCapability("Tc"))
+		}
+		return m, nil
+
 	case spinner.TickMsg:
 		if !m.busy {
 			return m, nil
@@ -186,6 +203,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case registerDoneMsg:
 		return m.finishRegisterDone(msg), clearScreenCmd()
+
+	case threadsLoadedMsg:
+		return m.finishThreadsLoaded(msg)
+
+	case threadUnreadMsg:
+		return m.finishThreadUnread(msg)
+
+	case inviteMintedMsg:
+		return m.finishInviteMinted(msg)
+
+	case keysLoadedMsg:
+		return m.finishKeysLoaded(msg)
 
 	case tea.KeyPressMsg:
 		if m.screen == screenRegister {
@@ -298,21 +327,26 @@ func (m *Model) jumpSelection(last bool) {
 	m.refreshPreview()
 }
 
-func (m *Model) openSelected() {
+func (m *Model) openSelected() tea.Cmd {
 	i := m.selectedThreadIdx()
 	if i < 0 {
-		return
+		return nil
 	}
+	wasUnread := m.threads[i].Unread
 	m.threads[i].Unread = false
 	m.focus = focusPreview
 	m.refreshPreview()
 	m.viewport.GotoTop()
+	if wasUnread && m.liveInbox() {
+		return m.setUnreadCmd(m.threads[i].ID, false)
+	}
+	return nil
 }
 
-func (m *Model) toggleUnread() {
+func (m *Model) toggleUnread() tea.Cmd {
 	i := m.selectedThreadIdx()
 	if i < 0 {
-		return
+		return nil
 	}
 	m.threads[i].Unread = !m.threads[i].Unread
 	if m.threads[i].Unread {
@@ -320,6 +354,10 @@ func (m *Model) toggleUnread() {
 	} else {
 		m.toastNow("Marked read", false)
 	}
+	if m.liveInbox() {
+		return m.setUnreadCmd(m.threads[i].ID, m.threads[i].Unread)
+	}
+	return nil
 }
 
 // ---------- toast ----------
@@ -369,6 +407,9 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.searchInput.SetValue("")
 			m.selected = 0
 			m.refreshPreview()
+			if m.liveInbox() {
+				return m, m.loadThreadsCmd("")
+			}
 			return m, nil
 		case "enter":
 			m.searching = false
@@ -381,6 +422,9 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.selected = 0
 		m.clampSelection()
 		m.refreshPreview()
+		if m.liveInbox() {
+			return m, tea.Batch(cmd, m.loadThreadsCmd(m.query))
+		}
 		return m, cmd
 	}
 
@@ -398,24 +442,33 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.refreshPreview()
 		return m, m.searchInput.Focus()
 	case key.Matches(msg, m.keys.Compose):
+		if m.liveInbox() {
+			return m.composeUnavailable()
+		}
 		cmd := m.openCompose("new")
 		return m, cmd
 	case key.Matches(msg, m.keys.Reply):
 		if m.selectedThreadIdx() >= 0 {
+			if m.liveInbox() {
+				return m.composeUnavailable()
+			}
 			cmd := m.openCompose("reply")
 			return m, cmd
 		}
 	case key.Matches(msg, m.keys.ToggleRead):
-		m.toggleUnread()
-		return m, m.toastCmd()
+		cmd := m.toggleUnread()
+		return m, tea.Batch(cmd, m.toastCmd())
 	case key.Matches(msg, m.keys.Open):
-		m.openSelected()
+		return m, m.openSelected()
 	case key.Matches(msg, m.keys.Back):
 		if m.query != "" {
 			m.query = ""
 			m.searchInput.SetValue("")
 			m.selected = 0
 			m.refreshPreview()
+			if m.liveInbox() {
+				return m, m.loadThreadsCmd("")
+			}
 		} else if m.focus == focusPreview {
 			m.focus = focusList
 		}
@@ -444,9 +497,25 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.moveSelection(1)
 		}
 	case key.Matches(msg, m.keys.Quit):
-		m.modal = modalDisconnected
+		return m.quitSession()
 	}
 	return m, nil
+}
+
+// quitSession closes the SSH session when live; the lab keeps its reconnect
+// demo modal.
+func (m Model) quitSession() (tea.Model, tea.Cmd) {
+	if m.liveInbox() {
+		return m, tea.Quit
+	}
+	m.modal = modalDisconnected
+	return m, nil
+}
+
+// composeUnavailable reports that outbound mail is not wired up yet.
+func (m Model) composeUnavailable() (tea.Model, tea.Cmd) {
+	m.toastNow("Sending isn't wired up yet", true)
+	return m, m.toastCmd()
 }
 
 // ---------- view ----------
@@ -465,7 +534,11 @@ func (m Model) View() tea.View {
 	v.AltScreen = true
 	v.WindowTitle = m.account.Email
 	if m.screen == screenRegister {
-		v.WindowTitle = "register@" + Domain
+		domain := Domain
+		if m.regDomain != "" {
+			domain = m.regDomain
+		}
+		v.WindowTitle = "register@" + domain
 	}
 	return v
 }
@@ -553,11 +626,18 @@ func (m Model) headerView() string {
 	if m.busy && m.busyWhat == "refresh" {
 		status = st.Spinner.Render(m.spinner.View()) + " " + st.Dim.Render("syncing…")
 	}
+	keyType, keyFP := KeyType, KeyFP
+	if m.account.KeyType != "" {
+		keyType = m.account.KeyType
+	}
+	if m.account.KeyFP != "" {
+		keyFP = m.account.KeyFP
+	}
 	line1 := st.Logo.Render("shmail") + " " + st.AccountEmail.Render(m.account.Email)
 	line2 := status +
 		" " + st.Dim.Render("·") + " " + st.Dim.Render(fmt.Sprintf("%d unread", m.unreadCount())) +
-		" " + st.Dim.Render("·") + " " + st.IndigoText.Render(KeyType) + " " + st.Dim.Render(KeyFP)
-	box := st.AccountBox.Render(line1 + "\n" + line2)
+		" " + st.Dim.Render("·") + " " + st.IndigoText.Render(keyType) + " " + st.Dim.Render(keyFP)
+	box := st.AccountBox.Width(m.width - 2).Render(line1 + "\n" + line2)
 
 	return m.padLines(box, m.width)
 }
@@ -571,7 +651,7 @@ func (m Model) listPaneView(width, height int) string {
 		innerW = 10
 	}
 
-	head := st.ListHeader.Render("✉ all mail") + " " + st.Dim.Render(fmt.Sprintf("· %d thread%s", len(m.threads), plural(len(m.threads))))
+	head := st.ListHeader.Render("all mail") + " " + st.Dim.Render(fmt.Sprintf("· %d thread%s", len(m.threads), plural(len(m.threads))))
 	if m.query != "" {
 		head += "  " + st.FuchsiaText.Render("/"+m.query)
 	}
@@ -595,7 +675,11 @@ func (m Model) listPaneView(width, height int) string {
 	lines = append(lines, m.paneLine(head, width))
 
 	if len(idx) == 0 {
-		empty := st.Dim.Render("No messages match “" + m.query + "” — press esc to clear search")
+		emptyText := "Inbox is empty — new mail lands here"
+		if m.query != "" {
+			emptyText = "No messages match “" + m.query + "” — press esc to clear search"
+		}
+		empty := st.Dim.Render(emptyText)
 		lines = append(lines, m.paneLine("", width), m.paneLine(empty, width))
 	} else {
 		for row := start; row < len(idx) && row < start+visibleRows; row++ {
@@ -606,8 +690,13 @@ func (m Model) listPaneView(width, height int) string {
 			if selected {
 				style = st.RowSelected
 			}
-			lines = append(lines, style.Width(width).Render(" "+l1+" "))
-			lines = append(lines, style.Width(width).Render(" "+l2+" "))
+			row1 := style.Width(width).Render(" " + l1 + " ")
+			row2 := style.Width(width).Render(" " + l2 + " ")
+			if selected {
+				row1 = paintOnSelection(row1, st.SelectionBg)
+				row2 = paintOnSelection(row2, st.SelectionBg)
+			}
+			lines = append(lines, row1, row2)
 		}
 	}
 	for len(lines) < height {
@@ -663,7 +752,11 @@ func (m Model) threadLines(t Thread, selected bool, width int) (string, string) 
 		subjectStyle = st.SubjectUnread
 	}
 	subj := subjectStyle.Render(t.Subject)
-	snippet := st.Snippet.Render(" — " + t.Snippet())
+	snippetStyle := st.Snippet
+	if selected {
+		snippetStyle = st.Dim
+	}
+	snippet := snippetStyle.Render(" — " + t.Snippet())
 	line2 := ansi.Truncate("  "+subj+snippet, width, "…")
 	if w := ansi.StringWidth(line2); w < width {
 		line2 += strings.Repeat(" ", width-w)
@@ -849,6 +942,96 @@ func (m Model) previewContent(t Thread, width int) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
+// paintOnSelection rewrites a rendered row so every cell sits on the
+// selection background. lipgloss applies an outer background only until the
+// first nested style reset, which leaves the highlight patchy.
+func paintOnSelection(line string, bg color.Color) string {
+	probe := lipgloss.NewStyle().Background(bg).Render(" ")
+	cut := strings.IndexByte(probe, ' ')
+	if cut <= 0 {
+		return line
+	}
+	prefix := probe[:cut]
+	if !strings.HasPrefix(prefix, "\x1b[") || !strings.HasSuffix(prefix, "m") {
+		return line
+	}
+	bgParams := prefix[2 : len(prefix)-1]
+
+	var b strings.Builder
+	b.WriteString(prefix)
+	for i := 0; i < len(line); {
+		if line[i] != 0x1b || i+1 >= len(line) || line[i+1] != '[' {
+			b.WriteByte(line[i])
+			i++
+			continue
+		}
+		j := i + 2
+		for j < len(line) && line[j] != 'm' && (line[j] < 0x40 || line[j] > 0x7e) {
+			j++
+		}
+		if j >= len(line) {
+			b.WriteString(line[i:])
+			break
+		}
+		if line[j] != 'm' {
+			b.WriteString(line[i : j+1])
+			i = j + 1
+			continue
+		}
+		b.WriteString(rewriteSGR(line[i+2:j], bgParams))
+		i = j + 1
+	}
+	b.WriteString("\x1b[0m")
+	return b.String()
+}
+
+// rewriteSGR keeps an SGR sequence's foreground and attributes but drops any
+// background reset and reapplies bgParams at the end.
+func rewriteSGR(params, bgParams string) string {
+	if params == "" {
+		return "\x1b[0;" + bgParams + "m"
+	}
+	tokens := strings.Split(params, ";")
+	out := make([]string, 0, len(tokens)+1)
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		switch tok {
+		case "":
+			tok = "0"
+		case "49":
+			continue
+		case "0":
+			out = out[:0]
+			out = append(out, "0")
+			continue
+		case "38", "48", "58":
+			out = append(out, tok)
+			if i+1 >= len(tokens) {
+				continue
+			}
+			mode := tokens[i+1]
+			out = append(out, mode)
+			i++
+			switch mode {
+			case "5":
+				if i+1 < len(tokens) {
+					out = append(out, tokens[i+1])
+					i++
+				}
+			case "2":
+				if i+3 < len(tokens) {
+					out = append(out, tokens[i+1], tokens[i+2], tokens[i+3])
+					i += 3
+				}
+			}
+			continue
+		}
+		out = append(out, tok)
+	}
+	out = append(out, bgParams)
+	return "\x1b[" + strings.Join(out, ";") + "m"
+}
+
 // ---------- small helpers ----------
 
 func plural(n int) string {
@@ -950,9 +1133,3 @@ func overlayCenter(base, box string, w, h int) string {
 	}
 	return overlayAt(base, box, x, y)
 }
-
-// unused import guards for components referenced from other files
-var (
-	_ = textarea.New
-	_ = textinput.New
-)

@@ -462,15 +462,15 @@ func (m Model) registerInviteView(inner int, tiny bool) string {
 
 func (m Model) registerUsernameView(inner int, tiny bool) string {
 	st := m.styles
-	var b strings.Builder
-	b.WriteString(st.ModalTitle.Render("Pick a username") + "\n")
-	b.WriteString(st.Dim.Render("Your address will be <username>@shmail.vaultless.dev.\nIt can't be changed later.") + "\n\n")
-
-	b.WriteString(st.FieldLabelOn.Render("username") + "\n")
 	domain := Domain
 	if m.regDomain != "" {
 		domain = m.regDomain
 	}
+	var b strings.Builder
+	b.WriteString(st.ModalTitle.Render("Pick a username") + "\n")
+	b.WriteString(st.Dim.Render("Your address will be <username>@"+domain+".\nIt can't be changed later.") + "\n\n")
+
+	b.WriteString(st.FieldLabelOn.Render("username") + "\n")
 	suffix := "@" + domain
 	suffixW := ansiWidth(suffix) + 4
 	inputW := inner - suffixW
@@ -497,8 +497,10 @@ func (m Model) registerUsernameView(inner int, tiny bool) string {
 		default:
 			b.WriteString(st.Faint.Render(statusText))
 		}
-		b.WriteString("\n")
 	}
+	// The status line is always present so the card height stays fixed while
+	// the username is typed.
+	b.WriteString("\n")
 
 	busyLabel := "checking username…"
 	if m.busyWhat == "create" {

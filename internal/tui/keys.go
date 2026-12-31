@@ -75,5 +75,6 @@ var commands = []command{
 	{"keys", "show SSH keys on this account"},
 	{"invite", "mint a 15-minute invite code (owner)"},
 	{"help", "open the help menu"},
-	{"quit", "close the SSH session"},
+	{"q", "close this SSH session"},
+	{"qa", "close this SSH session"},
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
@@ -417,6 +418,7 @@ func TestLayoutFitsAllStates(t *testing.T) {
 }
 
 type fakeRegisterBackend struct {
+	domain    string
 	inviteErr error
 	userErr   error
 	regErr    error
@@ -447,11 +449,17 @@ func (f *fakeRegisterBackend) KeyInfo() (string, string) {
 	return "ssh-ed25519", "SHA256:livekey"
 }
 
-func (f *fakeRegisterBackend) Domain() string { return Domain }
+func (f *fakeRegisterBackend) Domain() string {
+	if f.domain != "" {
+		return f.domain
+	}
+	return Domain
+}
 
 // settleCmd runs async commands returned by Update so backend checks resolve.
 // Batches can nest (a key handler's batch may contain another batch), so it
-// walks commands recursively.
+// walks commands recursively. Commands that wait on a timer (toast expiry,
+// lab delays) are abandoned instead of blocking the test.
 func settleCmd(t *testing.T, m Model, cmd tea.Cmd) Model {
 	t.Helper()
 	var run func(c tea.Cmd, depth int) Model
@@ -459,8 +467,8 @@ func settleCmd(t *testing.T, m Model, cmd tea.Cmd) Model {
 		if c == nil || depth > 16 {
 			return m
 		}
-		msg := c()
-		if msg == nil {
+		msg, ok := runCmd(c)
+		if !ok || msg == nil {
 			return m
 		}
 		if batch, ok := msg.(tea.BatchMsg); ok {
@@ -469,7 +477,8 @@ func settleCmd(t *testing.T, m Model, cmd tea.Cmd) Model {
 			}
 			return m
 		}
-		if _, ok := msg.(spinner.TickMsg); ok {
+		switch msg.(type) {
+		case spinner.TickMsg, tea.QuitMsg:
 			return m
 		}
 		nm, next := m.Update(msg)
@@ -477,6 +486,18 @@ func settleCmd(t *testing.T, m Model, cmd tea.Cmd) Model {
 		return run(next, depth+1)
 	}
 	return run(cmd, 0)
+}
+
+// runCmd runs a command, giving up on commands that block on a timer.
+func runCmd(c tea.Cmd) (tea.Msg, bool) {
+	ch := make(chan tea.Msg, 1)
+	go func() { ch <- c() }()
+	select {
+	case msg := <-ch:
+		return msg, true
+	case <-time.After(150 * time.Millisecond):
+		return nil, false
+	}
 }
 
 func TestLiveRegisterSession(t *testing.T) {
@@ -642,4 +663,29 @@ func buildState(t *testing.T, m Model, name string) Model {
 		m.finishRegisterCheck(registerCheckedMsg{kind: "username", username: "oliver2"})
 	}
 	return m
+}
+
+func TestLiveRegisterUsernameLayoutStable(t *testing.T) {
+	backend := &fakeRegisterBackend{domain: "shmail.test"}
+	m := NewRegisterSession(backend)
+	nm, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 32})
+	m = nm.(Model)
+	m, cmd := press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if m.reg.step != regStepUsername {
+		t.Fatalf("step = %d, want username", m.reg.step)
+	}
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "Your address will be <username>@shmail.test.") {
+		t.Fatalf("username step missing live domain:\n%s", view)
+	}
+	before := len(strings.Split(m.View().Content, "\n"))
+	m = typeText(t, m, "a")
+	after := len(strings.Split(m.View().Content, "\n"))
+	if before != after {
+		t.Fatalf("card height changed while typing: %d -> %d lines", before, after)
+	}
+	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "3–30 chars · lowercase") {
+		t.Fatalf("invalid username should show the status line:\n%s", v)
+	}
 }

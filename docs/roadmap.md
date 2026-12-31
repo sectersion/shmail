@@ -23,8 +23,10 @@ keys.
 | `internal/store`: schema + migrations + account/key/invite queries (atomic invite redemption, owner bootstrap, demo invite seed) | Done |
 | `internal/ssh`: Wish server, public-key auth against stored fingerprints, password/keyboard-interactive rejected, register@ routing | Done |
 | Register wizard wired to real invites; `cmd/shmail` serves register@ + signed-in placeholder | Done |
+| `internal/store`: thread/message queries, ordering, unread toggle, search, demo mail seed | Done |
+| Live inbox over SSH: real threads/preview, read/unread persisted, search via store, owner `:invite` minting, `:keys` listing, `SHMAIL_SEED_DEMO` demo mail | Done |
 | CI, README stub, `.env.example` | Todo (S0) |
-| Everything else (S2–S6) | Todo |
+| Everything else (S3–S6) | Todo |
 
 ## Time budget
 
@@ -63,11 +65,11 @@ padding needed.
 
 ### S2 — M1: Real inbox + owner `:invite` (~2 h)
 
-- [ ] Store queries for threads/messages/unread/search; thread ordering; mark-read.
-- [ ] Swap lab fake data for store data in `internal/tui` (keep `cmd/uilab` working as a demo harness if cheap).
-- [ ] Owner `:invite` mints real single-use 15-minute codes and shows the modal; non-owner gets "owner only".
-- [ ] `:keys` lists the account's real keys (label, type, fingerprint, added).
-- [ ] `SHMAIL_SEED_DEMO=1` seeds demo mail for dev.
+- [x] Store queries for threads/messages/unread/search; thread ordering; mark-read.
+- [x] Swap lab fake data for store data in `internal/tui` (keep `cmd/uilab` working as a demo harness if cheap).
+- [x] Owner `:invite` mints real single-use 15-minute codes and shows the modal; non-owner gets "owner only".
+- [x] `:keys` lists the account's real keys (label, type, fingerprint, added).
+- [x] `SHMAIL_SEED_DEMO=1` seeds demo mail for dev.
 - Done when: Oliver logs in over SSH, reads mail, toggles unread, searches, mints a code, and a second user registers with it.
 
 ### S3 — M2: Outbound mail via Resend (~2 h)
