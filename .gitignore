@@ -1,1 +1,7 @@
 design/*.html
+.env
+.env.*
+!.env.example
+data/
+*.db
+*.db-*

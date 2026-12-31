@@ -195,8 +195,8 @@ internal/webhook/       # HTTP handler for Resend email.received (the only HTTP 
 - **Try-command test:** from a phone/another network, `ssh register@shmail.vaultless.dev`, register with a fresh `:invite` code, send + receive one mail.
 - `vhs` tape for the README demo GIF.
 
-## 8. Open questions
+## 8. Open items (defaults chosen — change only if reality disagrees)
 
-- Is the Resend-verified domain `vaultless.dev` or `shmail.vaultless.dev`? Receiving MX must be on the exact domain users get mail at.
-- Which VPS (any provider that allows inbound 22 and outbound HTTP to Resend).
-- Confirm the owner username (`oliver`) for `SHMAIL_OWNER`.
+- **Resend domain** — assumed `shmail.vaultless.dev` for both sending and receiving. First check in M3: open the Resend dashboard and confirm whether `vaultless.dev` or `shmail.vaultless.dev` is the verified domain; the receiving MX must be on the exact domain users get mail at.
+- **VPS** — any provider that allows inbound 22 and outbound HTTPS to Resend; decide at M4 (Hetzner CX22-class or similar).
+- **Owner username** — `oliver` via `SHMAIL_OWNER` (default in config); no action needed unless it changes.
