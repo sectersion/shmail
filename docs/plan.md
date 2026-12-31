@@ -95,15 +95,19 @@ How shmail stays comfortably inside it:
 ### Data model
 
 ```sql
+-- migrations in internal/store/migrations; timestamps are Unix seconds (UTC),
+-- address lists are JSON arrays of strings
 users(id, username UNIQUE, is_owner INTEGER, created_at)
-ssh_keys(id, user_id, fingerprint UNIQUE, public_key, comment, created_at)
+ssh_keys(id, user_id, fingerprint UNIQUE, public_key, key_type, comment, created_at)
 invites(code PK, created_by, expires_at, used_by, used_at, created_at)
 threads(id, user_id, subject, norm_subject, participants,
         message_count, unread_count, last_message_at)
-messages(id, thread_id, user_id, direction,
-         message_id_header, in_reply_to, references,
+messages(id, thread_id, user_id, direction CHECK(in|out),
+         message_id_header, in_reply_to, refs,
          from_name, from_addr, to_addrs, cc_addrs, subject,
-         body_text, body_html, snippet, created_at, status, resend_id)
+         body_text, body_html, snippet, created_at,
+         status CHECK(received|queued|sent|failed), resend_id)
+-- unique partial index on messages(resend_id) WHERE resend_id <> '' (webhook dedupe)
 ```
 
 - Reserved usernames: `register, admin, postmaster, abuse, root, mail, support, noreply, no-reply, www, api`.

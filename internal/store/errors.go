@@ -1,0 +1,16 @@
+package store
+
+import "errors"
+
+// Sentinel errors returned by the store's account, key, and invite queries.
+var (
+	ErrNotFound       = errors.New("store: not found")
+	ErrUsernameTaken  = errors.New("store: username already taken")
+	ErrKeyExists      = errors.New("store: ssh key already registered")
+	ErrInviteNotFound = errors.New("store: invite not found")
+	ErrInviteUsed     = errors.New("store: invite already used")
+	ErrInviteExpired  = errors.New("store: invite expired")
+	ErrInviteNotOwner = errors.New("store: invite was not created by the owner")
+	ErrOwnerExists    = errors.New("store: owner already registered")
+	ErrOwnerName      = errors.New("store: first account must be the owner username")
+)
