@@ -2,14 +2,14 @@
 
 **Email over SSH.** `ssh register@shmail.vaultless.dev` with your SSH key to claim a username; `ssh oliver@shmail.vaultless.dev` to read and send real email from a Bubble Tea TUI. No passwords, no browser, no app install — and no web UI at all.
 
-Built for **Hack Club Clanker** — open source, live link, ship by **January 15** (~16 days, 4 h minimum target). Hosted on **Hack Club Nest** (Oliver's container `oliverbigbee`), email through **Resend's free tier**.
+Built for **Hack Club Clanker** — open source, live link, ship by **January 15** (~16 days, 4 h minimum target). Hosted on **Hack Club Nest** (Oliver's container `oliverbigbee`, reached over IPv6), email through **Resend's free tier**.
 
 ---
 
 ## 0. Clanker rules → what they mean for shmail
 
 - **Public repo, README, more than one commit** — `sectersion/shmail` is already public but has only the initial commit. Commit each milestone as a real commit; README leads with the try command, demo GIF, setup, and stack.
-- **Anyone can try it from a link without building it** — there is no web UI; the try link *is* the SSH command. Nest shares one public IP and can't serve port 22, so the command carries an allocated high port: `ssh register@shmail.vaultless.dev -p <PORT>` (URI form `ssh://register@shmail.vaultless.dev:<PORT>`). README and the Clanker submission put the exact command front and center. A video is only a supplement.
+- **Anyone can try it from a link without building it** — there is no web UI; the try link *is* the SSH command: `ssh register@shmail.vaultless.dev -p 2222` (URI form `ssh://register@shmail.vaultless.dev:2222`). Nest can't serve port 22 and only exposes the container over IPv6, so the command carries `-p 2222` and requires an IPv6-capable client. README and the Clanker submission put the exact command front and center. A video is only a supplement.
 - **Invite codes are owner-minted and short-lived** — only the owner (Oliver) can create codes, from inside the TUI with `:invite`. Each code is single-use and expires after **15 minutes**.
 - **Ship asks for a screenshot** — capture a screenshot of the **real TUI** (not `design/tui-mockup.html`) on ship day and keep the README GIF fresh.
 - **Personal project, open source, not school/paid work** — fits as-is.
@@ -28,7 +28,7 @@ Built for **Hack Club Clanker** — open source, live link, ship by **January 15
 - **Threads**: replies grouped into conversations via `In-Reply-To`/`References` with a normalized-subject fallback; thread count shown in the list.
 - **One timeline**: incoming and outgoing threads share a single list (incoming shows `from:`, outgoing shows `to:`) — no folders in the MVP.
 - **TUI**: keyboard-first, vim bindings, `bubbles/help` menu, `:` command palette, account widget, Charm's lipgloss palette.
-- **Try command**: `ssh register@shmail.vaultless.dev -p <PORT>` — the single public entry point, printed in the README and on the Clanker submission. (Bare port 22 would need a dedicated VPS; on Nest the port is the trade-off.)
+- **Try command**: `ssh register@shmail.vaultless.dev -p 2222` — the single public entry point, printed in the README and on the Clanker submission. (Bare port 22 would need a dedicated VPS; on Nest, port 2222 + IPv6 is the trade-off.)
 
 ## 2. Non-goals (deferred, on purpose)
 
@@ -43,14 +43,15 @@ Built for **Hack Club Clanker** — open source, live link, ship by **January 15
 ## 3. Architecture
 
 ```
-ssh client ──▶ shmail.vaultless.dev:<SSH_PORT>  (Nest shared IP → container port)
+ssh client ──▶ shmail.vaultless.dev:2222  (Cloudflare AAAA → container IPv6, DNS-only)
                 │
                 ▼
         shmail — single Go binary + SQLite, systemd on Nest container "oliverbigbee"
-                ├─ Wish SSH server :<SSH_PORT>   (from `nest get_port`)
+                ├─ Wish SSH server :2222 (dual-stack, public IPv6 2a01:4f9:3081:399c::1406)
                 │    ├─ register@  → Bubble Tea signup wizard
                 │    └─ <user>@    → Bubble Tea mail TUI (owner sees :invite)
-                ├─ HTTP :<HTTP_PORT>/webhooks/resend   ◀── Nest Caddy (https://shmail.vaultless.dev) ◀── Resend
+                ├─ HTTP 127.0.0.1:<HTTP_PORT>/webhooks/resend
+                │      ◀── container Caddy (https://shmail.vaultless.dev, Let's Encrypt over IPv6) ◀── Resend
                 ├─ SQLite: users, ssh_keys, invites, threads, messages   (~/shmail/data)
                 └─ Resend API: send mail + fetch received mail content
 ```
@@ -59,11 +60,11 @@ ssh client ──▶ shmail.vaultless.dev:<SSH_PORT>  (Nest shared IP → contai
 
 - **Outbound**: TUI → insert message (`queued`) → `POST https://api.resend.com/emails` with `from: <user>@shmail.vaultless.dev` and `In-Reply-To`/`References` for replies → mark `sent`. Errors surface in the TUI with retry.
 - **Inbound**: MX for `shmail.vaultless.dev` → Resend Receiving → `email.received` webhook to `https://shmail.vaultless.dev/webhooks/resend` (metadata only) → verify Svix signature on the raw body → `GET https://api.resend.com/emails/receiving/{email_id}` for headers/text/HTML → dedupe by `email_id` → match recipient to a user → insert into thread → visible on next refresh (poll every 15 s, or `:refresh`).
-- **DNS on `vaultless.dev`** (needs edit access — check where the domain is managed; Resend's SPF/DKIM/DMARC records already live there):
-  - `shmail.vaultless.dev` **A** → `37.27.51.34`, **AAAA** → `2a01:4f9:3081:399c::4` (Nest's shared IPs — serves both the SSH port and Nest's Caddy).
-  - **MX** for `shmail.vaultless.dev` → the Resend receiving MX from the dashboard; SPF/DKIM/DMARC TXT records for the sending domain. MX and A coexist on the same name.
-- **Nest domain proxy**: `domains-add(domain: "shmail.vaultless.dev", proxy: <HTTP_PORT>)` (or `nest caddy add shmail.vaultless.dev --proxy localhost:<HTTP_PORT>` inside the container) so Nest's shared Caddy terminates HTTPS for the webhook. Existing Nest domains on this container: `policy.oliverbigbee.hackclub.app`, `hardwire.oliverbigbee.hackclub.app`, `relay.oliverbigbee.hackclub.app`, `tally.dino.icu` — we're well under no hard limit, but each domain is a Caddy entry.
-- **Resend domain**: verify `shmail.vaultless.dev` as a sending + receiving domain in Resend (free plan allows 3 verified domains; `vaultless.dev` may already be one of them — check the dashboard first).
+- **DNS on Cloudflare** (`vaultless.dev` is managed there; Resend records already live in the zone):
+  - `shmail.vaultless.dev` **AAAA** → `2a01:4f9:3081:399c::1406` (the container's own public IPv6), **DNS-only / grey cloud** — Cloudflare's proxy can't carry SSH and would break port 2222.
+  - **MX** for `shmail.vaultless.dev` → the Resend receiving MX from the dashboard; **TXT** SPF/DKIM/DMARC for the sending domain. MX and AAAA coexist on the same name.
+- **HTTPS for the webhook:** the container's own Caddy (`caddy.service`, `/etc/caddy/Caddyfile`, already listening on `*:80` and `*:443`) gets a site block for `shmail.vaultless.dev` → `reverse_proxy 127.0.0.1:<HTTP_PORT>`. Let's Encrypt issues the cert over IPv6 (80/443 verified reachable from outside), so the webhook is `https://shmail.vaultless.dev/webhooks/resend` with no extra proxy in front.
+- **Resend domain**: add `shmail.vaultless.dev` as a verified sending + receiving domain in Resend (free plan allows 3; `vaultless.dev` already verified does **not** cover the subdomain), copy its records into Cloudflare, and create the one `email.received` webhook pointing at `https://shmail.vaultless.dev/webhooks/resend`.
 
 ### Stack
 
@@ -71,9 +72,9 @@ ssh client ──▶ shmail.vaultless.dev:<SSH_PORT>  (Nest shared IP → contai
 - **SQLite** via `modernc.org/sqlite` (pure Go, no CGO → trivial cross-compile, single file in `~/shmail/data/shmail.db`).
 - **Resend**: thin `net/http` client in `internal/resend` (send + retrieve received + Svix signature verify with `github.com/svix/svix-webhooks` or a small HMAC implementation). Free tier only — see the budget below.
 - **Hosting — Hack Club Nest** (container `oliverbigbee`, vmid 1405/1406): 2 CPU, 2 GB RAM, 16 GB disk, Debian LXC, **no sudo**, nightly platform backups (PBS, verified). Plenty for a ~20 MB binary + SQLite.
-  - **Process:** systemd unit `shmail.service` (`Restart=always`, `EnvironmentFile=~/shmail/.env`, `WorkingDirectory=~/shmail`). No root needed — `systemctl edit --full --force` works inside the container. Rootless Docker via `nest setup docker` is an alternative, not required.
-  - **Ports:** Nest shares one public IP, so common/privileged ports are unavailable and port 22 belongs to Nest's own sshd. Allocate two free ports with `nest get_port` inside the container: one for the SSH server (`SHMAIL_SSH_ADDR=:<SSH_PORT>`), one for the webhook HTTP server (`SHMAIL_HTTP_ADDR=:<HTTP_PORT>`). Clients reach them via `hackclub.app -p <port>` / the custom domain.
-  - **HTTPS for the webhook:** handled by Nest's shared Caddy through `domains-add` (no Caddy in our process).
+  - **Process:** systemd unit `shmail.service` (`Restart=always`, `EnvironmentFile=~/shmail/.env`, `WorkingDirectory=~/shmail`). The container's root can manage systemd units directly (`systemctl edit --full --force` works); Docker 28 and Go 1.24 are already installed in the container, but a plain static binary + systemd is the plan.
+  - **Network path — IPv6 direct (verified):** the container has its own public IPv6 `2a01:4f9:3081:399c::1406`; inbound ports 80, 443, 22 and 2222 are reachable from the internet over IPv6 (checked from an external IPv6 vantage). Nest's IPv4 front is HTTP-only (Caddy/Bun proxy by Host header) and does **not** forward arbitrary container ports, so IPv4-only clients cannot reach SSH. SSH listens on `:2222` dual-stack (`SHMAIL_SSH_ADDR=:2222`), which keeps Nest's own sshd on 22 untouched; the webhook HTTP server binds `127.0.0.1:<HTTP_PORT>` behind the container's Caddy.
+  - **IPv4-only fallback (if it ever matters):** a tiny VPS TCP relay (or `cloudflared access ssh` ProxyCommand, which needs client setup) — not part of the MVP; README notes the IPv6 requirement.
   - **Data:** SQLite DB + SSH host key in `~/shmail/data` (persistent on the container, covered by Nest's nightly backups).
 - **Self-hosting alternative:** the same binary runs on any VPS under Docker Compose (shmail + Caddy, `SHMAIL_SSH_ADDR=:22`) — keep a `deploy/docker-compose.yml` for that, but Nest is the primary target.
 
@@ -186,8 +187,8 @@ Two interactive mockups live under `design/` (gitignored, local reference only):
 | M0 | Skeleton + register | 1 | ~1.5 h | Plan + `.gitignore` pushed; SQLite schema; Wish server; pubkey auth; owner bootstrap; `register@` wizard validates invite codes (insert a test code in SQLite); login rejects unknown keys |
 | M1 | Inbox UI + `:invite` | 2–3 | ~2 h | Single-timeline layout, thread list, preview, help, `:` palette, vim keys; owner `:invite` mints a 15-minute single-use code shown in a modal; register wizard polished to match `design/register-mockup.html`; `SHMAIL_SEED_DEMO=1` inserts demo mail for dev |
 | M2 | Outbound | 4–5 | ~1.5 h | Compose/reply sends via Resend; sent thread appears in the timeline as `to:`; errors shown; rate limit |
-| M3 | Inbound | 6–8 | ~2.5 h | Resend domain + MX verified; webhook deployed to Nest (`domains-add` + systemd) with signature verify and `email_id` dedupe; real Gmail → shmail reply lands in the inbox and threads correctly |
-| M4 | Deploy + try command | 9–10 | ~1.5 h | Static binary + `shmail.service` on Nest; `nest get_port` for the SSH port; DNS A/AAAA for `shmail.vaultless.dev`; `ssh register@shmail.vaultless.dev -p <PORT>` works from a phone/another network with a fresh `:invite` code; README leads with the try command + `vhs` demo GIF |
+| M3 | Inbound | 6–8 | ~2.5 h | `shmail.vaultless.dev` verified in Resend + Cloudflare MX/TXT; container Caddy site block + `shmail.service` deployed to Nest with signature verify and `email_id` dedupe; real Gmail → shmail reply lands in the inbox and threads correctly |
+| M4 | Deploy + try command | 9–10 | ~1.5 h | Static binary + `shmail.service` on Nest; Cloudflare AAAA `shmail.vaultless.dev` → `2a01:4f9:3081:399c::1406` (DNS-only); `ssh register@shmail.vaultless.dev -p 2222` works from an IPv6 network/phone with a fresh `:invite` code; README leads with the try command + `vhs` demo GIF |
 | M5 | Polish + ship | 11–12 | ~1.5 h | Search, unread toggle, empty states; `:keys add`/`:keys remove` backup-key enrollment; README complete (incl. "no password reset"); **real-TUI screenshot** captured; repo public with >1 commit; Clanker submission sent |
 | — | Buffer | 13–15 | — | Fix what broke, final end-to-end test from a clean network |
 
@@ -195,8 +196,9 @@ Two interactive mockups live under `design/` (gitignored, local reference only):
 
 - **Resend receiving/DNS misconfig** → verify MX with `dig` and send a real Gmail test on day 1 of M3, not at the end.
 - **Resend free quota shared by sent + received** → per-user 10/day, global 60/day send budget, 429 handled gracefully, webhook deduped by `email_id`.
-- **Nest can't serve port 22** → allocate a high SSH port with `nest get_port`, point `shmail.vaultless.dev` at Nest's IP, document `ssh register@shmail.vaultless.dev -p <PORT>` and an optional `~/.ssh/config` alias (`Host shmail`, `User register`, `Port <PORT>`). Port 22 is only possible on a dedicated VPS.
-- **Port blocked on some networks** → README notes the exact `-p` command; users on restrictive networks can try another connection (phone hotspot).
+- **Nest can't serve port 22** → SSH on port 2222, documented as `ssh register@shmail.vaultless.dev -p 2222` plus an optional `~/.ssh/config` alias (`Host shmail`, `User register`, `Port 2222`). Bare port 22 is only possible on a dedicated VPS.
+- **SSH is IPv6-only on Nest** → verified working from an external IPv6 host; document the requirement in the README. Most home Wi-Fi and mobile networks have IPv6; IPv4-only networks can't reach it without a VPS relay.
+- **Port blocked on some networks** → README notes the exact `-p 2222` command; users on restrictive networks can try another connection (phone hotspot).
 - **Nest downtime** → shared server, occasionally down; acceptable for a hackathon, data survives via nightly platform backups + SQLite file in `~/shmail/data`.
 - **Try-ability relies on SSH** → README + submission lead with the exact command; test it from a phone/another network; demo GIF shows the flow for anyone who can't run ssh.
 - **Invite codes leak** → single-use, 15-minute TTL, owner-only minting; a leaked code expires on its own.
@@ -223,13 +225,13 @@ deploy/docker-compose.yml  # optional self-hosting elsewhere (shmail + Caddy)
 - Webhook signature verification against a fixture payload; store tests with a temp SQLite DB.
 - Invite tests: single use, 15-minute expiry, owner-only minting, bootstrap without a code on empty DB.
 - Manual: Resend test addresses (`delivered@resend.dev`), Gmail round trip, register with a fresh `ssh-keygen` key.
-- **Try-command test:** from a phone/another network, `ssh register@shmail.vaultless.dev -p <PORT>`, register with a fresh `:invite` code, send + receive one mail; check the Resend dashboard shows the counts within 100/day.
+- **Try-command test:** from a phone/another network (with IPv6), `ssh register@shmail.vaultless.dev -p 2222`, register with a fresh `:invite` code, send + receive one mail; check the Resend dashboard shows the counts within 100/day.
 - `vhs` tape for the README demo GIF.
 
 ## 8. Open items (defaults chosen — change only if reality disagrees)
 
-- **Resend domain** — assumed `shmail.vaultless.dev` for both sending and receiving (second verified domain; `vaultless.dev` may already be the first). First check in M3: confirm which domain is verified in Resend, whether the team's **one free webhook endpoint** is free, and copy the receiving MX + SPF/DKIM/DMARC records.
-- **DNS access for `vaultless.dev`** — needed in M3/M4 to add A/AAAA for `shmail.vaultless.dev` (→ Nest IPs) and the Resend MX/TXT records. Oliver owns the domain/DNS; confirm the provider (Cloudflare? Resend's DNS?) before M3.
-- **Nest ports** — allocated in M4 inside the container: `nest get_port` once for SSH, once for HTTP. They're fixed once written into `SHMAIL_SSH_ADDR` / `SHMAIL_HTTP_ADDR`, `.env`, and the README.
-- **Nest domain proxy** — `domains-add` via the Nest MCP for `shmail.vaultless.dev` → HTTP port in M3.
+- **Resend domain** — `vaultless.dev` is verified in Resend, but `shmail.vaultless.dev` is a separate domain that still needs to be added + verified there (within the 3-domain free limit) before sending or receiving at the subdomain. In M3: add it in Resend, copy its MX + SPF/DKIM/DMARC records to Cloudflare, confirm the team's **one free webhook endpoint** is unused, then create the `email.received` webhook → `https://shmail.vaultless.dev/webhooks/resend`.
+- **Cloudflare DNS for `shmail.vaultless.dev`** — Oliver adds: AAAA → `2a01:4f9:3081:399c::1406` (DNS-only, grey cloud) for SSH; MX + TXT from Resend; optionally an `~/.ssh/config` alias note in the README.
+- **Nest ports** — SSH is fixed at **2222** (`SHMAIL_SSH_ADDR=:2222`, dual-stack, verified reachable over IPv6). Pick a free local port for the webhook HTTP server at deploy time (e.g. `SHMAIL_HTTP_ADDR=127.0.0.1:8789`) and point the container Caddy site block at it.
+- **Container Caddy** — add the `shmail.vaultless.dev` site block to `/etc/caddy/Caddyfile` and reload; the container already runs Caddy on `*:80`/`*:443` for `hardwire.oliverbigbee.hackclub.app`.
 - **Owner username** — `oliver` via `SHMAIL_OWNER` (default in config); no action needed unless it changes.
