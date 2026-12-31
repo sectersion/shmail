@@ -27,6 +27,15 @@ func TestBlockedSenders(t *testing.T) {
 	if blocked, err := s.IsSenderBlocked(maya, "maya@chen.dev"); err != nil || blocked {
 		t.Fatalf("block should be per-user, blocked = %v, %v", blocked, err)
 	}
+	if err := s.BlockSender(oliver, "@evil.example", now); err != nil {
+		t.Fatalf("BlockSender domain: %v", err)
+	}
+	if blocked, err := s.IsSenderBlocked(oliver, "anything@evil.example"); err != nil || !blocked {
+		t.Fatalf("domain block = %v, %v", blocked, err)
+	}
+	if err := s.UnblockSender(oliver, "evil.example"); err != nil {
+		t.Fatalf("UnblockSender domain: %v", err)
+	}
 	if err := s.BlockSender(oliver, "not-an-email", now); err == nil {
 		t.Fatal("BlockSender should reject an invalid address")
 	}
@@ -34,6 +43,7 @@ func TestBlockedSenders(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0] != "maya@chen.dev" {
 		t.Fatalf("ListBlockedSenders = %v, %v", list, err)
 	}
+	_ = list
 	if err := s.UnblockSender(oliver, "MAYA@chen.dev"); err != nil {
 		t.Fatalf("UnblockSender: %v", err)
 	}

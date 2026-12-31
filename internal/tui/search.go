@@ -19,11 +19,23 @@ func (m Model) matchesQuery(t Thread, query string) bool {
 		}
 		switch term.Field {
 		case "is":
-			if term.Value == "unread" && !t.Unread {
-				return false
-			}
-			if term.Value == "read" && t.Unread {
-				return false
+			switch term.Value {
+			case "unread":
+				if !t.Unread {
+					return false
+				}
+			case "read":
+				if t.Unread {
+					return false
+				}
+			case "spam":
+				if !t.IsSpam {
+					return false
+				}
+			case "notspam", "ham":
+				if t.IsSpam {
+					return false
+				}
 			}
 		case "before", "after":
 			day, err := time.Parse("2006-01-02", term.Value)

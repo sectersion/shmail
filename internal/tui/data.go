@@ -35,6 +35,8 @@ type Message struct {
 	Delivery      string // delivered, bounced, complained, delayed, failed
 	DeliveryError string
 	Raw           string
+	SpamScore     int
+	SpamReason    string
 }
 
 // Thread is a conversation. Sent threads have To set; incoming threads do not.
@@ -46,6 +48,7 @@ type Thread struct {
 	Subject   string
 	Time      string
 	Unread    bool
+	IsSpam    bool
 	Messages  []Message
 }
 

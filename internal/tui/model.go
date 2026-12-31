@@ -36,6 +36,7 @@ const (
 	modalRaw
 	modalContacts
 	modalDrafts
+	modalRules
 	modalDisconnected
 )
 
@@ -64,6 +65,8 @@ type Model struct {
 	selected     int
 	selectNewest bool
 	query        string
+	spamView     bool
+	spamCount    int
 
 	modal modalKind
 
@@ -84,6 +87,10 @@ type Model struct {
 	draftSel      int
 	draftsLoaded  bool
 	draftsErr     string
+	rulesAllowed  []string
+	rulesBlocked  []string
+	rulesLoaded   bool
+	rulesErr      string
 
 	sshKeys    []SSHKeyInfo
 	keysLoaded bool
@@ -222,7 +229,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.screen != screenInbox || !m.liveInbox() {
 			return m, nil
 		}
-		return m, tea.Batch(m.pollThreadsCmd(m.query), pollTickCmd())
+		return m, tea.Batch(m.pollThreadsCmd(m.query), m.loadSpamCountCmd(), pollTickCmd())
 
 	case threadsLoadedMsg:
 		return m.finishThreadsLoaded(msg)
@@ -257,6 +264,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case draftDeletedMsg:
 		return m.finishDraftDeleted(msg)
 
+	case spamResultMsg:
+		return m.finishSpamResult(msg)
+
+	case allowResultMsg:
+		return m.finishAllowResult(msg)
+
+	case spamCountMsg:
+		return m.finishSpamCount(msg)
+
+	case rulesLoadedMsg:
+		return m.finishRulesLoaded(msg)
+
 	case tea.KeyPressMsg:
 		if m.screen == screenRegister {
 			nm, cmd := m.handleRegisterKey(msg)
@@ -285,6 +304,9 @@ func (m *Model) applyStylesToInputs() {
 func (m Model) visibleIdx() []int {
 	var idx []int
 	for i, t := range m.threads {
+		if t.IsSpam != m.spamView {
+			continue
+		}
 		if m.matchesQuery(t, m.query) {
 			idx = append(idx, i)
 		}
@@ -423,7 +445,7 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case modalDrafts:
 		return m.updateDraftsKey(msg)
-	case modalHelp, modalKeys, modalInvite, modalRaw, modalContacts:
+	case modalHelp, modalKeys, modalInvite, modalRaw, modalContacts, modalRules:
 		if k == "esc" || k == "?" || k == "q" || k == "enter" {
 			m.modal = modalNone
 		}
@@ -610,6 +632,8 @@ func (m Model) inboxView() string {
 		base = overlayCenter(base, m.contactsModalView(), m.width, m.height)
 	case modalDrafts:
 		base = overlayCenter(base, m.draftsModalView(), m.width, m.height)
+	case modalRules:
+		base = overlayCenter(base, m.rulesModalView(), m.width, m.height)
 	case modalDisconnected:
 		base = overlayCenter(base, m.disconnectedView(), m.width, m.height)
 	}
@@ -685,8 +709,11 @@ func (m Model) headerView() string {
 	}
 	line1 := st.Logo.Render("shmail") + " " + st.AccountEmail.Render(m.account.Email)
 	line2 := status +
-		" " + st.Dim.Render("·") + " " + st.Dim.Render(fmt.Sprintf("%d unread", m.unreadCount())) +
-		" " + st.Dim.Render("·") + " " + st.IndigoText.Render(keyType) + " " + st.Dim.Render(keyFP)
+		" " + st.Dim.Render("·") + " " + st.Dim.Render(fmt.Sprintf("%d unread", m.unreadCount()))
+	if !m.spamView && m.spamCount > 0 {
+		line2 += " " + st.Dim.Render("·") + " " + st.WarnText.Render(fmt.Sprintf("%d spam hidden", m.spamCount))
+	}
+	line2 += " " + st.Dim.Render("·") + " " + st.IndigoText.Render(keyType) + " " + st.Dim.Render(keyFP)
 	box := st.AccountBox.Width(m.width - 2).Render(line1 + "\n" + line2)
 
 	return m.padLines(box, m.width)
@@ -701,7 +728,11 @@ func (m Model) listPaneView(width, height int) string {
 		innerW = 10
 	}
 
-	head := st.ListHeader.Render("all mail") + " " + st.Dim.Render(fmt.Sprintf("· %d thread%s", len(m.threads), plural(len(m.threads))))
+	listTitle := "all mail"
+	if m.spamView {
+		listTitle = "spam"
+	}
+	head := st.ListHeader.Render(listTitle) + " " + st.Dim.Render(fmt.Sprintf("· %d thread%s", len(m.threads), plural(len(m.threads))))
 	if m.query != "" {
 		head += "  " + st.FuchsiaText.Render("/"+m.query)
 	}
@@ -726,6 +757,9 @@ func (m Model) listPaneView(width, height int) string {
 
 	if len(idx) == 0 {
 		emptyText := "Inbox is empty — new mail lands here"
+		if m.spamView {
+			emptyText = "No spam — nice."
+		}
 		if m.query != "" {
 			emptyText = "No messages match “" + m.query + "” — press esc to clear search"
 		}
@@ -811,6 +845,14 @@ func (m Model) threadLines(t Thread, selected bool, width int) (string, string) 
 				when = "delayed"
 				timeStyle = st.WarnText
 			}
+		}
+		if t.IsSpam {
+			if score := t.Messages[n-1].SpamScore; score > 0 {
+				when = fmt.Sprintf("spam %d", score)
+			} else {
+				when = "spam"
+			}
+			timeStyle = st.ErrorText
 		}
 	}
 	line1 := padBetween(left, timeStyle.Render(when), width)
@@ -987,6 +1029,19 @@ func (m Model) previewContent(t Thread, width int) string {
 			}
 			line := "failed — " + reason + " · :retry to try again"
 			for _, sl := range strings.Split(st.ErrorText.Width(width-2).Render(line), "\n") {
+				b.WriteString("  " + sl + "\n")
+			}
+		}
+		if msg.SpamScore >= 30 || t.IsSpam {
+			line := fmt.Sprintf("spam score %d", msg.SpamScore)
+			if msg.SpamReason != "" {
+				line += " — " + msg.SpamReason
+			}
+			style := st.WarnText
+			if t.IsSpam {
+				style = st.ErrorText
+			}
+			for _, sl := range strings.Split(style.Width(width-2).Render(line), "\n") {
 				b.WriteString("  " + sl + "\n")
 			}
 		}

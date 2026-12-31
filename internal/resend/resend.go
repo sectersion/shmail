@@ -93,6 +93,12 @@ type ReceivedEmail struct {
 	MessageID   string            `json:"message_id"`
 	Headers     map[string]string `json:"headers"`
 	CreatedAt   string            `json:"created_at"`
+	// Authentication carries Resend's SPF/DKIM/DMARC summary for received mail.
+	Authentication struct {
+		SPF   string `json:"spf"`
+		DKIM  string `json:"dkim"`
+		DMARC string `json:"dmarc"`
+	} `json:"authentication"`
 }
 
 // Header returns the first header matching name case-insensitively.

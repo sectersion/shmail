@@ -14,6 +14,7 @@ import (
 	"github.com/sectersion/shmail/internal/config"
 	"github.com/sectersion/shmail/internal/mail"
 	"github.com/sectersion/shmail/internal/resend"
+	"github.com/sectersion/shmail/internal/spam"
 	"github.com/sectersion/shmail/internal/store"
 	"github.com/sectersion/shmail/internal/tui"
 )
@@ -62,6 +63,7 @@ func (b inboxBackend) LoadThreads(query string) ([]tui.Thread, error) {
 			Subject: th.Subject,
 			Time:    tui.FormatListTime(th.LastMessageAt, now),
 			Unread:  th.UnreadCount > 0,
+			IsSpam:  th.IsSpam,
 		}
 		sent := true
 		for _, m := range smsgs {
@@ -100,6 +102,8 @@ func (b inboxBackend) LoadThreads(query string) ([]tui.Thread, error) {
 				Delivery:      m.DeliveryStatus,
 				DeliveryError: m.DeliveryError,
 				Raw:           rawMessageText(m),
+				SpamScore:     m.SpamScore,
+				SpamReason:    m.SpamReason,
 			})
 		}
 		out = append(out, ut)
@@ -433,6 +437,13 @@ func rawMessageText(m store.Message) string {
 	}
 	add("Resend-ID", m.ResendID)
 	add("Error", m.ErrorText)
+	if m.SpamScore > 0 || m.IsSpam {
+		spamLine := fmt.Sprintf("score %d", m.SpamScore)
+		if m.SpamReason != "" {
+			spamLine += " — " + m.SpamReason
+		}
+		add("Spam", spamLine)
+	}
 	if strings.TrimSpace(m.BodyText) != "" {
 		b.WriteString("\n" + m.BodyText)
 	}
@@ -469,14 +480,17 @@ func parseRecipientField(raw string) ([]string, error) {
 	return out, nil
 }
 
-// BlockSender adds or removes addr from the signed-in user's blocked list.
+// BlockSender adds or removes an address or domain from the signed-in user's
+// blocked list.
 func (b inboxBackend) BlockSender(addr string, blocked bool) error {
-	addr = mail.NormalizeAddress(addr)
-	if err := mail.ValidateAddress(addr); err != nil {
-		return errors.New("that doesn't look like an email address")
+	invalid := func(err error) bool {
+		return errors.Is(err, mail.ErrAddressInvalid) || strings.Contains(err.Error(), "invalid email address")
 	}
 	if blocked {
 		if err := b.st.BlockSender(b.user.ID, addr, time.Now()); err != nil {
+			if invalid(err) {
+				return errors.New("that doesn't look like an email address or domain")
+			}
 			return errors.New("couldn't block that sender — try again")
 		}
 		return nil
@@ -484,6 +498,9 @@ func (b inboxBackend) BlockSender(addr string, blocked bool) error {
 	if err := b.st.UnblockSender(b.user.ID, addr); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return errors.New("that sender isn't blocked")
+		}
+		if invalid(err) {
+			return errors.New("that doesn't look like an email address or domain")
 		}
 		return errors.New("couldn't unblock that sender — try again")
 	}
@@ -569,6 +586,74 @@ func (b inboxBackend) DeleteDraft(id string) error {
 		return errors.New("couldn't delete that draft — try again")
 	}
 	return nil
+}
+
+// SetThreadSpam marks or unmarks a conversation as spam and trains the user's
+// classifier with its tokens.
+func (b inboxBackend) SetThreadSpam(id string, isSpam bool) error {
+	threadID, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return errors.New("that conversation is gone — try :refresh")
+	}
+	if err := b.st.SetThreadSpam(b.user.ID, threadID, isSpam); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errors.New("that conversation is gone — try :refresh")
+		}
+		return errors.New("couldn't update spam state — try again")
+	}
+	msgs, err := b.st.ListThreadMessages(b.user.ID, threadID)
+	if err != nil {
+		return nil
+	}
+	var tokens []string
+	for _, m := range msgs {
+		tokens = append(tokens, spam.Tokens(m.FromAddr, m.Subject, m.BodyText)...)
+	}
+	if err := b.st.TrainSpamTokens(b.user.ID, tokens, isSpam); err != nil {
+		slog.Default().Warn("train spam tokens failed", "user", b.user.Username, "thread_id", threadID, "err", err)
+	}
+	return nil
+}
+
+// AllowSender adds or removes an address or domain from the user's allowlist.
+func (b inboxBackend) AllowSender(addr string, allow bool) error {
+	if allow {
+		if err := b.st.AllowSender(b.user.ID, addr, time.Now()); err != nil {
+			if errors.Is(err, mail.ErrAddressInvalid) || strings.Contains(err.Error(), "invalid email address") {
+				return errors.New("that doesn't look like an email address or domain")
+			}
+			return errors.New("couldn't allow that sender — try again")
+		}
+		return nil
+	}
+	if err := b.st.UnallowSender(b.user.ID, addr); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errors.New("that sender isn't on the allowlist")
+		}
+		if errors.Is(err, mail.ErrAddressInvalid) || strings.Contains(err.Error(), "invalid email address") {
+			return errors.New("that doesn't look like an email address or domain")
+		}
+		return errors.New("couldn't unallow that sender — try again")
+	}
+	return nil
+}
+
+// SpamCount returns how many hidden spam threads the account has.
+func (b inboxBackend) SpamCount() (int, error) {
+	return b.st.SpamCount(b.user.ID)
+}
+
+// Rules returns the account's allowlist and blocklist entries.
+func (b inboxBackend) Rules() ([]string, []string, error) {
+	allowed, err := b.st.ListAllowedSenders(b.user.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	blocked, err := b.st.ListBlockedSenders(b.user.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return allowed, blocked, nil
 }
 
 // MarkAllRead clears every unread count for the signed-in user.

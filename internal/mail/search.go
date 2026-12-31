@@ -32,7 +32,7 @@ func ParseSearchQuery(query string) []SearchTerm {
 				}
 			case "is":
 				val = strings.ToLower(val)
-				if val == "unread" || val == "read" {
+				if val == "unread" || val == "read" || val == "spam" || val == "notspam" || val == "ham" {
 					terms = append(terms, SearchTerm{Field: "is", Value: val})
 					continue
 				}

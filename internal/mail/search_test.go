@@ -39,6 +39,16 @@ func TestParseSearchQuery(t *testing.T) {
 			want:  []SearchTerm{{"after", "2026-01-01"}, {"before", "2026-02-01"}},
 		},
 		{
+			name:  "spam operators",
+			query: "is:spam from:maya",
+			want:  []SearchTerm{{"is", "spam"}, {"from", "maya"}},
+		},
+		{
+			name:  "notspam operator",
+			query: "is:notspam",
+			want:  []SearchTerm{{"is", "notspam"}},
+		},
+		{
 			name:  "unknown or invalid operators stay text",
 			query: "foo:bar is:maybe before:yesterday",
 			want:  []SearchTerm{{"text", "foo:bar"}, {"text", "is:maybe"}, {"text", "before:yesterday"}},

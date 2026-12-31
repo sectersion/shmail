@@ -40,6 +40,14 @@ type InboxBackend interface {
 	ListDrafts() ([]DraftInfo, error)
 	// DeleteDraft removes a saved draft by its id.
 	DeleteDraft(id string) error
+	// SetThreadSpam marks or unmarks a conversation as spam.
+	SetThreadSpam(id string, spam bool) error
+	// AllowSender adds or removes an address or domain from the allowlist.
+	AllowSender(addr string, allow bool) error
+	// SpamCount returns how many hidden spam threads the account has.
+	SpamCount() (int, error)
+	// Rules returns the account's allowlist and blocklist entries.
+	Rules() (allowed, blocked []string, err error)
 }
 
 // DraftInfo is a saved compose draft.
@@ -147,6 +155,29 @@ type draftDeletedMsg struct {
 	err error
 }
 
+type spamResultMsg struct {
+	id   string
+	spam bool
+	err  error
+}
+
+type allowResultMsg struct {
+	addr  string
+	allow bool
+	err   error
+}
+
+type spamCountMsg struct {
+	count int
+	err   error
+}
+
+type rulesLoadedMsg struct {
+	allowed []string
+	blocked []string
+	err     error
+}
+
 type sendResultMsg struct {
 	req     SendRequest
 	retry   bool
@@ -163,20 +194,37 @@ func NewInboxSession(account Account, backend InboxBackend) Model {
 	m.inboxBackend = backend
 	m.selected = 0
 	m.query = ""
-	m.initCmd = tea.Batch(m.loadThreadsCmd(""), m.loadKeysCmd(), pollTickCmd())
+	m.initCmd = tea.Batch(m.loadThreadsCmd(""), m.loadKeysCmd(), m.loadSpamCountCmd(), pollTickCmd())
 	return m
 }
 
 func (m Model) liveInbox() bool { return m.inboxBackend != nil }
+
+// queryForBackend prefixes is:spam while the spam filter is toggled on so the
+// same search and reload paths work for both views.
+func (m Model) queryForBackend(query string) string {
+	if !m.spamView {
+		return query
+	}
+	if strings.Contains(strings.ToLower(query), "is:spam") {
+		return query
+	}
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return "is:spam"
+	}
+	return "is:spam " + q
+}
 
 func (m Model) loadThreadsCmd(query string) tea.Cmd {
 	backend := m.inboxBackend
 	if backend == nil {
 		return nil
 	}
+	q := m.queryForBackend(query)
 	return func() tea.Msg {
-		threads, err := backend.LoadThreads(query)
-		return threadsLoadedMsg{query: query, threads: threads, err: err}
+		threads, err := backend.LoadThreads(q)
+		return threadsLoadedMsg{query: q, threads: threads, err: err}
 	}
 }
 
@@ -186,9 +234,10 @@ func (m Model) reloadThreadsCmd(query string) tea.Cmd {
 	if backend == nil {
 		return nil
 	}
+	q := m.queryForBackend(query)
 	return func() tea.Msg {
-		threads, err := backend.LoadThreads(query)
-		return threadsLoadedMsg{query: query, threads: threads, keepSel: true, err: err}
+		threads, err := backend.LoadThreads(q)
+		return threadsLoadedMsg{query: q, threads: threads, keepSel: true, err: err}
 	}
 }
 
@@ -198,9 +247,10 @@ func (m Model) pollThreadsCmd(query string) tea.Cmd {
 	if backend == nil {
 		return nil
 	}
+	q := m.queryForBackend(query)
 	return func() tea.Msg {
-		threads, err := backend.LoadThreads(query)
-		return threadsLoadedMsg{query: query, threads: threads, poll: true, keepSel: true, err: err}
+		threads, err := backend.LoadThreads(q)
+		return threadsLoadedMsg{query: q, threads: threads, poll: true, keepSel: true, err: err}
 	}
 }
 
@@ -390,6 +440,174 @@ func (m Model) updateDraftsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.deleteDraftCmd(id)
 	}
 	return m, nil
+}
+
+func (m Model) loadSpamCountCmd() tea.Cmd {
+	backend := m.inboxBackend
+	if backend == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		n, err := backend.SpamCount()
+		return spamCountMsg{count: n, err: err}
+	}
+}
+
+func (m Model) finishSpamCount(msg spamCountMsg) (tea.Model, tea.Cmd) {
+	if msg.err == nil {
+		m.spamCount = msg.count
+	}
+	return m, nil
+}
+
+func (m Model) loadRulesCmd() tea.Cmd {
+	backend := m.inboxBackend
+	if backend == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		allowed, blocked, err := backend.Rules()
+		return rulesLoadedMsg{allowed: allowed, blocked: blocked, err: err}
+	}
+}
+
+func (m Model) finishRulesLoaded(msg rulesLoadedMsg) (tea.Model, tea.Cmd) {
+	m.rulesLoaded = true
+	if msg.err != nil {
+		m.rulesErr = "couldn't load rules — try :rules again"
+		return m, nil
+	}
+	m.rulesErr = ""
+	m.rulesAllowed = msg.allowed
+	m.rulesBlocked = msg.blocked
+	return m, nil
+}
+
+func (m Model) setSpamCmd(id string, spam bool) tea.Cmd {
+	backend := m.inboxBackend
+	if backend == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		return spamResultMsg{id: id, spam: spam, err: backend.SetThreadSpam(id, spam)}
+	}
+}
+
+func (m Model) finishSpamResult(msg spamResultMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.toastNow(msg.err.Error(), true)
+		return m, m.toastCmd()
+	}
+	if msg.spam {
+		m.toastNow("Marked as spam — :spam-view to review, :not-spam to restore", false)
+	} else {
+		m.toastNow("Restored to inbox", false)
+	}
+	m.previewFor = ""
+	return m, tea.Batch(m.reloadThreadsCmd(m.query), m.loadSpamCountCmd(), m.toastCmd())
+}
+
+func (m Model) toggleSpamView() (tea.Model, tea.Cmd) {
+	m.spamView = !m.spamView
+	m.selected = 0
+	m.previewFor = ""
+	m.clampSelection()
+	m.refreshPreview()
+	if m.liveInbox() {
+		return m, m.reloadThreadsCmd(m.query)
+	}
+	if m.spamView {
+		m.toastNow("Spam view", false)
+	} else {
+		m.toastNow("Inbox", false)
+	}
+	return m, m.toastCmd()
+}
+
+func (m Model) markSelectedSpam(spam bool) (tea.Model, tea.Cmd) {
+	i := m.selectedThreadIdx()
+	if i < 0 {
+		m.toastNow("No conversation selected", true)
+		return m, m.toastCmd()
+	}
+	t := m.threads[i]
+	if t.IsSpam == spam {
+		if spam {
+			m.toastNow("Already marked as spam", false)
+		} else {
+			m.toastNow("Already in the inbox", false)
+		}
+		return m, m.toastCmd()
+	}
+	if !m.liveInbox() {
+		m.threads[i].IsSpam = spam
+		m.spamCount = 0
+		for _, t := range m.threads {
+			if t.IsSpam {
+				m.spamCount++
+			}
+		}
+		m.previewFor = ""
+		m.clampSelection()
+		m.refreshPreview()
+		if spam {
+			m.toastNow("Marked as spam", false)
+		} else {
+			m.toastNow("Restored to inbox", false)
+		}
+		return m, m.toastCmd()
+	}
+	return m, m.setSpamCmd(t.ID, spam)
+}
+
+func (m Model) allowSenderCmd(addr string, allow bool) tea.Cmd {
+	backend := m.inboxBackend
+	if backend == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		return allowResultMsg{addr: addr, allow: allow, err: backend.AllowSender(addr, allow)}
+	}
+}
+
+func (m Model) allowSender(addr string, allow bool) (tea.Model, tea.Cmd) {
+	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		if i := m.selectedThreadIdx(); i >= 0 {
+			t := m.threads[i]
+			if t.IsSent() {
+				m.toastNow("Select an incoming thread or pass an address", true)
+				return m, m.toastCmd()
+			}
+			addr = t.FromEmail
+		}
+	}
+	if addr == "" {
+		m.toastNow("Select an incoming thread or pass an address", true)
+		return m, m.toastCmd()
+	}
+	if !m.liveInbox() {
+		if allow {
+			m.toastNow("Allowed "+addr, false)
+		} else {
+			m.toastNow("Removed "+addr+" from allowlist", false)
+		}
+		return m, m.toastCmd()
+	}
+	return m, m.allowSenderCmd(addr, allow)
+}
+
+func (m Model) finishAllowResult(msg allowResultMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.toastNow(msg.err.Error(), true)
+		return m, m.toastCmd()
+	}
+	if msg.allow {
+		m.toastNow("Allowed "+msg.addr+" — future mail skips the spam filter", false)
+	} else {
+		m.toastNow("Removed "+msg.addr+" from the allowlist", false)
+	}
+	return m, m.toastCmd()
 }
 
 func (m Model) blockSenderCmd(addr string, blocked bool) tea.Cmd {
@@ -593,7 +811,7 @@ func (m Model) retrySelectedFailed() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) finishThreadsLoaded(msg threadsLoadedMsg) (tea.Model, tea.Cmd) {
-	if msg.query != m.query {
+	if msg.query != m.queryForBackend(m.query) {
 		return m, nil
 	}
 	wasRefresh := m.busy && m.busyWhat == "refresh"

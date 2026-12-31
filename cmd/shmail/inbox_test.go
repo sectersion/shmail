@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -296,6 +297,76 @@ func TestSendCCBCCAndReplyAll(t *testing.T) {
 	}
 }
 
+func TestSpamBackendCommands(t *testing.T) {
+	_, st, b := newOutboundBackend(t, nil, "re_live_key")
+	now := time.Now()
+	_, th, err := st.InsertInbound(store.InboundRequest{
+		UserID: b.user.ID, ResendID: "spam_in_1", FromName: "Spammer", FromAddr: "spam@evil.example",
+		ToAddrs: []string{"oliver@shmail.test"}, Subject: "claim your prize",
+		BodyText: "claim your prize click here", ReceivedAt: now,
+		IsSpam: true, SpamScore: 80, SpamReason: "SPF failed",
+	})
+	if err != nil {
+		t.Fatalf("InsertInbound: %v", err)
+	}
+	threads, err := b.LoadThreads("")
+	if err != nil || len(threads) != 0 {
+		t.Fatalf("inbox should hide spam: %+v, %v", threads, err)
+	}
+	spamThreads, err := b.LoadThreads("is:spam")
+	if err != nil || len(spamThreads) != 1 || !spamThreads[0].IsSpam || spamThreads[0].Messages[0].SpamScore != 80 {
+		t.Fatalf("spam threads = %+v, %v", spamThreads, err)
+	}
+	id := strconv.FormatInt(th.ID, 10)
+	if err := b.SetThreadSpam(id, false); err != nil {
+		t.Fatalf("SetThreadSpam false: %v", err)
+	}
+	model, err := st.SpamModel(b.user.ID)
+	if err != nil || model.HamTotal == 0 {
+		t.Fatalf("restoring should train ham tokens: %+v, %v", model, err)
+	}
+	threads, err = b.LoadThreads("")
+	if err != nil || len(threads) != 1 || threads[0].IsSpam {
+		t.Fatalf("restored threads = %+v, %v", threads, err)
+	}
+	if err := b.SetThreadSpam(id, true); err != nil {
+		t.Fatalf("SetThreadSpam true: %v", err)
+	}
+	model, _ = st.SpamModel(b.user.ID)
+	if model.SpamTotal == 0 {
+		t.Fatalf("marking spam should train spam tokens: %+v", model)
+	}
+	if err := b.SetThreadSpam("9999", true); err == nil || !strings.Contains(err.Error(), "gone") {
+		t.Fatalf("missing thread error = %v", err)
+	}
+
+	if err := b.AllowSender("Maya@Chen.dev", true); err != nil {
+		t.Fatalf("AllowSender: %v", err)
+	}
+	if allowed, _ := st.IsSenderAllowed(b.user.ID, "maya@chen.dev"); !allowed {
+		t.Fatal("maya should be allowed")
+	}
+	if err := b.AllowSender("@example.com", true); err != nil {
+		t.Fatalf("AllowSender domain: %v", err)
+	}
+	if err := b.AllowSender("maya@chen.dev", false); err != nil {
+		t.Fatalf("UnallowSender: %v", err)
+	}
+	if err := b.AllowSender("maya@chen.dev", false); err == nil || !strings.Contains(err.Error(), "isn't on the allowlist") {
+		t.Fatalf("unallow missing error = %v", err)
+	}
+	if err := b.AllowSender("not a domain", true); err == nil || !strings.Contains(err.Error(), "email address or domain") {
+		t.Fatalf("invalid allow error = %v", err)
+	}
+	if err := b.BlockSender("@evil.example", true); err != nil {
+		t.Fatalf("BlockSender: %v", err)
+	}
+	allowed, blocked, err := b.Rules()
+	if err != nil || len(allowed) != 1 || allowed[0] != "@example.com" || len(blocked) != 1 || blocked[0] != "@evil.example" {
+		t.Fatalf("Rules = %v / %v, %v", allowed, blocked, err)
+	}
+}
+
 func TestDraftsBackend(t *testing.T) {
 	_, _, b := newOutboundBackend(t, nil, "re_live_key")
 	saved, err := b.SaveDraft(tui.DraftInfo{Mode: "new", To: "maya@chen.dev", Subject: "hello", Body: "half"})
@@ -337,6 +408,15 @@ func TestBlockSenderBackend(t *testing.T) {
 	}
 	if err := b.BlockSender("maya@chen.dev", false); err == nil || !strings.Contains(err.Error(), "isn't blocked") {
 		t.Fatalf("unblock missing = %v", err)
+	}
+	if err := b.BlockSender("@evil.example", true); err != nil {
+		t.Fatalf("BlockSender domain: %v", err)
+	}
+	if blocked, _ := st.IsSenderBlocked(b.user.ID, "x@evil.example"); !blocked {
+		t.Fatal("domain block should match addresses")
+	}
+	if err := b.BlockSender("evil.example", false); err != nil {
+		t.Fatalf("unblock domain: %v", err)
 	}
 	if err := b.BlockSender("not-an-email", true); err == nil || !strings.Contains(err.Error(), "email address") {
 		t.Fatalf("invalid block = %v", err)

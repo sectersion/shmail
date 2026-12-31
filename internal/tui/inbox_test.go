@@ -44,6 +44,15 @@ type fakeInboxBackend struct {
 	draftDeletes []string
 	draftErr     error
 	nextDraftID  int
+
+	spamCalls  []string
+	spamErr    error
+	allowCalls []string
+	allowErr   error
+	spamCount  int
+	rulesAllow []string
+	rulesBlock []string
+	rulesErr   error
 }
 
 func (f *fakeInboxBackend) Send(req SendRequest) (SendOutcome, error) {
@@ -137,6 +146,44 @@ func (f *fakeInboxBackend) DeleteDraft(id string) error {
 	return errors.New("that draft is already gone")
 }
 
+func (f *fakeInboxBackend) SetThreadSpam(id string, spam bool) error {
+	f.spamCalls = append(f.spamCalls, fmt.Sprintf("%s:%v", id, spam))
+	if f.spamErr != nil {
+		return f.spamErr
+	}
+	for i := range f.threads {
+		if f.threads[i].ID == id {
+			f.threads[i].IsSpam = spam
+		}
+	}
+	return nil
+}
+
+func (f *fakeInboxBackend) AllowSender(addr string, allow bool) error {
+	f.allowCalls = append(f.allowCalls, fmt.Sprintf("%s:%v", addr, allow))
+	return f.allowErr
+}
+
+func (f *fakeInboxBackend) SpamCount() (int, error) {
+	if f.spamCount != 0 {
+		return f.spamCount, nil
+	}
+	n := 0
+	for _, t := range f.threads {
+		if t.IsSpam {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakeInboxBackend) Rules() ([]string, []string, error) {
+	if f.rulesErr != nil {
+		return nil, nil, f.rulesErr
+	}
+	return append([]string(nil), f.rulesAllow...), append([]string(nil), f.rulesBlock...), nil
+}
+
 func (f *fakeInboxBackend) LoadThreads(query string) ([]Thread, error) {
 	f.loadCalls++
 	f.lastQuery = query
@@ -144,11 +191,18 @@ func (f *fakeInboxBackend) LoadThreads(query string) ([]Thread, error) {
 		return nil, f.loadErr
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
-	if q == "" {
-		return cloneThreads(f.threads), nil
-	}
+	wantSpam := strings.Contains(q, "is:spam")
+	q = strings.ReplaceAll(q, "is:spam", "")
+	q = strings.TrimSpace(q)
 	var out []Thread
 	for _, t := range f.threads {
+		if t.IsSpam != wantSpam {
+			continue
+		}
+		if q == "" {
+			out = append(out, t)
+			continue
+		}
 		hay := strings.ToLower(t.FromName + " " + t.FromEmail + " " + t.To + " " + t.Subject)
 		for _, msg := range t.Messages {
 			hay += " " + strings.ToLower(msg.Body)
@@ -1279,6 +1333,90 @@ func TestLiveInboxDraftsSaveResumeSendDelete(t *testing.T) {
 	m = settleCmd(t, m, cmd)
 	if len(backend.draftDeletes) != 2 || backend.draftDeletes[1] != "d9" || len(m.drafts) != 0 {
 		t.Fatalf("delete calls=%v drafts=%+v", backend.draftDeletes, m.drafts)
+	}
+}
+
+func TestLiveInboxSpamViewAndCommands(t *testing.T) {
+	ham := liveThreads()[0]
+	spamThread := Thread{
+		ID: "9", FromName: "Winner", FromEmail: "spam@evil.example",
+		Subject: "claim your prize", Time: "5m", IsSpam: true,
+		Messages: []Message{{
+			FromName: "Winner", FromEmail: "spam@evil.example", To: "oliver@shmail.test",
+			Date: "Dec 31, 2026 · 17:55", Body: "claim your prize", SpamScore: 80,
+			SpamReason: "SPF failed; spam phrases: claim your prize",
+		}},
+	}
+	backend := &fakeInboxBackend{threads: []Thread{ham, liveThreads()[1], spamThread}}
+	m := newLiveInbox(t, backend, liveAccount(true))
+	if len(m.threads) != 2 {
+		t.Fatalf("inbox should hide spam, threads=%+v", m.threads)
+	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "1 spam hidden") {
+		t.Fatalf("header should mention hidden spam:\n%s", view)
+	}
+
+	m, cmd := press(t, m, ":", "s", "p", "a", "m", "-", "v", "i", "e", "w", "enter")
+	m = settleCmd(t, m, cmd)
+	if !m.spamView || len(m.threads) != 1 || !m.threads[0].IsSpam {
+		t.Fatalf("spam view=%v threads=%+v", m.spamView, m.threads)
+	}
+	if backend.lastQuery != "is:spam" {
+		t.Fatalf("spam view query = %q", backend.lastQuery)
+	}
+	if preview := ansi.Strip(m.previewContent(m.threads[0], 200)); !strings.Contains(preview, "spam score 80 — SPF failed") {
+		t.Fatalf("spam reasons missing from preview:\n%s", preview)
+	}
+
+	// :not-spam restores the selected spam thread and trains ham.
+	m, cmd = press(t, m, ":", "n", "o", "t", "-", "s", "p", "a", "m", "enter")
+	m = settleCmd(t, m, cmd)
+	if len(backend.spamCalls) != 1 || backend.spamCalls[0] != "9:false" {
+		t.Fatalf("spam calls = %v", backend.spamCalls)
+	}
+	if m.toastErr || !strings.Contains(m.toast, "Restored to inbox") {
+		t.Fatalf("toast = %q err=%v", m.toast, m.toastErr)
+	}
+
+	// Back in the inbox, all three threads are visible; :spam marks the
+	// selected one and reloads.
+	m, cmd = press(t, m, ":", "s", "p", "a", "m", "-", "v", "i", "e", "w", "enter")
+	m = settleCmd(t, m, cmd)
+	if m.spamView || len(m.threads) != 3 {
+		t.Fatalf("inbox view=%v threads=%+v", m.spamView, m.threads)
+	}
+	m, cmd = press(t, m, ":", "s", "p", "a", "m", "enter")
+	m = settleCmd(t, m, cmd)
+	if len(backend.spamCalls) != 2 || backend.spamCalls[1] != "1:true" {
+		t.Fatalf("spam calls = %v", backend.spamCalls)
+	}
+	if len(m.threads) != 2 {
+		t.Fatalf("marked spam thread should disappear from inbox, threads=%+v", m.threads)
+	}
+
+	// :allow / :unallow use the selected sender or an explicit address.
+	m, cmd = press(t, m, ":", "a", "l", "l", "o", "w", " ", "m", "a", "y", "a", "@", "c", "h", "e", "n", ".", "d", "e", "v", "enter")
+	m = settleCmd(t, m, cmd)
+	if len(backend.allowCalls) != 1 || backend.allowCalls[0] != "maya@chen.dev:true" {
+		t.Fatalf("allow calls = %v", backend.allowCalls)
+	}
+	m, cmd = press(t, m, ":", "u", "n", "a", "l", "l", "o", "w", " ", "@", "e", "x", "a", "m", "p", "l", "e", ".", "c", "o", "m", "enter")
+	m = settleCmd(t, m, cmd)
+	if len(backend.allowCalls) != 2 || backend.allowCalls[1] != "@example.com:false" {
+		t.Fatalf("allow calls = %v", backend.allowCalls)
+	}
+
+	// :rules shows both lists.
+	backend.rulesAllow = []string{"@example.com"}
+	backend.rulesBlock = []string{"spam@evil.example"}
+	m, cmd = press(t, m, ":", "r", "u", "l", "e", "s", "enter")
+	m = settleCmd(t, m, cmd)
+	if m.modal != modalRules {
+		t.Fatalf("rules modal = %v", m.modal)
+	}
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "@example.com") || !strings.Contains(view, "spam@evil.example") {
+		t.Fatalf("rules view missing entries:\n%s", view)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sectersion/shmail/internal/mail"
 	"github.com/sectersion/shmail/internal/resend"
+	"github.com/sectersion/shmail/internal/spam"
 	"github.com/sectersion/shmail/internal/store"
 )
 
@@ -197,6 +198,41 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	trusted, err := h.cfg.Store.IsTrustedSender(user.ID, inbound.FromAddr)
+	if err != nil {
+		h.logger().Error("resend webhook trust check failed", "email_id", emailID, "err", err)
+		http.Error(w, "could not store email", http.StatusInternalServerError)
+		return
+	}
+	recent, err := h.cfg.Store.RecentInboundCount(user.ID, inbound.FromAddr, h.now().Add(-time.Hour))
+	if err != nil {
+		h.logger().Error("resend webhook recent count failed", "email_id", emailID, "err", err)
+		http.Error(w, "could not store email", http.StatusInternalServerError)
+		return
+	}
+	model, err := h.cfg.Store.SpamModel(user.ID)
+	if err != nil {
+		h.logger().Error("resend webhook spam model failed", "email_id", emailID, "err", err)
+		http.Error(w, "could not store email", http.StatusInternalServerError)
+		return
+	}
+	verdict := spam.Evaluate(spam.Input{
+		FromName:     inbound.FromName,
+		FromAddr:     inbound.FromAddr,
+		ReplyTo:      fetched.ReplyTo,
+		Subject:      inbound.Subject,
+		BodyText:     inbound.BodyText,
+		BodyHTML:     inbound.BodyHTML,
+		Headers:      fetched.Headers,
+		Auth:         spam.Authentication{SPF: fetched.Authentication.SPF, DKIM: fetched.Authentication.DKIM, DMARC: fetched.Authentication.DMARC},
+		SenderRecent: recent,
+		Trusted:      trusted,
+		UserDomain:   h.cfg.Domain,
+	}, model)
+	inbound.IsSpam = verdict.Spam
+	inbound.SpamScore = verdict.Score
+	inbound.SpamReason = strings.Join(verdict.Reasons, "; ")
+
 	msg, th, err := h.cfg.Store.InsertInbound(inbound)
 	if errors.Is(err, store.ErrDuplicateMessage) {
 		h.logger().Info("resend webhook duplicate ignored", "email_id", emailID)
@@ -208,8 +244,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not store email", http.StatusInternalServerError)
 		return
 	}
-	h.logger().Info("stored received email", "email_id", emailID, "user", user.Username, "thread_id", th.ID, "message_id", msg.ID)
-	writeJSON(w, http.StatusOK, map[string]string{"status": "received"})
+	if !inbound.IsSpam && trusted {
+		tokens := spam.Tokens(inbound.FromAddr, inbound.Subject, inbound.BodyText)
+		if err := h.cfg.Store.TrainSpamTokens(user.ID, tokens, false); err != nil {
+			h.logger().Warn("train ham tokens failed", "email_id", emailID, "err", err)
+		}
+	}
+	status := "received"
+	if inbound.IsSpam {
+		status = "spam"
+	}
+	h.logger().Info("stored received email", "email_id", emailID, "user", user.Username, "thread_id", th.ID, "message_id", msg.ID, "spam", inbound.IsSpam, "spam_score", inbound.SpamScore)
+	writeJSON(w, http.StatusOK, map[string]string{"status": status})
 }
 
 // handleDeliveryEvent records Resend delivery events for outbound mail. The

@@ -406,6 +406,36 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 			addr = strings.Join(fields[1:], " ")
 		}
 		return m.blockSender(addr, name == "block")
+	case "spam":
+		m.modal = modalNone
+		if len(fields) > 1 && strings.EqualFold(fields[1], "view") {
+			return m.toggleSpamView()
+		}
+		return m.markSelectedSpam(true)
+	case "spam-view":
+		m.modal = modalNone
+		return m.toggleSpamView()
+	case "not-spam":
+		m.modal = modalNone
+		return m.markSelectedSpam(false)
+	case "allow", "unallow":
+		m.modal = modalNone
+		addr := ""
+		if len(fields) > 1 {
+			addr = strings.Join(fields[1:], " ")
+		}
+		return m.allowSender(addr, name == "allow")
+	case "rules":
+		m.modal = modalRules
+		m.rulesLoaded = false
+		m.rulesErr = ""
+		if m.liveInbox() {
+			return m, m.loadRulesCmd()
+		}
+		m.rulesLoaded = true
+		m.rulesAllowed = nil
+		m.rulesBlocked = nil
+		return m, nil
 	case "raw":
 		m.modal = modalNone
 		i := m.selectedThreadIdx()
@@ -704,6 +734,56 @@ func (m Model) draftsModalView() string {
 		hint = "↑/↓ move · enter resume · d delete · esc close"
 	}
 	b.WriteString(st.ModalHint.Render(hint))
+	return st.ModalBox.Width(w).Render(b.String())
+}
+
+// ---------- mail rules ----------
+
+func (m Model) rulesModalView() string {
+	st := m.styles
+	w := 68
+	if m.width-6 < w {
+		w = m.width - 6
+	}
+	if w < 30 {
+		w = 30
+	}
+	inner := w - 6
+	maxRows := m.height - 16
+	if maxRows < 2 {
+		maxRows = 2
+	}
+	var b strings.Builder
+	b.WriteString(st.ModalTitle.Render("Mail rules"))
+	b.WriteString("  " + st.Dim.Render("· allowlist & blocklist") + "\n\n")
+	if !m.liveInbox() {
+		b.WriteString(st.Dim.Render("Rules are managed in live sessions."))
+	} else if !m.rulesLoaded && m.rulesErr == "" {
+		b.WriteString(st.Dim.Render("loading rules…"))
+	} else if m.rulesErr != "" {
+		b.WriteString(st.ErrorText.Render(m.rulesErr))
+	} else {
+		section := func(title, empty string, items []string) {
+			b.WriteString(st.FieldLabelOn.Render(title))
+			b.WriteString("\n")
+			if len(items) == 0 {
+				b.WriteString("  " + st.Dim.Render(empty) + "\n")
+				return
+			}
+			for i, item := range items {
+				if i >= maxRows {
+					b.WriteString("  " + st.Dim.Render(fmt.Sprintf("… and %d more", len(items)-maxRows)) + "\n")
+					break
+				}
+				b.WriteString("  " + st.IndigoText.Render(ansi.Truncate(item, inner-2, "…")) + "\n")
+			}
+		}
+		section("Allowlist — trusted senders skip the spam filter", "none yet — :allow <address/domain>", m.rulesAllowed)
+		b.WriteString("\n")
+		section("Blocklist — mail from these senders is dropped", "none yet — :block <address/domain>", m.rulesBlocked)
+	}
+	b.WriteString("\n")
+	b.WriteString(st.ModalHint.Render("esc close · :allow <addr/domain> · :unallow · :block · :unblock"))
 	return st.ModalBox.Width(w).Render(b.String())
 }
 

@@ -26,6 +26,9 @@ type InboundRequest struct {
 	BodyText        string
 	BodyHTML        string
 	ReceivedAt      time.Time
+	IsSpam          bool
+	SpamScore       int
+	SpamReason      string
 }
 
 // HasResendID reports whether a message with this Resend email id is already
@@ -146,17 +149,34 @@ func (s *Store) InsertInbound(req InboundRequest) (Message, Thread, error) {
 	subject := req.Subject
 	participants := uniqueStrings(append(append([]string{req.FromAddr}, req.ToAddrs...), req.CCAddrs...))
 
-	th, err := findInboundThread(tx, req.UserID, subject, req.InReplyTo, req.Refs)
-	newThread := false
-	switch {
-	case errors.Is(err, ErrNotFound):
+	var (
+		th        Thread
+		newThread bool
+	)
+	if req.IsSpam {
+		// Spam always starts its own hidden thread so it can never pollute a
+		// legitimate conversation, even if it references a real message.
 		newThread = true
 		th, err = insertThread(tx, req.UserID, subject, participants, receivedAt)
 		if err != nil {
 			return Message{}, Thread{}, err
 		}
-	case err != nil:
-		return Message{}, Thread{}, err
+		if _, err := tx.Exec(`UPDATE threads SET is_spam = 1 WHERE id = ?`, th.ID); err != nil {
+			return Message{}, Thread{}, fmt.Errorf("mark thread spam: %w", err)
+		}
+		th.IsSpam = true
+	} else {
+		th, err = findInboundThread(tx, req.UserID, subject, req.InReplyTo, req.Refs)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			newThread = true
+			th, err = insertThread(tx, req.UserID, subject, participants, receivedAt)
+			if err != nil {
+				return Message{}, Thread{}, err
+			}
+		case err != nil:
+			return Message{}, Thread{}, err
+		}
 	}
 
 	msg, err := insertMessage(tx, Message{
@@ -177,6 +197,9 @@ func (s *Store) InsertInbound(req InboundRequest) (Message, Thread, error) {
 		CreatedAt:       receivedAt,
 		Status:          "received",
 		ResendID:        resendID,
+		IsSpam:          req.IsSpam,
+		SpamScore:       req.SpamScore,
+		SpamReason:      req.SpamReason,
 	})
 	if err != nil {
 		if errors.Is(err, ErrDuplicateMessage) {
@@ -189,7 +212,11 @@ func (s *Store) InsertInbound(req InboundRequest) (Message, Thread, error) {
 	// last_message_at on the thread; only participants still need merging.
 	if newThread {
 		th.MessageCount = 1
-		th.UnreadCount = 1
+		if req.IsSpam {
+			th.UnreadCount = 0
+		} else {
+			th.UnreadCount = 1
+		}
 		th.LastMessageAt = receivedAt
 	} else {
 		merged := uniqueStrings(append(append([]string{}, th.Participants...), participants...))

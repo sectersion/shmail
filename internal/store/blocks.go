@@ -1,7 +1,6 @@
 package store
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -10,11 +9,7 @@ import (
 )
 
 func normalizeBlockedAddr(addr string) (string, error) {
-	addr = mail.NormalizeAddress(addr)
-	if err := mail.ValidateAddress(addr); err != nil {
-		return "", fmt.Errorf("block sender: %w", err)
-	}
-	return addr, nil
+	return normalizeAllowedAddr(addr)
 }
 
 // BlockSender adds addr to a user's blocked-sender list. Blocking an already
@@ -37,12 +32,12 @@ func (s *Store) BlockSender(userID int64, addr string, now time.Time) error {
 	return nil
 }
 
-// UnblockSender removes addr from a user's blocked-sender list. It returns
-// ErrNotFound when addr was not blocked.
+// UnblockSender removes an address or "@domain" from a user's blocked-sender
+// list. It returns ErrNotFound when addr was not blocked.
 func (s *Store) UnblockSender(userID int64, addr string) error {
-	addr = mail.NormalizeAddress(addr)
-	if strings.TrimSpace(addr) == "" {
-		return errors.New("unblock sender: empty address")
+	addr, err := normalizeBlockedAddr(addr)
+	if err != nil {
+		return err
 	}
 	res, err := s.db.Exec(`DELETE FROM blocked_senders WHERE user_id = ? AND addr = ?`, userID, addr)
 	if err != nil {
@@ -58,14 +53,22 @@ func (s *Store) UnblockSender(userID int64, addr string) error {
 	return nil
 }
 
-// IsSenderBlocked reports whether addr is on the user's blocked-sender list.
+// IsSenderBlocked reports whether addr or its domain is on the user's
+// blocked-sender list.
 func (s *Store) IsSenderBlocked(userID int64, addr string) (bool, error) {
 	addr = mail.NormalizeAddress(addr)
 	if strings.TrimSpace(addr) == "" {
 		return false, nil
 	}
+	keys := []string{addr}
+	if at := strings.LastIndex(addr, "@"); at >= 0 && at+1 < len(addr) {
+		keys = append(keys, "@"+addr[at+1:])
+	}
 	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM blocked_senders WHERE user_id = ? AND addr = ?`, userID, addr).Scan(&n); err != nil {
+	if err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM blocked_senders WHERE user_id = ? AND addr IN (?, ?)`,
+		userID, keys[0], keys[len(keys)-1],
+	).Scan(&n); err != nil {
 		return false, fmt.Errorf("check blocked sender: %w", err)
 	}
 	return n > 0, nil

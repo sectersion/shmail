@@ -267,6 +267,7 @@ func TestFetchReceived(t *testing.T) {
 	  "reply_to": [],
 	  "received_for": ["oliver@shmail.test"],
 	  "message_id": "<reply@chen.dev>",
+	  "authentication": {"spf": "pass", "dkim": "pass", "dmarc": "gray"},
 	  "attachments": []
 	}`
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -286,6 +287,9 @@ func TestFetchReceived(t *testing.T) {
 	}
 	if got.Text != "Hi there" || got.HTML != "<p>Hi <b>there</b></p>" || got.MessageID != "<reply@chen.dev>" {
 		t.Fatalf("body fields = %+v", got)
+	}
+	if got.Authentication.SPF != "pass" || got.Authentication.DKIM != "pass" || got.Authentication.DMARC != "gray" {
+		t.Fatalf("authentication = %+v", got.Authentication)
 	}
 	if len(got.To) != 1 || got.To[0] != "oliver@shmail.test" || len(got.CC) != 1 || got.CC[0] != "arjun@patel.codes" {
 		t.Fatalf("addresses = %+v", got)

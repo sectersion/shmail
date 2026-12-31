@@ -20,6 +20,7 @@ type Thread struct {
 	MessageCount  int
 	UnreadCount   int
 	LastMessageAt time.Time
+	IsSpam        bool
 }
 
 // Message is one stored email row. BodyText is always sanitized before it is
@@ -47,6 +48,9 @@ type Message struct {
 	ErrorText       string
 	DeliveryStatus  string // "", delivered, bounced, complained, delayed, failed
 	DeliveryError   string
+	IsSpam          bool
+	SpamScore       int
+	SpamReason      string
 }
 
 // dbtx is the query surface shared by *sql.DB and *sql.Tx.
@@ -82,20 +86,22 @@ func isForeignKeyErr(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "FOREIGN KEY constraint failed")
 }
 
-const threadColumns = `id, user_id, subject, norm_subject, participants, message_count, unread_count, last_message_at`
+const threadColumns = `id, user_id, subject, norm_subject, participants, message_count, unread_count, last_message_at, is_spam`
 
 func scanThread(row interface{ Scan(...any) error }) (Thread, error) {
 	var (
 		t            Thread
 		participants string
 		last         int64
+		isSpam       int
 	)
 	if err := row.Scan(&t.ID, &t.UserID, &t.Subject, &t.NormSubject, &participants,
-		&t.MessageCount, &t.UnreadCount, &last); err != nil {
+		&t.MessageCount, &t.UnreadCount, &last, &isSpam); err != nil {
 		return Thread{}, err
 	}
 	t.Participants = decodeList(participants)
 	t.LastMessageAt = fromUnix(last)
+	t.IsSpam = isSpam != 0
 	return t, nil
 }
 
@@ -120,9 +126,10 @@ func listThreads(q dbtx, where string, args ...any) ([]Thread, error) {
 	return out, nil
 }
 
-// ListThreads returns a user's threads ordered by newest activity first.
+// ListThreads returns a user's non-spam threads ordered by newest activity
+// first. Use SearchThreads with is:spam to list the spam filter.
 func (s *Store) ListThreads(userID int64) ([]Thread, error) {
-	out, err := listThreads(s.db, `WHERE user_id = ? ORDER BY last_message_at DESC, id DESC`, userID)
+	out, err := listThreads(s.db, `WHERE user_id = ? AND is_spam = 0 ORDER BY last_message_at DESC, id DESC`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list threads: %w", err)
 	}
@@ -141,13 +148,27 @@ func (s *Store) SearchThreads(userID int64, query string) ([]Thread, error) {
 	}
 	where := "WHERE user_id = ?"
 	args := []any{userID}
+	hasSpamFilter := false
+	for _, term := range terms {
+		if term.Field == "is" && (term.Value == "spam" || term.Value == "notspam" || term.Value == "ham") {
+			hasSpamFilter = true
+		}
+	}
+	if !hasSpamFilter {
+		where += " AND is_spam = 0"
+	}
 	for _, term := range terms {
 		switch term.Field {
 		case "is":
-			if term.Value == "unread" {
+			switch term.Value {
+			case "unread":
 				where += " AND unread_count > 0"
-			} else {
+			case "read":
 				where += " AND unread_count = 0"
+			case "spam":
+				where += " AND is_spam = 1"
+			case "notspam", "ham":
+				where += " AND is_spam = 0"
 			}
 		case "before", "after":
 			day, err := time.Parse("2006-01-02", term.Value)
@@ -218,24 +239,26 @@ func escapeLike(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
-const messageColumns = `id, thread_id, user_id, direction, message_id_header, in_reply_to, refs, from_name, from_addr, to_addrs, cc_addrs, bcc_addrs, subject, body_text, body_html, snippet, created_at, status, resend_id, error_text, delivery_status, delivery_error`
+const messageColumns = `id, thread_id, user_id, direction, message_id_header, in_reply_to, refs, from_name, from_addr, to_addrs, cc_addrs, bcc_addrs, subject, body_text, body_html, snippet, created_at, status, resend_id, error_text, delivery_status, delivery_error, is_spam, spam_score, spam_reason`
 
 func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 	var (
 		m           Message
 		to, cc, bcc string
 		created     int64
+		isSpam      int
 	)
 	if err := row.Scan(&m.ID, &m.ThreadID, &m.UserID, &m.Direction, &m.MessageIDHeader,
 		&m.InReplyTo, &m.Refs, &m.FromName, &m.FromAddr, &to, &cc, &bcc, &m.Subject,
 		&m.BodyText, &m.BodyHTML, &m.Snippet, &created, &m.Status, &m.ResendID, &m.ErrorText,
-		&m.DeliveryStatus, &m.DeliveryError); err != nil {
+		&m.DeliveryStatus, &m.DeliveryError, &isSpam, &m.SpamScore, &m.SpamReason); err != nil {
 		return Message{}, err
 	}
 	m.ToAddrs = decodeList(to)
 	m.CCAddrs = decodeList(cc)
 	m.BCCAddrs = decodeList(bcc)
 	m.CreatedAt = fromUnix(created)
+	m.IsSpam = isSpam != 0
 	return m, nil
 }
 
@@ -263,6 +286,71 @@ func (s *Store) ListUserMessages(userID int64) ([]Message, error) {
 		return nil, fmt.Errorf("iterate messages: %w", err)
 	}
 	return out, nil
+}
+
+// ListThreadMessages returns the messages in one thread owned by userID,
+// oldest first.
+func (s *Store) ListThreadMessages(userID, threadID int64) ([]Message, error) {
+	if _, err := threadForUser(s.db, userID, threadID); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(
+		`SELECT `+messageColumns+` FROM messages WHERE user_id = ? AND thread_id = ? ORDER BY created_at, id`,
+		userID, threadID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list thread messages: %w", err)
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan thread message: %w", err)
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate thread messages: %w", err)
+	}
+	return out, nil
+}
+
+// SetThreadSpam marks or unmarks a user's thread as spam and clears its unread
+// count when marking it spam. It returns ErrNotFound when the thread is not
+// owned by userID.
+func (s *Store) SetThreadSpam(userID, threadID int64, spam bool) error {
+	flag := 0
+	if spam {
+		flag = 1
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin set thread spam: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(
+		`UPDATE threads SET is_spam = ?, unread_count = CASE WHEN ? = 1 THEN 0 ELSE unread_count END
+		 WHERE id = ? AND user_id = ?`,
+		flag, flag, threadID, userID,
+	)
+	if err != nil {
+		return fmt.Errorf("set thread spam: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("set thread spam: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.Exec(`UPDATE messages SET is_spam = ? WHERE thread_id = ? AND user_id = ?`, flag, threadID, userID); err != nil {
+		return fmt.Errorf("set message spam: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit set thread spam: %w", err)
+	}
+	return nil
 }
 
 // MarkThreadRead clears a thread's unread count.
@@ -353,15 +441,20 @@ func insertMessage(q dbtx, m Message) (Message, error) {
 		m.Snippet = mail.Snippet(m.BodyText, 92)
 	}
 	created := m.CreatedAt.Unix()
+	isSpam := 0
+	if m.IsSpam {
+		isSpam = 1
+	}
 	res, err := q.Exec(
 		`INSERT INTO messages (thread_id, user_id, direction, message_id_header, in_reply_to, refs,
 		   from_name, from_addr, to_addrs, cc_addrs, bcc_addrs, subject, body_text, body_html, snippet,
-		   created_at, status, resend_id, error_text, delivery_status, delivery_error)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   created_at, status, resend_id, error_text, delivery_status, delivery_error,
+		   is_spam, spam_score, spam_reason)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ThreadID, m.UserID, m.Direction, m.MessageIDHeader, m.InReplyTo, m.Refs,
 		m.FromName, m.FromAddr, encodeList(m.ToAddrs), encodeList(m.CCAddrs), encodeList(m.BCCAddrs), m.Subject,
 		m.BodyText, m.BodyHTML, m.Snippet, created, m.Status, m.ResendID, m.ErrorText,
-		m.DeliveryStatus, m.DeliveryError,
+		m.DeliveryStatus, m.DeliveryError, isSpam, m.SpamScore, m.SpamReason,
 	)
 	if err != nil {
 		if isForeignKeyErr(err) {
@@ -377,7 +470,7 @@ func insertMessage(q dbtx, m Message) (Message, error) {
 		return Message{}, fmt.Errorf("insert message: %w", err)
 	}
 	unread := 0
-	if m.Direction == "in" {
+	if m.Direction == "in" && !m.IsSpam {
 		unread = 1
 	}
 	if _, err := q.Exec(
