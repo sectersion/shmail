@@ -18,8 +18,13 @@ keys.
 |-------|-------|
 | UI lab: Bubble Tea/Bubbles inbox, compose, search, help, `:invite`, keys, register wizard, Coolors palette | Done (`df413d8`) |
 | Wish v2 server on `:2222` serving a Hello World Bubble Tea app + PTY integration test | Done (`30e2308`) |
+| `internal/config`: env parsing/validation, host key derived from DB dir | Done |
+| `internal/mail`: username rules + reserved list, address parsing/formatting/lists, invite format + minting, subject normalization, sanitizer + snippet | Done |
+| `internal/store`: schema + migrations + account/key/invite queries (atomic invite redemption, owner bootstrap, demo invite seed) | Done |
+| `internal/ssh`: Wish server, public-key auth against stored fingerprints, password/keyboard-interactive rejected, register@ routing | Done |
+| Register wizard wired to real invites; `cmd/shmail` serves register@ + signed-in placeholder | Done |
 | CI, README stub, `.env.example` | Todo (S0) |
-| Everything else (S1–S6) | Todo |
+| Everything else (S2–S6) | Todo |
 
 ## Time budget
 
@@ -48,12 +53,12 @@ padding needed.
 
 ### S1 — M0: Skeleton + register over SSH (~2 h)
 
-- [ ] `internal/config`: parse/validate env; tests for defaults and bad values.
-- [ ] `internal/store`: pure-Go SQLite (`modernc.org/sqlite`), embedded migrations for `users`, `ssh_keys`, `invites`, `threads`, `messages`; temp-DB tests.
-- [ ] `internal/ssh`: Wish server on `:2222` (dual-stack), public-key auth against stored fingerprints, reject password/keyboard-interactive, owner bootstrap on empty DB (`SHMAIL_OWNER`, default `oliver`), route `register@` → wizard, `<user>@` → inbox shell.
-- [ ] `internal/mail`: address validation, invite code format/minting, sanitizer; table tests.
-- [ ] Wire the register wizard to real invites: single-use, 15-minute TTL, owner-only minting path ready for S2.
-- [ ] `cmd/shmail`: replace the hello model with config + store + SSH server; keep the PTY integration test green.
+- [x] `internal/config`: parse/validate env; tests for defaults and bad values.
+- [x] `internal/store`: pure-Go SQLite (`modernc.org/sqlite`), embedded migrations for `users`, `ssh_keys`, `invites`, `threads`, `messages`; temp-DB tests.
+- [x] `internal/ssh`: Wish server on `:2222` (dual-stack), public-key auth against stored fingerprints, reject password/keyboard-interactive, owner bootstrap on empty DB (`SHMAIL_OWNER`, default `oliver`), route `register@` → wizard, `<user>@` → inbox shell.
+- [x] `internal/mail`: username rules + reserved names, address validation/parsing, invite code format/minting, subject normalization, sanitizer; table tests.
+- [x] Wire the register wizard to real invites: single-use, 15-minute TTL, owner-only minting path ready for S2.
+- [x] `cmd/shmail`: replace the hello model with config + store + SSH server; keep the PTY integration tests green.
 - Done when: `ssh -p 2222 register@localhost` with a real invite creates a user in SQLite, `ssh -p 2222 oliver@localhost` opens a real session, unknown keys are rejected, and `go test ./...` passes.
 
 ### S2 — M1: Real inbox + owner `:invite` (~2 h)
@@ -94,6 +99,7 @@ padding needed.
 ### S6 — M5: Polish, extras, ship (~2 h)
 
 - [ ] `:keys add` / `:keys remove` backup-key flow (paste authorized-key line, validate, store public key + SHA-256 fingerprint; refuse removing the last key).
+- [ ] Pasteable inputs: handle Bubble Tea paste messages in the register wizard and modals (invite code from clipboard/`Ctrl+V`/right-click in Windows Terminal — trim whitespace, uppercase, tolerate missing hyphens), plus pasted keys in `:keys add`.
 - [ ] Empty states, no-results, send-failure retry, reconnect/resume, invite expiry countdown.
 - [ ] Real-TUI screenshots + `vhs` GIF; README as the landing page (try command first, setup, architecture, "no password reset" honesty).
 - [ ] Clanker submission with live link + repo.
@@ -103,6 +109,7 @@ padding needed.
 
 - **Welcome email** on account creation: "you're in — `ssh <user>@shmail.vaultless.dev -p 2222`".
 - **Key management**: fingerprints, added/last-used, rename, remove (never the last key), clear errors for malformed pasted keys.
+- **Pasteable invite codes**: clipboard paste (bracketed paste / `Ctrl+V` / right-click) into the invite field, normalized to `SH-XXXX-XXXX`.
 - **Send queue**: optimistic pending → sent → failed with `:retry`.
 - **Search operators**: `from:`, `subject:`, `is:unread`, match count.
 - **Reading pane**: long-thread jump, quote collapsing, link detection.
