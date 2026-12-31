@@ -26,7 +26,9 @@ keys.
 | `internal/store`: thread/message queries, ordering, unread toggle, search, demo mail seed | Done |
 | Live inbox over SSH: real threads/preview, read/unread persisted, search via store, owner `:invite` minting, `:keys` listing, `SHMAIL_SEED_DEMO` demo mail | Done |
 | Outbound mail via Resend: send client, live compose/reply, queued → sent → failed states, `:retry`, rate limits (10/day, 3/min, global budget) | Done (S3 code + tests; live send waits on `RESEND_API_KEY` + verified domain) |
-| CI, README stub, `.env.example` | Todo (S0) |
+| Inbound mail: Resend `email.received` webhook with Svix verify, `FetchReceived`, HTML→text + sanitize, `email_id` dedupe, reference/subject threading, 15 s poll | Done — live verified: Resend → webhook → inbox, threaded under the sent message |
+| Nest deploy: static Linux binary under systemd, data in `/root/shmail/data`, Nest-managed domain proxy for the webhook, owner account seeded with Oliver's key | Done — live at `shmail.vaultless.dev` (SSH `:2222`) and `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`; outbound delivered via Resend |
+| CI, README stub, `.env.example` | `.env.example` done; CI + README stub Todo (S0) |
 | Everything else (S4–S6) | Todo |
 
 ## Time budget
@@ -38,7 +40,7 @@ keys.
 | S2 | M1: real inbox from SQLite, unread, search, owner `:invite`, `:keys`, demo seed | 2 h |
 | S3 | M2: Resend send, reply threading, rate limits, send states | 2 h |
 | S4 | M3: inbound webhook, Svix verify, fetch received, sanitize, dedupe, threading | 2.5 h |
-| S5 | M4: Nest deploy, systemd, Caddy site, Cloudflare AAAA, live try command | 2 h |
+| S5 | M4: Nest deploy, systemd, Nest domain proxy, Cloudflare AAAA, live try command | 2 h |
 | S6 | M5: backup keys, empty/error/reconnect states, screenshots + GIF, README, submission | 2 h |
 | **Total** | | **~13 h** |
 
@@ -79,25 +81,25 @@ padding needed.
 - [x] Compose/reply sends for real: queued → sent → failed states in the TUI, error text, retry.
 - [x] Rate limits: 10/day and 3/min per user, global 60/day `SHMAIL_DAILY_SEND_BUDGET`; tests.
 - [x] Store sent messages and append/prepend to the timeline as `to:` threads.
-- Done when: a real email from `oliver@shmail.vaultless.dev` lands in Oliver's Gmail, and a rate-limited send shows a clear error. Code paths are verified against an `httptest` Resend server and the local SSH session; the live Gmail check waits on `RESEND_API_KEY` and the verified domain in S4/S5.
+- Done when: a real email from `oliver@shmail.vaultless.dev` lands in Oliver's Gmail, and a rate-limited send shows a clear error. Live: a TUI compose send from `oliver@shmail.vaultless.dev` to `oliver@vaultless.dev` was accepted by Resend (`last_event: delivered`); rate limits are covered by store/backend tests.
 
 ### S4 — M3: Inbound mail + webhook (~2.5 h)
 
-- [ ] Oliver: add + verify `shmail.vaultless.dev` in Resend; add MX/TXT/DKIM records in Cloudflare. (Flagged at the start of S4 so DNS propagates while the code lands.)
-- [ ] `internal/webhook`: `email.received` handler, Svix signature verification (fixture test), dedupe on Resend `email_id`.
-- [ ] `internal/resend`: `FetchReceived` for headers/text/HTML; `internal/mail`: HTML→text + strip ANSI/control chars; store + thread by `In-Reply-To`/`References` with normalized-subject fallback.
-- [ ] Refresh: periodic poll (15 s) + `:refresh`; new mail appears without reconnect.
-- Done when: a reply from Gmail shows up threaded in the TUI.
+- [x] Oliver: add + verify `shmail.vaultless.dev` in Resend; add MX/TXT/DKIM records in Cloudflare. (Done via Resend + Cloudflare APIs: domain verified with sending + receiving enabled.)
+- [x] `internal/webhook`: `email.received` handler, Svix signature verification (fixture test), dedupe on Resend `email_id`.
+- [x] `internal/resend`: `FetchReceived` for headers/text/HTML; `internal/mail`: HTML→text + strip ANSI/control chars; store + thread by `In-Reply-To`/`References` with normalized-subject fallback.
+- [x] Refresh: periodic poll (15 s) + `:refresh`; new mail appears without reconnect.
+- Done when: a reply from Gmail shows up threaded in the TUI. Live verified with Resend inbound from `oliver@vaultless.dev` and a self-send threaded under the outbound message; Gmail forwarding can be enabled from Oliver's account whenever he wants real mail flowing in.
 
 ### S5 — M4: Deploy to Nest (~2 h)
 
-- [ ] `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o shmail ./cmd/shmail`.
-- [ ] `deploy/shmail.service` (systemd, `Restart=always`, `EnvironmentFile=~/shmail/.env`, `WorkingDirectory=~/shmail`).
-- [ ] Container Caddy site block `shmail.vaultless.dev` → `127.0.0.1:<HTTP_PORT>`; webhook bound to localhost only.
-- [ ] Cloudflare AAAA `shmail.vaultless.dev` → `2a01:4f9:3081:399c::1406` (DNS-only).
-- [ ] Resend webhook → `https://shmail.vaultless.dev/webhooks/resend`.
-- [ ] `SHMAIL_SSH_ADDR=:2222`, data in `~/shmail/data`; confirm container host key persisted.
-- Done when: `ssh register@shmail.vaultless.dev -p 2222` works from Oliver's phone on IPv6 with a fresh `:invite` code, and Gmail → shmail reply lands live.
+- [x] `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o shmail ./cmd/shmail`.
+- [x] `deploy/shmail.service` (systemd, `Restart=always`, `EnvironmentFile=~/shmail/.env`, `WorkingDirectory=~/shmail`).
+- [x] Nest-managed domain `shmail.oliverbigbee.hackclub.app` → container `10.60.5.8:8789` (Nest front Caddy terminates TLS; container Caddy left untouched, webhook bound to the private IPv4 only). Webhook URL: `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`.
+- [x] Cloudflare AAAA `shmail.vaultless.dev` → `2a01:4f9:3081:399c::1406` (DNS-only) for SSH on `:2222`; explicit record overrides the `*.vaultless.dev` catch-all, no A record remains.
+- [x] Resend webhook → `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`; `RESEND_API_KEY` + `RESEND_WEBHOOK_SECRET` are in `/root/shmail/.env` and shmail is restarted.
+- [x] `SHMAIL_SSH_ADDR=:2222`, data in `~/shmail/data`; confirm container host key persisted.
+- Done when: `ssh register@shmail.vaultless.dev -p 2222` works from Oliver's phone on IPv6 with a fresh `:invite` code, and Gmail → shmail reply lands live. Live now: DNS points at the container, SSH `:2222` answers on the hostname, outbound through the TUI was delivered by Resend, and inbound mail was stored/threaded via the webhook; external phone/Gmail-forwarding check is Oliver's next step.
 
 ### S6 — M5: Polish, extras, ship (~2 h)
 

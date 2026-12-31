@@ -8,7 +8,7 @@ shmail is email over SSH: `ssh register@shmail.vaultless.dev -p 2222` with any S
 
 ## Current status
 
-Planning is done; implementation starts at M0 in [docs/plan.md](docs/plan.md) § Milestones. The `design/*.html` files are local, gitignored interactive mockups (inbox TUI and register wizard) — use them as the visual and behavioral reference, never commit them.
+M0–M4 are implemented and deployed to Nest: `ssh oliver@shmail.vaultless.dev -p 2222` serves the live inbox and `register@` serves the invite wizard; outbound mail goes through Resend with rate limits, queued/sent/failed states, and `:retry`; inbound mail arrives through the Resend `email.received` webhook (Svix-verified, deduped, threaded) at `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`; a 15 s poll refreshes the inbox. Remaining: S6 polish, CI/README, backup keys, screenshots, Clanker submission — see [docs/roadmap.md](docs/roadmap.md). The `design/*.html` files are local, gitignored interactive mockups (inbox TUI and register wizard) — use them as the visual and behavioral reference, never commit them.
 
 ## Stack
 
