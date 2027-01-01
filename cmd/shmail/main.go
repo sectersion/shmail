@@ -283,7 +283,28 @@ func (b registerBackend) Register(code, username string) (tui.Account, error) {
 	if err != nil {
 		return tui.Account{}, friendlyRegisterErr(err, b.cfg.Owner)
 	}
+	if err := insertWelcomeMessage(b.st, u, b.cfg, now); err != nil {
+		slog.Default().Warn("insert welcome message", "user", u.Username, "err", err)
+	}
 	return tui.Account{Username: u.Username, Email: u.Username + "@" + b.cfg.Domain}, nil
+}
+
+func insertWelcomeMessage(st *store.Store, u store.User, cfg config.Config, now time.Time) error {
+	addr := u.Username + "@" + cfg.Domain
+	body := fmt.Sprintf("you're in — ssh %s -p 2222\n\n"+
+		"Try :help for the key map. Add a backup SSH key with :keys add, and generate one-time recovery codes with :recovery — there is no password reset.\n\n"+
+		"— shmail", addr)
+	_, _, err := st.InsertInbound(store.InboundRequest{
+		UserID:     u.ID,
+		ResendID:   "local-welcome-" + u.Username,
+		FromName:   "shmail",
+		FromAddr:   "shmail@" + cfg.Domain,
+		ToAddrs:    []string{addr},
+		Subject:    "You're in — shmail",
+		BodyText:   body,
+		ReceivedAt: now,
+	})
+	return err
 }
 
 func friendlyInviteErr(err error) error {

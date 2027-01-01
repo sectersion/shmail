@@ -15,7 +15,7 @@ Screenshots from the real Bubble Tea TUI over local demo data (`go run ./cmd/uil
 
 ## What you can do
 
-- **Register over SSH** — `register@` accepts any SSH key; enter a single-use invite code minted by the owner (15-minute TTL), pick a username, and the key is enrolled as your credential.
+- **Register over SSH** — `register@` accepts any SSH key; enter a single-use invite code minted by the owner (15-minute TTL), pick a username, and the key is enrolled as your credential. New accounts land with an unread welcome message showing their SSH command and safety reminders.
 - **Read and send mail** — one timeline for incoming (`from:`) and outgoing (`to:`) threads, threaded by `In-Reply-To`/`References` with subject fallback; quoted blocks collapse by default and toggle with `z`; `[`/`]` jump between messages in long threads, and URLs in message bodies are underlined as links.
 - **Compose** — new mail, reply, reply-all, forward, CC/BCC, multiple recipients, and saved drafts (`:drafts`) that survive a dropped session.
 - **Delivery visibility** — queued/sent/failed states with `:retry`, plus Resend delivery events (delivered, bounced, complained, delayed, failed).

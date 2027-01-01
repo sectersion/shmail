@@ -118,7 +118,7 @@ padding needed.
 
 ## Extras that make it something to show off (folded into S3–S6 when cheap)
 
-- **Welcome email** on account creation: "you're in — `ssh <user>@shmail.vaultless.dev -p 2222`".
+- **Welcome email** on account creation: [x] an unread local welcome thread with the SSH command, backup-key, and recovery-code reminders.
 - **Key management**: [x] fingerprints, added/last-used, rename, remove (never the last key), clear errors for malformed pasted keys.
 - **Pasteable invite codes**: [x] clipboard paste (bracketed paste / `Ctrl+V` / right-click) into the invite field, normalized to `SH-XXXX-XXXX`.
 - **Send queue**: optimistic pending → sent → failed with `:retry`.

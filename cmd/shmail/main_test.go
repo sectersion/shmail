@@ -223,10 +223,11 @@ func TestRegisterWithInviteThenLogin(t *testing.T) {
 		t.Fatalf("invite after registration = %v, want ErrInviteUsed", err)
 	}
 
-	// The freshly registered key logs in as maya and lands in a real inbox.
+	// The freshly registered key logs in as maya and finds the welcome mail.
 	s2 := dialSession(t, addr, "maya", signer)
 	s2.waitFor("maya@" + cfg.Domain)
-	s2.waitFor("Inbox is empty")
+	s2.waitFor("You're in — shmail")
+	s2.waitFor("shmail@" + cfg.Domain)
 	s2.send("\x03")
 	s2.waitExit()
 }
@@ -319,7 +320,7 @@ func TestOwnerInboxReadSearchInviteRegister(t *testing.T) {
 
 	// The new account can sign in and is refused :invite (owner only).
 	maya := dialSession(t, addr, "maya", signer2)
-	maya.waitFor("Inbox is empty")
+	maya.waitFor("You're in — shmail")
 	maya.send(":invite\r")
 	maya.waitFor("owner only")
 	maya.send("\x03")
