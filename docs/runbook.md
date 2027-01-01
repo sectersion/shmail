@@ -40,7 +40,7 @@ On Windows, use an SSH `ProxyCommand` through the Nest container to reach `127.0
 - `shmail.db` — a consistent SQLite backup made with Python's `sqlite3.Connection.backup` and checked with `PRAGMA integrity_check`.
 - `shmail` — the currently deployed binary, for matching rollback.
 
-It refuses to overwrite an existing backup directory and prints both sha256 sums plus the backup path. Nest's nightly platform backups remain a second line of defense; copy a backup off the container periodically if you want an independent copy.
+It refuses to overwrite an existing backup directory and prints both sha256 sums plus the backup path. Nest's nightly platform backups remain a second line of defense; copy a backup off the container periodically if you want an independent copy. Use `scp`/`sftp` (or another binary-safe transfer) and compare the sha256 after copying — piping `ssh host cat shmail.db` through a Windows shell can translate line endings and corrupt SQLite bytes.
 
 ```bash
 bash scripts/backup-remote.sh
