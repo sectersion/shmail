@@ -13,6 +13,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	shmail "github.com/sectersion/shmail/internal/mail"
 	"github.com/sectersion/shmail/internal/mention"
 )
 
@@ -176,25 +177,26 @@ type ChatBackend interface {
 }
 
 type chatState struct {
-	channels      []ChatChannel
-	active        string
-	state         ChatState
-	input         textinput.Model
-	viewport      viewport.Model
-	seq           int
-	follow        bool
-	err           string
-	mentionTotal  int
-	mentionInit   bool
-	searchQuery   string
-	searchHits    []ChatSearchHit
-	directory     []ChatDirectoryEntry
-	directoryView bool
-	infoOpen      bool
-	pendingNotice string
-	history       []string
-	histIdx       int
-	exportView    string
+	channels       []ChatChannel
+	active         string
+	state          ChatState
+	input          textinput.Model
+	viewport       viewport.Model
+	seq            int
+	follow         bool
+	err            string
+	mentionTotal   int
+	mentionInit    bool
+	searchQuery    string
+	searchHits     []ChatSearchHit
+	directory      []ChatDirectoryEntry
+	directoryView  bool
+	infoOpen       bool
+	pendingNotice  string
+	history        []string
+	histIdx        int
+	exportView     string
+	showTimestamps bool
 }
 
 type chatChannelsMsg struct {
@@ -838,6 +840,10 @@ func (m Model) handleChatKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "pgdown":
 		m.chat.viewport.ScrollDown(5)
 		return m, nil
+	case "ctrl+t":
+		m.chat.showTimestamps = !m.chat.showTimestamps
+		m.refreshChatViewport()
+		return m, nil
 	case "enter":
 		line := strings.TrimSpace(m.chat.input.Value())
 		if line != "" {
@@ -908,7 +914,20 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 		return m, m.closeChat()
 	}
 	if cmd == "/help" {
-		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /who [#channel] · /whois <nick> · /query <nick> · /msg <nick> <text> · /edit <id> <text> · /delete <id> · /reply <id> <text> · /away [message] · /more · /info · /search <query> · /export [#channel] · /quit")
+		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /who [#channel] · /whois <nick> · /query <nick> · /msg <nick> <text> · /edit <id> <text> · /delete <id> · /reply <id> <text> · /away [message] · /timestamps [on|off] · /more · /info · /search <query> · /export [#channel] · /quit · ctrl+t toggles timestamps · `code` spans styled")
+		return m, nil
+	}
+	if cmd == "/timestamps" || cmd == "/time" {
+		arg := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(line, fields[0])))
+		switch arg {
+		case "on":
+			m.chat.showTimestamps = true
+		case "off":
+			m.chat.showTimestamps = false
+		default:
+			m.chat.showTimestamps = !m.chat.showTimestamps
+		}
+		m.refreshChatViewport()
 		return m, nil
 	}
 	if cmd == "/search" {
@@ -1198,6 +1217,19 @@ func (m *Model) refreshChatViewport() {
 	}
 }
 
+func (m Model) chatTimestampPrefix(at time.Time) string {
+	if !m.chat.showTimestamps || at.IsZero() {
+		return ""
+	}
+	loc := m.location()
+	t := at.In(loc)
+	now := time.Now().In(loc)
+	if t.Year() == now.Year() && t.YearDay() == now.YearDay() {
+		return t.Format("15:04") + " "
+	}
+	return t.Format("Jan 2 15:04") + " "
+}
+
 func (m Model) chatMessagesView(width int) string {
 	st := m.styles
 	if m.chat.exportView != "" {
@@ -1221,6 +1253,11 @@ func (m Model) chatMessagesView(width int) string {
 	}
 	var lines []string
 	for _, msg := range m.chat.state.Messages {
+		ts := m.chatTimestampPrefix(msg.CreatedAt)
+		tsStyled := ""
+		if ts != "" {
+			tsStyled = st.Faint.Render(ts)
+		}
 		if msg.Kind != "system" && msg.ReplyToID > 0 {
 			name := msg.ReplyToUsername
 			if name == "" {
@@ -1236,14 +1273,14 @@ func (m Model) chatMessagesView(width int) string {
 		switch msg.Kind {
 		case "system":
 			body := strings.TrimPrefix(strings.TrimSpace(msg.Body), "* ")
-			lines = append(lines, st.Faint.Width(width).Render("* "+body))
+			lines = append(lines, st.Faint.Width(width).Render(ts+"* "+body))
 		case "me":
 			if !msg.DeletedAt.IsZero() {
-				line := st.FuchsiaText.Render("* "+msg.Username+" ") + st.Faint.Render("[message deleted]")
+				line := tsStyled + st.FuchsiaText.Render("* "+msg.Username+" ") + st.Faint.Render("[message deleted]")
 				lines = append(lines, lipgloss.NewStyle().Width(width).Render(line))
 				continue
 			}
-			line := st.FuchsiaText.Render("* "+msg.Username+" ") + m.chatBodyView(msg.Body)
+			line := tsStyled + st.FuchsiaText.Render("* "+msg.Username+" ") + m.chatBodyView(msg.Body)
 			if !msg.EditedAt.IsZero() {
 				line += st.Dim.Render(" (edited)")
 			}
@@ -1251,11 +1288,11 @@ func (m Model) chatMessagesView(width int) string {
 		default:
 			nick := chatRankPrefix(ranks[msg.Username]) + msg.Username
 			if !msg.DeletedAt.IsZero() {
-				line := st.IndigoText.Bold(true).Render("<"+nick+"> ") + st.Faint.Render("[message deleted]")
+				line := tsStyled + st.IndigoText.Bold(true).Render("<"+nick+"> ") + st.Faint.Render("[message deleted]")
 				lines = append(lines, lipgloss.NewStyle().Width(width).Render(line))
 				continue
 			}
-			line := st.IndigoText.Bold(true).Render("<"+nick+"> ") + m.chatBodyView(msg.Body)
+			line := tsStyled + st.IndigoText.Bold(true).Render("<"+nick+"> ") + m.chatBodyView(msg.Body)
 			if !msg.EditedAt.IsZero() {
 				line += st.Dim.Render(" (edited)")
 			}
@@ -1320,12 +1357,37 @@ func (m Model) chatSearchView(width int) string {
 func (m Model) chatBodyView(body string) string {
 	st := m.styles
 	var b strings.Builder
-	for _, seg := range mention.Split(body) {
-		if seg.Mention {
-			b.WriteString(st.Mention.Render(seg.Text))
-		} else {
-			b.WriteString(renderInlineLinked(seg.Text, st.PreviewBody, st.PreviewLink, st.SearchMatch, nil, m.hyperlinks))
+	renderPlain := func(part string) {
+		for _, seg := range mention.Split(part) {
+			if seg.Mention {
+				b.WriteString(st.Mention.Render(seg.Text))
+			} else {
+				b.WriteString(renderInlineLinked(seg.Text, st.PreviewBody, st.PreviewLink, st.SearchMatch, nil, m.hyperlinks))
+			}
 		}
+	}
+	for len(body) > 0 {
+		start := strings.IndexByte(body, '`')
+		if start < 0 {
+			renderPlain(body)
+			break
+		}
+		if start > 0 {
+			renderPlain(body[:start])
+		}
+		rest := body[start+1:]
+		end := strings.IndexByte(rest, '`')
+		if end < 0 {
+			renderPlain(body[start:])
+			break
+		}
+		code := rest[:end]
+		if code == "" {
+			renderPlain("``")
+		} else {
+			b.WriteString(st.Code.Render(shmail.SanitizeText(code)))
+		}
+		body = rest[end+1:]
 	}
 	return b.String()
 }
@@ -1500,7 +1562,7 @@ func (m Model) chatInfoModalView() string {
 func (m Model) chatBottomView() string {
 	st := m.styles
 	rule := st.Faint.Render(strings.Repeat("─", m.width))
-	left := st.Faint.Render("tab channel · enter send · /help commands · esc mail")
+	left := st.Faint.Render("tab channel · ctrl+t time · enter send · /help commands · esc mail")
 	right := ""
 	if m.chat.err != "" {
 		right = st.ErrorText.Render(ansi.Truncate(m.chat.err, m.width/2, "…"))

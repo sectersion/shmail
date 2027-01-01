@@ -27,7 +27,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 - [x] **Chat rate limiting and duplicate suppression** — 1–1.5 h. Per-user messages/minute and repeated-line suppression; friendly errors; tests with fake clock.
 - [x] **Chat history pagination** — 1 h. Load older than last 100 on scroll; stable cursor by message id; tests.
 - [x] **Chat reply/quote references** — 1 h. `/reply <id> <text>` or selecting a message; render quoted snippet; store reply-to message id.
-- [ ] **Chat formatting and timestamps** — 45 min. Toggle timestamps, link styling, code spans, `/me` polish; tests.
+- [x] **Chat formatting and timestamps** — 45 min. Toggle timestamps, link styling, code spans, `/me` polish; tests.
 - [ ] **Chat moderation modal** — 1 h. Visual ban/invite lists, `/unban`, `/invite` management, mode help in `/help`.
 - [x] **Chat over SSH command mode** — 1.5 h. `ssh ... "chat list"`, `"chat send #general hi"`, `"chat log #general"`, `"chat who #general"` with plain/JSON output.
 - [x] **Chat presence/away/idle** — 1 h. `/away [message]`, idle time from session registry, `/who` shows away; tests.

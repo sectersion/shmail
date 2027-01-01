@@ -76,6 +76,7 @@ type Styles struct {
 	LogoBg       color.Color
 	LogoFg       color.Color
 	CodeBg       color.Color
+	Code         lipgloss.Style
 	Warn         color.Color
 
 	Logo           lipgloss.Style
@@ -154,6 +155,7 @@ func NewStyles(isDark bool) Styles {
 	s.LogoBg = c(hexLogoBgL, hexLogoBgD)
 	s.LogoFg = lipgloss.Color(hexLogoFg)
 	s.CodeBg = c(hexCodeBgLight, hexCodeBgDark)
+	s.Code = lipgloss.NewStyle().Foreground(s.TextPrimary).Background(s.CodeBg)
 	s.Warn = c(hexWarnL, hexWarnD)
 
 	base := lipgloss.NewStyle().Foreground(s.TextPrimary)
