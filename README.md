@@ -151,6 +151,7 @@ Other useful commands:
 ```bash
 go test ./... -count=1
 go test ./... -shuffle=on -count=1 -timeout 180s
+bash scripts/fuzz.sh 10s                # native Go fuzz smoke (CI runs a 5s pass)
 go vet ./...
 gofmt -l .
 go run ./cmd/uilab                      # interactive UI lab over fake data

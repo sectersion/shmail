@@ -24,7 +24,7 @@ keys.
 | Built-in IRC-style chat: channels, DMs, ranks, modes, bans, invites, replies, edit/delete audit, pagination, rate limits, mentions, FTS5 search, directory, `who`/`whois`/`info`, export, away | Done |
 | Presence `who@`, public `status@`/`help@`, non-interactive command mode (`search`, `read`, `send`, `export`/`mbox`, `import`, `raw`, `status`, `contacts`, `rules`, `retry`, `chat`, `who`, `--json`) | Done |
 | Nest deploy: static Linux binary under systemd, data in `/root/shmail/data`, Nest-managed domain proxy for the webhook, owner account seeded with Oliver's key | Done — live at `shmail.vaultless.dev` (SSH `:2222`) and `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`; outbound delivered via Resend |
-| CI, README, `.env.example`, architecture docs | Done — CI runs gofmt/vet/build/test; README and docs refreshed |
+| CI, README, `.env.example`, architecture docs | Done — CI runs gofmt/vet/build/test plus a short native fuzz smoke; README and docs refreshed |
 | Clanker submission | Oliver's action — ready-to-paste packet in [clanker-submission.md](clanker-submission.md) |
 
 ## Time budget
@@ -109,7 +109,7 @@ padding needed.
 - [x] `:settings` timezone (IANA name) applied to thread list, message dates, raw Date headers, keys, users, drafts, and activity timestamps.
 - [x] `:settings` theme override (`auto`, `dark`, `light`) persisted per account; explicit themes ignore the terminal background while `auto` follows it.
 - [x] Real-TUI screenshots + `vhs` GIF; README as the landing page (try command first, setup, architecture, "no password reset" honesty).
-- [x] Post-M5 backlog: chat DMs/away/replies/edit-delete/rate limits/pagination, presence and `who@`, public `status@`/`help@`, command mode v2, mbox import/export, saved searches/history, compose templates, draft history, sessions + disconnect, activity filters, terminal notifications, OSC 8 hyperlinks, architecture docs.
+- [x] Post-M5 backlog: chat DMs/away/replies/edit-delete/rate limits/pagination/formatting/export, presence and `who@`, public `status@`/`help@`/`finger@`/`whois@` with directory opt-out, command mode v2, mbox import/export, saved searches/history, compose templates, draft history, rules modal, spam quarantine review, raw message view, sessions + disconnect, activity filters, terminal notifications, OSC 8 hyperlinks, per-IP SSH rate limiting, deploy/backup/restore scripts + runbook, native fuzz targets with CI smoke job, architecture docs.
 - [ ] Clanker submission with live link + repo (Oliver's action).
 - Done when: repo public with clean commits, CI green, README + GIF done, submission sent.
 
