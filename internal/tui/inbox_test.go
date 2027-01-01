@@ -1111,6 +1111,41 @@ func TestLiveInboxComposeSends(t *testing.T) {
 	}
 }
 
+func TestLiveInboxComposeQueuedRetryClosesCompose(t *testing.T) {
+	backend := &fakeInboxBackend{threads: liveThreads()}
+	backend.onSend = func(req SendRequest) (SendOutcome, error) {
+		backend.threads = append([]Thread{{
+			ID: "4", FromName: "oliver", FromEmail: "oliver@shmail.test", To: req.To,
+			Subject: req.Subject, Time: "now",
+			Messages: []Message{{
+				ID: "m-queued", FromName: "oliver", FromEmail: "oliver@shmail.test", To: req.To,
+				Date: "Dec 31, 2026 · 18:00", Body: req.Body, Status: "queued",
+			}},
+		}}, backend.threads...)
+		return SendOutcome{MessageID: "m-queued", ThreadID: "4", To: req.To, Queued: true}, nil
+	}
+	m := newLiveInbox(t, backend, liveAccount(true))
+	m, _ = press(t, m, "c")
+	m = typeText(t, m, "friend@example.com")
+	m, _ = press(t, m, "tab")
+	m, _ = press(t, m, "tab")
+	m, _ = press(t, m, "tab")
+	m = typeText(t, m, "hello")
+	m, _ = press(t, m, "tab")
+	m = typeText(t, m, "queued body")
+	m, cmd := press(t, m, "ctrl+d")
+	m = settleCmd(t, m, cmd)
+	if m.modal != modalNone || m.busy || m.busyWhat != "" {
+		t.Fatalf("after queued send modal=%v busy=%v what=%q", m.modal, m.busy, m.busyWhat)
+	}
+	if m.toastErr || !strings.Contains(m.toast, "Queued to friend@example.com") || !strings.Contains(m.toast, "retrying automatically") {
+		t.Fatalf("toast = %q err=%v", m.toast, m.toastErr)
+	}
+	if len(m.threads) != 3 || m.threads[0].Messages[0].Status != "queued" {
+		t.Fatalf("threads after queued send = %+v", m.threads)
+	}
+}
+
 func TestLiveInboxSendFailureKeepsDraftAndRetries(t *testing.T) {
 	backend := &fakeInboxBackend{threads: liveThreads()}
 	backend.onSend = func(req SendRequest) (SendOutcome, error) {

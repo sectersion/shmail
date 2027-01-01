@@ -379,6 +379,10 @@ func runSendCommand(s ssh.Session, b inboxBackend, args []string) error {
 	if err != nil {
 		return err
 	}
+	if out.Queued {
+		_, err = fmt.Fprintf(s, "queued to %s (message %s, thread %s) — retrying automatically\n", out.To, out.MessageID, out.ThreadID)
+		return err
+	}
 	_, err = fmt.Fprintf(s, "sent to %s (message %s, thread %s)\n", out.To, out.MessageID, out.ThreadID)
 	return err
 }

@@ -54,13 +54,13 @@ ssh client ──▶ shmail.vaultless.dev:2222  (Cloudflare AAAA → container I
                 │    └─ who@ / finger@ / whois@ / status@ / help@ → public read-only endpoints
                 ├─ HTTP 10.60.5.8:8789/webhooks/resend
                 │      ◀── Nest domain proxy (https://shmail.oliverbigbee.hackclub.app) ◀── Resend
-                ├─ SQLite (22 migrations: mail, chat, search history, templates, draft revisions, events, directory visibility) (~/shmail/data)
+                ├─ SQLite (23 migrations: mail, chat, search history, templates, draft revisions, events, directory visibility, outbound queue) (~/shmail/data)
                 └─ Resend API: send mail + fetch received mail content
 ```
 
 ### Mail flow
 
-- **Outbound**: TUI → insert message (`queued`) → `POST https://api.resend.com/emails` with `from: <user>@shmail.vaultless.dev` and `In-Reply-To`/`References` for replies → mark `sent`. Errors surface in the TUI with retry.
+- **Outbound**: TUI → insert message (`queued`, stable idempotency key, lease) → `POST https://api.resend.com/emails` with `from: <user>@shmail.vaultless.dev`, `Idempotency-Key`, and `In-Reply-To`/`References` for replies → mark `sent`. Transient failures stay queued for the background worker's exponential-backoff retries; terminal errors surface as `failed` with manual retry.
 - **Inbound**: MX for `shmail.vaultless.dev` → Resend Receiving → `email.received` webhook to `https://shmail.oliverbigbee.hackclub.app/webhooks/resend` (metadata only) → verify Svix signature on the raw body → `GET https://api.resend.com/emails/receiving/{email_id}` for headers/text/HTML → dedupe by `email_id` → match recipient to a user → check blocklist → sanitize + spam score → insert into thread → visible on next refresh (poll every 15 s, or `:refresh`).
 - **DNS on Cloudflare** (`vaultless.dev` is managed there; Resend records already live in the zone):
   - `shmail.vaultless.dev` **AAAA** → `2a01:4f9:3081:399c::1406` (the container's own public IPv6), **DNS-only / grey cloud** — Cloudflare's proxy can't carry SSH and would break port 2222.
@@ -96,7 +96,7 @@ How shmail stays comfortably inside it:
 
 ### Data model
 
-The schema now spans 22 embedded migrations; see [architecture.md](architecture.md) for the full table list and flows. The original core tables remain:
+The schema now spans 23 embedded migrations; see [architecture.md](architecture.md) for the full table list and flows. The original core tables remain:
 
 ```sql
 -- migrations in internal/store/migrations; timestamps are Unix seconds (UTC),

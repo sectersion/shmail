@@ -178,6 +178,7 @@ type SendOutcome struct {
 	MessageID string
 	ThreadID  string
 	To        string
+	Queued    bool
 }
 
 // InviteInfo is a freshly minted invite code and when it stops working.
@@ -1104,6 +1105,8 @@ func (m Model) finishSendResult(msg sendResultMsg) (tea.Model, tea.Cmd) {
 	if msg.fromCmd {
 		if msg.err != nil {
 			m.toastNow(msg.err.Error(), true)
+		} else if msg.outcome.Queued {
+			m.toastNow("Queued to "+to+" — retrying automatically", false)
 		} else {
 			m.toastNow("Sent to "+to, false)
 		}
@@ -1134,7 +1137,11 @@ func (m Model) finishSendResult(msg sendResultMsg) (tea.Model, tea.Cmd) {
 	if draftID != "" && m.liveInbox() {
 		delCmd = m.deleteDraftCmd(draftID)
 	}
-	m.toastNow("Sent to "+to, false)
+	if msg.outcome.Queued {
+		m.toastNow("Queued to "+to+" — retrying automatically", false)
+	} else {
+		m.toastNow("Sent to "+to, false)
+	}
 	if msg.req.Mode == "new" || msg.req.Mode == "forward" {
 		m.query = ""
 		m.searchInput.SetValue("")

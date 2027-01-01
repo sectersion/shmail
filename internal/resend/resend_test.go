@@ -330,3 +330,59 @@ func TestFetchReceived(t *testing.T) {
 		t.Fatal("FetchReceived should reject an empty id")
 	}
 }
+
+func TestSendIdempotencyHeader(t *testing.T) {
+	var got string
+	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get("Idempotency-Key")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"email_idem"}`))
+	})
+	if _, err := c.Send(context.Background(), SendRequest{
+		From: "oliver <oliver@shmail.test>", To: []string{"maya@chen.dev"},
+		Subject: "hi", Text: "hello", IdempotencyKey: "shmail-msg-42",
+	}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if got != "shmail-msg-42" {
+		t.Fatalf("Idempotency-Key = %q, want shmail-msg-42", got)
+	}
+	// Without a key the header is omitted rather than sent empty.
+	got = "unset"
+	if _, err := c.Send(context.Background(), SendRequest{
+		From: "oliver <oliver@shmail.test>", To: []string{"maya@chen.dev"},
+		Subject: "hi", Text: "hello",
+	}); err != nil {
+		t.Fatalf("Send without key: %v", err)
+	}
+	if got != "" {
+		t.Fatalf("empty Idempotency-Key header = %q", got)
+	}
+}
+
+func TestIsRetryable(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"no api key", ErrNoAPIKey, false},
+		{"network", errors.New("dial tcp: connection refused"), true},
+		{"server error", &APIError{StatusCode: 500, Name: "application_error"}, true},
+		{"bad gateway", &APIError{StatusCode: 502}, true},
+		{"rate limited", &APIError{StatusCode: 429, Name: "rate_limit_exceeded"}, true},
+		{"request timeout", &APIError{StatusCode: 408}, true},
+		{"validation", &APIError{StatusCode: 422, Name: "validation_error"}, false},
+		{"unauthorized", &APIError{StatusCode: 401}, false},
+		{"daily quota", &APIError{StatusCode: 422, Name: "daily_quota_exceeded"}, false},
+		{"monthly quota", &APIError{StatusCode: 422, Name: "monthly_quota_exceeded"}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsRetryable(tc.err); got != tc.want {
+				t.Fatalf("IsRetryable(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}

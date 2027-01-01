@@ -7,6 +7,11 @@ import (
 	"time"
 )
 
+// OutboundReserveGrace is how long a freshly reserved outbound message waits
+// before the background worker will claim it. The interactive send path starts
+// its own attempt immediately; the grace covers a crash before that happens.
+const OutboundReserveGrace = 30 * time.Second
+
 // SendLimits are the app-side outbound caps enforced before calling Resend.
 type SendLimits struct {
 	PerUserDay int
@@ -100,7 +105,8 @@ func checkSendLimits(q dbtx, userID int64, limits SendLimits, now time.Time) err
 		}
 	}
 	if limits.GlobalDay > 0 {
-		n, err := count(`SELECT COUNT(*) FROM messages WHERE `+active+` AND created_at >= ?`, dayStart.Unix())
+		n, err := count(`SELECT COUNT(*) FROM messages WHERE `+active+` AND created_at >= ?`,
+			dayStart.Unix())
 		if err != nil {
 			return fmt.Errorf("count global sends: %w", err)
 		}
@@ -146,7 +152,8 @@ func (s *Store) LastThreadMessage(userID, threadID int64) (Message, error) {
 
 // ReserveOutbound atomically checks the send limits and records the message as
 // queued, creating its thread for a new conversation. It returns the queued
-// message and its thread.
+// message and its thread. The row gets a stable idempotency key and a short
+// grace period so the interactive send path can attempt delivery first.
 func (s *Store) ReserveOutbound(req OutboundRequest, limits SendLimits, now time.Time) (Message, Thread, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -188,10 +195,16 @@ func (s *Store) ReserveOutbound(req OutboundRequest, limits SendLimits, now time
 		BodyText:        req.BodyText,
 		CreatedAt:       now,
 		Status:          "queued",
+		NextAttemptAt:   now.Add(OutboundReserveGrace),
 	})
 	if err != nil {
 		return Message{}, Thread{}, err
 	}
+	key := fmt.Sprintf("shmail-msg-%d", msg.ID)
+	if _, err := tx.Exec(`UPDATE messages SET idempotency_key = ? WHERE id = ?`, key, msg.ID); err != nil {
+		return Message{}, Thread{}, fmt.Errorf("set outbound idempotency key: %w", err)
+	}
+	msg.IdempotencyKey = key
 	th.MessageCount++
 	if msg.CreatedAt.After(th.LastMessageAt) {
 		th.LastMessageAt = msg.CreatedAt
@@ -202,9 +215,132 @@ func (s *Store) ReserveOutbound(req OutboundRequest, limits SendLimits, now time
 	return msg, th, nil
 }
 
+// StartOutboundAttempt records the start of a delivery attempt for a queued
+// message and leases it until now+lease so the worker will not claim it while
+// the caller is talking to Resend. It increments the attempt counter.
+func (s *Store) StartOutboundAttempt(id int64, now time.Time, lease time.Duration) (Message, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Message{}, fmt.Errorf("begin start outbound attempt: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.Exec(
+		`UPDATE messages SET attempts = attempts + 1, next_attempt_at = ?
+		 WHERE id = ? AND direction = 'out' AND status = 'queued'`,
+		now.Add(lease).Unix(), id,
+	)
+	if err != nil {
+		return Message{}, fmt.Errorf("start outbound attempt: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return Message{}, fmt.Errorf("start outbound attempt: %w", err)
+	}
+	if n == 0 {
+		return Message{}, ErrNotFound
+	}
+	m, err := scanMessage(tx.QueryRow(`SELECT `+messageColumns+` FROM messages WHERE id = ?`, id))
+	if err != nil {
+		return Message{}, fmt.Errorf("load outbound attempt: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Message{}, fmt.Errorf("commit start outbound attempt: %w", err)
+	}
+	return m, nil
+}
+
+// ClaimDueOutbound leases up to limit queued outbound messages whose next
+// attempt is due at now. Each claimed row has attempts incremented and
+// next_attempt_at moved to now+lease, so a crashed worker's message becomes
+// eligible again after the lease expires and concurrent workers cannot claim
+// the same row twice.
+func (s *Store) ClaimDueOutbound(now time.Time, lease time.Duration, limit int) ([]Message, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	nowUnix := now.Unix()
+	rows, err := s.db.Query(
+		`SELECT id FROM messages
+		 WHERE direction = 'out' AND status = 'queued' AND next_attempt_at <= ?
+		 ORDER BY next_attempt_at, id LIMIT ?`,
+		nowUnix, limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list due outbound: %w", err)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan due outbound: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("iterate due outbound: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close due outbound: %w", err)
+	}
+
+	leaseUntil := now.Add(lease).Unix()
+	var claimed []Message
+	for _, id := range ids {
+		res, err := s.db.Exec(
+			`UPDATE messages SET attempts = attempts + 1, next_attempt_at = ?
+			 WHERE id = ? AND direction = 'out' AND status = 'queued' AND next_attempt_at <= ?`,
+			leaseUntil, id, nowUnix,
+		)
+		if err != nil {
+			return claimed, fmt.Errorf("claim outbound %d: %w", id, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return claimed, fmt.Errorf("claim outbound %d: %w", id, err)
+		}
+		if n == 0 {
+			continue
+		}
+		m, err := scanMessage(s.db.QueryRow(`SELECT `+messageColumns+` FROM messages WHERE id = ?`, id))
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return claimed, fmt.Errorf("load claimed outbound %d: %w", id, err)
+		}
+		claimed = append(claimed, m)
+	}
+	return claimed, nil
+}
+
+// ScheduleOutboundRetry leaves a queued outbound message in place with its
+// next attempt time and last error recorded, for the worker to pick up later.
+func (s *Store) ScheduleOutboundRetry(id int64, nextAttempt time.Time, errorText string) error {
+	res, err := s.db.Exec(
+		`UPDATE messages SET status = 'queued', next_attempt_at = ?, error_text = ?
+		 WHERE id = ? AND direction = 'out' AND status = 'queued'`,
+		nextAttempt.Unix(), errorText, id,
+	)
+	if err != nil {
+		return fmt.Errorf("schedule outbound retry: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("schedule outbound retry: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // UpdateOutbound records the result of delivering an outbound message. status
 // is "sent", "failed", or "queued". A non-empty messageIDHeader fills the
-// Message-ID Resend assigned to the sent mail.
+// Message-ID Resend assigned to the sent mail. Terminal states clear the next
+// attempt time.
 func (s *Store) UpdateOutbound(id int64, status, resendID, messageIDHeader, errorText string) error {
 	switch status {
 	case "queued", "sent", "failed":
@@ -216,9 +352,10 @@ func (s *Store) UpdateOutbound(id int64, status, resendID, messageIDHeader, erro
 		 SET status = ?,
 		     resend_id = ?,
 		     message_id_header = CASE WHEN ? <> '' THEN ? ELSE message_id_header END,
-		     error_text = ?
+		     error_text = ?,
+		     next_attempt_at = CASE WHEN ? = 'queued' THEN next_attempt_at ELSE 0 END
 		 WHERE id = ? AND direction = 'out'`,
-		status, resendID, messageIDHeader, messageIDHeader, errorText, id,
+		status, resendID, messageIDHeader, messageIDHeader, errorText, status, id,
 	)
 	if err != nil {
 		if isUniqueErr(err) {
@@ -263,8 +400,11 @@ func (s *Store) UpdateDelivery(resendID, status, detail string) error {
 }
 
 // ReserveRetry checks the send limits and moves a failed outbound message back
-// to queued so it can be sent again. The message's timestamp becomes now so it
-// sorts as the newest mail in its thread and counts against the send window.
+// to queued so it can be sent again. It resets the attempt count, rotates the
+// idempotency key because the previous terminal failure was not accepted by
+// Resend, and gives the message a fresh timestamp so it sorts as the newest
+// mail in its thread and counts against the send window. Queued messages are
+// owned by the background worker and cannot be manually re-reserved.
 func (s *Store) ReserveRetry(messageID, userID int64, limits SendLimits, now time.Time) (Message, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -288,9 +428,14 @@ func (s *Store) ReserveRetry(messageID, userID int64, limits SendLimits, now tim
 	}
 
 	created := now.Unix()
+	key := fmt.Sprintf("shmail-msg-%d-retry-%d", messageID, now.UnixNano())
+	nextAttempt := now.Add(OutboundReserveGrace)
 	if _, err := tx.Exec(
-		`UPDATE messages SET status = 'queued', error_text = '', resend_id = '', created_at = ? WHERE id = ?`,
-		created, messageID,
+		`UPDATE messages
+		 SET status = 'queued', error_text = '', resend_id = '', created_at = ?,
+		     attempts = 0, next_attempt_at = ?, idempotency_key = ?
+		 WHERE id = ?`,
+		created, nextAttempt.Unix(), key, messageID,
 	); err != nil {
 		return Message{}, fmt.Errorf("requeue message: %w", err)
 	}
@@ -307,6 +452,9 @@ func (s *Store) ReserveRetry(messageID, userID int64, limits SendLimits, now tim
 	m.ErrorText = ""
 	m.ResendID = ""
 	m.CreatedAt = fromUnix(created)
+	m.Attempts = 0
+	m.NextAttemptAt = nextAttempt
+	m.IdempotencyKey = key
 	return m, nil
 }
 

@@ -22,6 +22,7 @@ type resendCapture struct {
 	mu     sync.Mutex
 	sends  []map[string]any
 	auths  []string
+	idem   []string
 	gets   []string
 	sendFn func(w http.ResponseWriter, payload map[string]any)
 	getFn  func(w http.ResponseWriter, id string)
@@ -45,6 +46,7 @@ func newResendCapture(t *testing.T) *resendCapture {
 			}
 			rc.mu.Lock()
 			rc.sends = append(rc.sends, payload)
+			rc.idem = append(rc.idem, r.Header.Get("Idempotency-Key"))
 			rc.mu.Unlock()
 			if sendFn != nil {
 				sendFn(w, payload)
@@ -112,6 +114,12 @@ func (rc *resendCapture) authHeaders() []string {
 	rc.mu.Lock()
 	defer rc.mu.Unlock()
 	return append([]string(nil), rc.auths...)
+}
+
+func (rc *resendCapture) idempotencyKeys() []string {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	return append([]string(nil), rc.idem...)
 }
 
 func newOutboundBackend(t *testing.T, rc *resendCapture, apiKey string) (config.Config, *store.Store, inboxBackend) {
@@ -328,8 +336,8 @@ func TestRetryKeepsDisplayNameAndSignature(t *testing.T) {
 		t.Fatalf("SaveSettings: %v", err)
 	}
 	rc.setSendFn(func(w http.ResponseWriter, payload map[string]any) {
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"name":"server_error","message":"boom"}`))
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"statusCode":422,"name":"validation_error","message":"Invalid to field"}`))
 	})
 	out, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hello", Body: "first try"})
 	if err == nil {
@@ -725,10 +733,11 @@ func TestSendRateLimits(t *testing.T) {
 
 func TestSendResendErrorMapping(t *testing.T) {
 	tests := []struct {
-		name   string
-		status int
-		body   string
-		want   string
+		name      string
+		status    int
+		body      string
+		want      string
+		retryable bool
 	}{
 		{
 			name:   "daily quota",
@@ -743,10 +752,11 @@ func TestSendResendErrorMapping(t *testing.T) {
 			want:   "Resend monthly limit reached — sending resumes next month",
 		},
 		{
-			name:   "rate limited",
-			status: http.StatusTooManyRequests,
-			body:   `{"statusCode":429,"name":"rate_limit_exceeded","message":"Too many requests"}`,
-			want:   "Resend is rate limiting sends — try again in a moment",
+			name:      "rate limited",
+			status:    http.StatusTooManyRequests,
+			body:      `{"statusCode":429,"name":"rate_limit_exceeded","message":"Too many requests"}`,
+			want:      "Resend is rate limiting sends — try again in a moment",
+			retryable: true,
 		},
 		{
 			name:   "bad api key",
@@ -755,10 +765,11 @@ func TestSendResendErrorMapping(t *testing.T) {
 			want:   "Resend rejected the API key — check RESEND_API_KEY",
 		},
 		{
-			name:   "server error",
-			status: http.StatusInternalServerError,
-			body:   `{"statusCode":500,"name":"application_error","message":"Something went wrong"}`,
-			want:   "Resend had a server error — try again in a moment",
+			name:      "server error",
+			status:    http.StatusInternalServerError,
+			body:      `{"statusCode":500,"name":"application_error","message":"Something went wrong"}`,
+			want:      "Resend had a server error — try again in a moment",
+			retryable: true,
 		},
 		{
 			name:   "rejected message",
@@ -775,13 +786,35 @@ func TestSendResendErrorMapping(t *testing.T) {
 				w.WriteHeader(tc.status)
 				_, _ = w.Write([]byte(tc.body))
 			})
-			_, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hi", Body: "msg"})
+			before := time.Now()
+			out, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hi", Body: "msg"})
+			msgs, _ := st.ListUserMessages(b.user.ID)
+			if len(msgs) != 1 || msgs[0].ErrorText != tc.want {
+				t.Fatalf("stored failure = %+v", msgs)
+			}
+			if tc.retryable {
+				if err != nil {
+					t.Fatalf("transient Send error = %v, want queued", err)
+				}
+				if !out.Queued {
+					t.Fatalf("transient Send outcome = %+v, want Queued", out)
+				}
+				if msgs[0].Status != "queued" || msgs[0].Attempts != 1 {
+					t.Fatalf("transient failure should stay queued: %+v", msgs[0])
+				}
+				if msgs[0].NextAttemptAt.Before(before.Add(outboundBaseBackoff - time.Second)) {
+					t.Fatalf("next attempt = %v, want ~%v backoff", msgs[0].NextAttemptAt, outboundBaseBackoff)
+				}
+				return
+			}
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("Send error = %v, want %q", err, tc.want)
 			}
-			msgs, _ := st.ListUserMessages(b.user.ID)
-			if len(msgs) != 1 || msgs[0].Status != "failed" || msgs[0].ErrorText != tc.want {
-				t.Fatalf("stored failure = %+v", msgs)
+			if out.Queued {
+				t.Fatalf("terminal failure outcome = %+v, want not queued", out)
+			}
+			if msgs[0].Status != "failed" {
+				t.Fatalf("terminal failure status = %q, want failed", msgs[0].Status)
 			}
 		})
 	}
@@ -790,12 +823,15 @@ func TestSendResendErrorMapping(t *testing.T) {
 		rc := newResendCapture(t)
 		_, st, b := newOutboundBackend(t, rc, "re_live_key")
 		b.mailer.BaseURL = "http://127.0.0.1:1"
-		_, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hi", Body: "msg"})
-		if err == nil || err.Error() != "couldn't reach Resend — try again" {
-			t.Fatalf("network error = %v", err)
+		out, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hi", Body: "msg"})
+		if err != nil {
+			t.Fatalf("network error = %v, want queued", err)
+		}
+		if !out.Queued {
+			t.Fatalf("network outcome = %+v, want Queued", out)
 		}
 		msgs, _ := st.ListUserMessages(b.user.ID)
-		if len(msgs) != 1 || msgs[0].Status != "failed" {
+		if len(msgs) != 1 || msgs[0].Status != "queued" || msgs[0].ErrorText != "couldn't reach Resend — try again" {
 			t.Fatalf("stored network failure = %+v", msgs)
 		}
 	})
@@ -838,8 +874,8 @@ func TestSendWithoutAPIKeyAndValidation(t *testing.T) {
 	rc2 := newResendCapture(t)
 	_, st2, b2 := newOutboundBackend(t, rc2, "re_live_key")
 	rc2.setSendFn(func(w http.ResponseWriter, payload map[string]any) {
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"statusCode":500,"name":"application_error","message":"boom"}`))
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"statusCode":422,"name":"validation_error","message":"Invalid to field"}`))
 	})
 	out, err := b2.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hi", Body: "msg"})
 	if err == nil || out.MessageID == "" {

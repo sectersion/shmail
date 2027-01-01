@@ -53,7 +53,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 
 ### Reliability / security / ops
 
-- [ ] **Persistent outbound send queue worker** — 4–6 h. Background worker drains queued messages, retries with exponential backoff, recovers after crash, avoids double-send, updates delivery state; extensive store + fake-Resend tests; deploy supervised.
+- [x] **Persistent outbound send queue worker** — 4–6 h. Background worker drains queued messages, retries with exponential backoff, recovers after crash, avoids double-send, updates delivery state; extensive store + fake-Resend tests; deploy supervised. Migration 23 adds `attempts`, `next_attempt_at`, and `idempotency_key`; the worker runs inside the systemd-supervised server process (startup drain, 5 s ticker, lease recovery, `Idempotency-Key` retries), transient failures stay queued while terminal failures become failed for manual `:retry`, and tests cover store claims/leases, exponential backoff, max-attempt give-up, crash recovery, startup drain, and a lost-response double-send guard.
 - [ ] **Scheduled send** — 2–3 h. Compose a future UTC time; worker sends when due; cancel/reschedule; depends on queue worker.
 - [x] **SSH connection rate limiter** — 1–2 h. Throttle repeated auth failures/connections with Wish ratelimiter or custom middleware; tests.
 - [ ] **Owner audit console** — 1.5–2 h. Global send budget, active sessions, recent account events, suspicious auth failures; read-only modal/command.

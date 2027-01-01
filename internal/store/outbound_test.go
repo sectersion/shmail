@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -254,5 +255,159 @@ func TestRateLimitErrorMessage(t *testing.T) {
 	err := &RateLimitError{Scope: "user-minute", Limit: 3, RetryAfter: 42 * time.Second}
 	if got := err.Error(); !strings.Contains(got, "user-minute") || !strings.Contains(got, "3") {
 		t.Fatalf("RateLimitError.Error() = %q", got)
+	}
+}
+
+func TestOutboundQueueReserveLeaseAndClaim(t *testing.T) {
+	s := openTestStore(t)
+	uid := insertUser(t, s.DB(), "oliver", true)
+	now := time.Unix(1700000000, 0).UTC()
+	limits := SendLimits{PerUserDay: 10, PerUserMin: 10, GlobalDay: 60}
+
+	msg, _, err := s.ReserveOutbound(outboundReq(uid, "queued"), limits, now)
+	if err != nil {
+		t.Fatalf("ReserveOutbound: %v", err)
+	}
+	wantKey := "shmail-msg-" + strconv.FormatInt(msg.ID, 10)
+	if msg.IdempotencyKey != wantKey || msg.Attempts != 0 {
+		t.Fatalf("reserved queue fields = %+v, want key %q attempts 0", msg, wantKey)
+	}
+	if !msg.NextAttemptAt.Equal(now.Add(OutboundReserveGrace)) {
+		t.Fatalf("reserved next attempt = %v, want %v", msg.NextAttemptAt, now.Add(OutboundReserveGrace))
+	}
+
+	// The worker leaves the message alone during the interactive grace window.
+	if due, err := s.ClaimDueOutbound(now.Add(OutboundReserveGrace-time.Second), time.Minute, 10); err != nil || len(due) != 0 {
+		t.Fatalf("claim inside grace = %+v, %v", due, err)
+	}
+	dueAt := now.Add(OutboundReserveGrace)
+	due, err := s.ClaimDueOutbound(dueAt, time.Minute, 10)
+	if err != nil || len(due) != 1 || due[0].ID != msg.ID {
+		t.Fatalf("claim due = %+v, %v", due, err)
+	}
+	if due[0].Attempts != 1 || !due[0].NextAttemptAt.Equal(dueAt.Add(time.Minute)) {
+		t.Fatalf("claimed queue fields = %+v", due[0])
+	}
+	if due[0].IdempotencyKey != wantKey {
+		t.Fatalf("claim changed idempotency key: %q", due[0].IdempotencyKey)
+	}
+	// A second claim at the same instant cannot take the leased row.
+	if again, err := s.ClaimDueOutbound(dueAt, time.Minute, 10); err != nil || len(again) != 0 {
+		t.Fatalf("claim while leased = %+v, %v", again, err)
+	}
+	// Once the lease expires the row is claimable again and attempts increment.
+	afterLease := dueAt.Add(time.Minute)
+	again, err := s.ClaimDueOutbound(afterLease, time.Minute, 10)
+	if err != nil || len(again) != 1 || again[0].Attempts != 2 {
+		t.Fatalf("claim after lease = %+v, %v", again, err)
+	}
+	// A terminal update clears the next attempt time.
+	if err := s.UpdateOutbound(msg.ID, "sent", "email_q1", "<q1@x.dev>", ""); err != nil {
+		t.Fatalf("UpdateOutbound: %v", err)
+	}
+	got, err := s.LastThreadMessage(uid, msg.ThreadID)
+	if err != nil {
+		t.Fatalf("LastThreadMessage: %v", err)
+	}
+	if got.Status != "sent" || !got.NextAttemptAt.IsZero() || got.Attempts != 2 {
+		t.Fatalf("sent message queue fields = %+v", got)
+	}
+	if due, err := s.ClaimDueOutbound(afterLease.Add(time.Hour), time.Minute, 10); err != nil || len(due) != 0 {
+		t.Fatalf("claim sent row = %+v, %v", due, err)
+	}
+}
+
+func TestOutboundQueueStartAttemptAndRetryRotation(t *testing.T) {
+	s := openTestStore(t)
+	uid := insertUser(t, s.DB(), "oliver", true)
+	now := time.Unix(1700000000, 0).UTC()
+	limits := SendLimits{PerUserDay: 10, PerUserMin: 10, GlobalDay: 60}
+
+	msg, _, err := s.ReserveOutbound(outboundReq(uid, "retry me"), limits, now)
+	if err != nil {
+		t.Fatalf("ReserveOutbound: %v", err)
+	}
+	attempted, err := s.StartOutboundAttempt(msg.ID, now, time.Minute)
+	if err != nil {
+		t.Fatalf("StartOutboundAttempt: %v", err)
+	}
+	if attempted.Attempts != 1 || !attempted.NextAttemptAt.Equal(now.Add(time.Minute)) {
+		t.Fatalf("started attempt = %+v", attempted)
+	}
+	// While leased, the worker cannot claim it.
+	if due, err := s.ClaimDueOutbound(now, time.Minute, 10); err != nil || len(due) != 0 {
+		t.Fatalf("claim during sync lease = %+v, %v", due, err)
+	}
+
+	next := now.Add(45 * time.Second)
+	if err := s.ScheduleOutboundRetry(msg.ID, next, "temporary failure"); err != nil {
+		t.Fatalf("ScheduleOutboundRetry: %v", err)
+	}
+	got, err := s.LastThreadMessage(uid, msg.ThreadID)
+	if err != nil {
+		t.Fatalf("LastThreadMessage: %v", err)
+	}
+	if got.Status != "queued" || got.ErrorText != "temporary failure" || !got.NextAttemptAt.Equal(next) || got.Attempts != 1 {
+		t.Fatalf("scheduled retry = %+v", got)
+	}
+	if err := s.ScheduleOutboundRetry(999999, next, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ScheduleOutboundRetry missing = %v, want ErrNotFound", err)
+	}
+
+	// Queued messages belong to the worker and cannot be manually reserved.
+	if _, err := s.ReserveRetry(msg.ID, uid, limits, now.Add(90*time.Second)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ReserveRetry queued = %v, want ErrNotFound", err)
+	}
+	// Once terminal, a manual retry resets attempts and rotates the key.
+	if err := s.UpdateOutbound(msg.ID, "failed", "", "", "permanent failure"); err != nil {
+		t.Fatalf("UpdateOutbound failed: %v", err)
+	}
+	retryAt := now.Add(2 * time.Minute)
+	retried, err := s.ReserveRetry(msg.ID, uid, limits, retryAt)
+	if err != nil {
+		t.Fatalf("ReserveRetry failed: %v", err)
+	}
+	if retried.Attempts != 0 || retried.ErrorText != "" || !retried.CreatedAt.Equal(retryAt) {
+		t.Fatalf("retried message = %+v", retried)
+	}
+	if retried.IdempotencyKey == msg.IdempotencyKey || !strings.HasPrefix(retried.IdempotencyKey, "shmail-msg-"+strconv.FormatInt(msg.ID, 10)+"-retry-") {
+		t.Fatalf("retry key = %q, original %q", retried.IdempotencyKey, msg.IdempotencyKey)
+	}
+	if !retried.NextAttemptAt.Equal(retryAt.Add(OutboundReserveGrace)) {
+		t.Fatalf("retry next attempt = %v", retried.NextAttemptAt)
+	}
+	// Starting an attempt on a missing row returns ErrNotFound.
+	if _, err := s.StartOutboundAttempt(999999, now, time.Minute); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("StartOutboundAttempt missing = %v, want ErrNotFound", err)
+	}
+}
+
+func TestClaimDueOutboundRespectsLimitAndOrder(t *testing.T) {
+	s := openTestStore(t)
+	uid := insertUser(t, s.DB(), "oliver", true)
+	base := time.Unix(1700000000, 0).UTC()
+	limits := SendLimits{PerUserDay: 10, PerUserMin: 10, GlobalDay: 60}
+	var ids []int64
+	for i := 0; i < 3; i++ {
+		msg, _, err := s.ReserveOutbound(outboundReq(uid, "batch"), limits, base.Add(time.Duration(i)*time.Second))
+		if err != nil {
+			t.Fatalf("ReserveOutbound %d: %v", i, err)
+		}
+		ids = append(ids, msg.ID)
+	}
+	dueAt := base.Add(OutboundReserveGrace + 2*time.Second)
+	batch, err := s.ClaimDueOutbound(dueAt, time.Minute, 2)
+	if err != nil || len(batch) != 2 {
+		t.Fatalf("first batch = %+v, %v", batch, err)
+	}
+	if batch[0].ID != ids[0] || batch[1].ID != ids[1] {
+		t.Fatalf("batch order = %d,%d want %d,%d", batch[0].ID, batch[1].ID, ids[0], ids[1])
+	}
+	rest, err := s.ClaimDueOutbound(dueAt, time.Minute, 2)
+	if err != nil || len(rest) != 1 || rest[0].ID != ids[2] {
+		t.Fatalf("second batch = %+v, %v", rest, err)
+	}
+	if none, err := s.ClaimDueOutbound(dueAt, time.Minute, 2); err != nil || len(none) != 0 {
+		t.Fatalf("third batch = %+v, %v", none, err)
 	}
 }

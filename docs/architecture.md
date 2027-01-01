@@ -51,14 +51,14 @@ The only HTTP route is `/webhooks/resend`. Everything users touch is SSH. The bi
 
 ## Data model
 
-SQLite runs in WAL mode with foreign keys enabled. Migrations are numbered SQL files in `internal/store/migrations/` embedded in the binary and applied at startup. There are 22 migrations; `internal/store/store_test.go` asserts the applied count.
+SQLite runs in WAL mode with foreign keys enabled. Migrations are numbered SQL files in `internal/store/migrations/` embedded in the binary and applied at startup. There are 23 migrations; `internal/store/store_test.go` asserts the applied count.
 
 Core tables:
 
 - `users` — username, owner flag, settings (display name, signature, timezone, theme, `notifications` opt-out, `directory_visible` opt-out), timestamps.
 - `ssh_keys` — public key, type, fingerprint, label, added/last-used timestamps.
 - `invites`, `recovery_codes`, `account_events` — registration, recovery, and the security activity log.
-- `threads`, `messages` — one timeline per account; inbound and outbound messages, threading headers, delivery state/error, spam score/reason, raw message, Resend id (unique when present).
+- `threads`, `messages` — one timeline per account; inbound and outbound messages, threading headers, delivery state/error, spam score/reason, raw message, Resend id (unique when present), plus outbound queue fields (`attempts`, `next_attempt_at`, `idempotency_key`).
 - `drafts`, `draft_revisions` — saved compose drafts and immutable snapshots for history/restore.
 - `allowed_senders`, `blocked_senders`, `spam_tokens`, `spam_feedback` — rules and per-user Bayesian state.
 - `search_history`, `saved_searches`, `compose_templates` — persisted query history, named searches, and reusable compose bodies.
@@ -67,7 +67,7 @@ Core tables:
 
 ## Mail flow
 
-**Outbound:** TUI compose/reply or command-mode `send` validates addresses and content, applies the user's signature, checks per-user and global limits, inserts a queued message, and calls Resend. The message becomes sent or failed with an error; `:retry` and `retry <message-id>` requeue failed sends. Delivery events update the delivery state.
+**Outbound:** TUI compose/reply or command-mode `send` validates addresses and content, applies the user's signature, checks per-user and global limits, and inserts a queued message with a stable `Idempotency-Key` and a short grace window. The interactive path leases the row (`StartOutboundAttempt`) and calls Resend immediately. Transient failures (network, 5xx, 429) stay queued with exponential backoff (`30s` doubling to `30m`, six attempts) and are drained by the background worker (`cmd/shmail/outbound.go`) on startup, every 5 seconds, or on wake; permanent failures (quota, auth, validation) become `failed` with a friendly error for manual `:retry`/`retry <message-id>`, which rotates the idempotency key. Claims increment `attempts` and lease `next_attempt_at` so a crashed worker's row is recovered after the lease expires; retries reuse the same idempotency key so Resend deduplicates a send whose response was lost. Delivery events update the delivery state.
 
 **Inbound:** Resend POSTs `email.received` to `/webhooks/resend`. The handler verifies the Svix signature, dedupes on Resend `email_id`, resolves the local recipient, checks blocklists, fetches the message body, converts HTML to sanitized text, runs spam heuristics/learner, threads by `In-Reply-To`/`References` with normalized-subject fallback, and stores the message. Non-received delivery events update the matching outbound message.
 

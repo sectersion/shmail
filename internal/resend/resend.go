@@ -59,15 +59,18 @@ func (c *Client) httpClient() *http.Client {
 }
 
 // SendRequest is one outbound email. Headers carries threading headers such as
-// In-Reply-To and References.
+// In-Reply-To and References. IdempotencyKey is sent as Resend's
+// Idempotency-Key header so retries of the same stored message cannot produce
+// duplicate mail.
 type SendRequest struct {
-	From    string
-	To      []string
-	CC      []string
-	BCC     []string
-	Subject string
-	Text    string
-	Headers map[string]string
+	From           string
+	To             []string
+	CC             []string
+	BCC            []string
+	Subject        string
+	Text           string
+	Headers        map[string]string
+	IdempotencyKey string
 }
 
 // SendResult is Resend's acknowledgement: the email id it assigned, and the
@@ -159,6 +162,24 @@ func IsRateLimited(err error) bool {
 	return ae.StatusCode == http.StatusTooManyRequests || ae.Name == "rate_limit_exceeded"
 }
 
+// IsRetryable reports whether a send failure is worth retrying with the same
+// idempotency key: network/transport failures, timeouts, throttling, and 5xx
+// responses. Quota exhaustion, bad credentials, and validation errors are
+// terminal until the user intervenes.
+func IsRetryable(err error) bool {
+	if err == nil || errors.Is(err, ErrNoAPIKey) {
+		return false
+	}
+	var ae *APIError
+	if errors.As(err, &ae) {
+		if IsQuota(err) {
+			return false
+		}
+		return ae.StatusCode == http.StatusRequestTimeout || ae.StatusCode == http.StatusTooManyRequests || ae.StatusCode >= 500
+	}
+	return true
+}
+
 // Send posts one email to Resend.
 func (c *Client) Send(ctx context.Context, req SendRequest) (SendResult, error) {
 	if !c.Configured() {
@@ -184,6 +205,9 @@ func (c *Client) Send(ctx context.Context, req SendRequest) (SendResult, error) 
 	httpReq.Header.Set("Authorization", "Bearer "+c.APIKey)
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
+	if key := strings.TrimSpace(req.IdempotencyKey); key != "" {
+		httpReq.Header.Set("Idempotency-Key", key)
+	}
 
 	resp, err := c.httpClient().Do(httpReq)
 	if err != nil {

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -257,7 +256,8 @@ func (b inboxBackend) Send(req tui.SendRequest) (tui.SendOutcome, error) {
 		return tui.SendOutcome{}, errNoResendKey
 	}
 
-	msg, th, err := b.st.ReserveOutbound(outReq, b.limits, time.Now())
+	now := time.Now()
+	msg, th, err := b.st.ReserveOutbound(outReq, b.limits, now)
 	if err != nil {
 		var rl *store.RateLimitError
 		switch {
@@ -274,8 +274,12 @@ func (b inboxBackend) Send(req tui.SendRequest) (tui.SendOutcome, error) {
 		ThreadID:  strconv.FormatInt(th.ID, 10),
 		To:        strings.Join(toAddrs, ", "),
 	}
-	if err := b.deliver(context.Background(), msg, outReq); err != nil {
+	queued, err := b.attemptDelivery(msg, now)
+	if err != nil {
 		return out, err
+	}
+	if queued {
+		out.Queued = true
 	}
 	return out, nil
 }
@@ -289,7 +293,8 @@ func (b inboxBackend) Retry(messageID string) (tui.SendOutcome, error) {
 	if !b.mailer.Configured() {
 		return tui.SendOutcome{MessageID: messageID}, errNoResendKey
 	}
-	m, err := b.st.ReserveRetry(id, b.user.ID, b.limits, time.Now())
+	now := time.Now()
+	m, err := b.st.ReserveRetry(id, b.user.ID, b.limits, now)
 	if err != nil {
 		var rl *store.RateLimitError
 		switch {
@@ -306,84 +311,14 @@ func (b inboxBackend) Retry(messageID string) (tui.SendOutcome, error) {
 		ThreadID:  strconv.FormatInt(m.ThreadID, 10),
 		To:        strings.Join(m.ToAddrs, ", "),
 	}
-	fromName := m.FromName
-	if fromName == "" {
-		fromName = b.user.Username
-	}
-	req := store.OutboundRequest{
-		UserID:    b.user.ID,
-		FromName:  fromName,
-		FromAddr:  b.email(),
-		ThreadID:  m.ThreadID,
-		ToAddrs:   m.ToAddrs,
-		CCAddrs:   m.CCAddrs,
-		BCCAddrs:  m.BCCAddrs,
-		Subject:   m.Subject,
-		BodyText:  m.BodyText,
-		MessageID: m.MessageIDHeader,
-		InReplyTo: m.InReplyTo,
-		Refs:      m.Refs,
-	}
-	if err := b.deliver(context.Background(), m, req); err != nil {
+	queued, err := b.attemptDelivery(m, now)
+	if err != nil {
 		return out, err
 	}
+	if queued {
+		out.Queued = true
+	}
 	return out, nil
-}
-
-// deliver hands a reserved message to Resend and records the result on it.
-func (b inboxBackend) deliver(ctx context.Context, msg store.Message, req store.OutboundRequest) error {
-	payload := resend.SendRequest{
-		From:    mail.FormatAddress(req.FromName, req.FromAddr),
-		To:      req.ToAddrs,
-		CC:      req.CCAddrs,
-		BCC:     req.BCCAddrs,
-		Subject: req.Subject,
-		Text:    req.BodyText,
-	}
-	if req.InReplyTo != "" || req.Refs != "" {
-		payload.Headers = map[string]string{}
-		if req.InReplyTo != "" {
-			payload.Headers["In-Reply-To"] = req.InReplyTo
-		}
-		if req.Refs != "" {
-			payload.Headers["References"] = req.Refs
-		}
-	}
-	res, err := b.mailer.Send(ctx, payload)
-	if err != nil {
-		friendly := friendlySendErr(err)
-		if uerr := b.st.UpdateOutbound(msg.ID, "failed", "", "", friendly.Error()); uerr != nil {
-			slog.Default().Error("record failed outbound", "message_id", msg.ID, "err", uerr)
-		}
-		return friendly
-	}
-	messageID := res.MessageID
-	if messageID == "" && res.ID != "" {
-		messageID = b.lookupMessageID(ctx, res.ID)
-	}
-	if uerr := b.st.UpdateOutbound(msg.ID, "sent", res.ID, messageID, ""); uerr != nil {
-		slog.Default().Error("record sent outbound", "message_id", msg.ID, "resend_id", res.ID, "err", uerr)
-	}
-	return nil
-}
-
-// lookupMessageID asks Resend for the RFC Message-ID it assigned. The send
-// response only carries the email id and the Message-ID can take a moment to
-// appear, so a few short retries keep replies threaded by header.
-func (b inboxBackend) lookupMessageID(ctx context.Context, resendID string) string {
-	for attempt := 0; attempt < 5; attempt++ {
-		mid, err := b.mailer.MessageID(ctx, resendID)
-		if err == nil && mid != "" {
-			return mid
-		}
-		select {
-		case <-ctx.Done():
-			return ""
-		case <-time.After(200 * time.Millisecond):
-		}
-	}
-	slog.Default().Warn("resend message id not available after send", "resend_id", resendID)
-	return ""
 }
 
 // applyReplyHeaders threads a reply under the newest message in its thread.

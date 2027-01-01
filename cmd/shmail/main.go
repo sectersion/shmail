@@ -81,6 +81,15 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
+	worker := newOutboundWorker(st, resend.New(cfg.ResendAPIKey), logger)
+	workerCtx, stopWorker := context.WithCancel(context.Background())
+	defer stopWorker()
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		worker.Run(workerCtx)
+	}()
+
 	done := make(chan os.Signal, 1)
 	signal.Notify(done, os.Interrupt, syscall.SIGTERM)
 
@@ -100,6 +109,7 @@ func main() {
 	}()
 
 	<-done
+	stopWorker()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil && !errors.Is(err, ssh.ErrServerClosed) {
@@ -107,6 +117,11 @@ func main() {
 	}
 	if err := httpSrv.Shutdown(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("shutdown webhook server", "err", err)
+	}
+	select {
+	case <-workerDone:
+	case <-time.After(5 * time.Second):
+		logger.Warn("outbound worker did not stop before shutdown timeout")
 	}
 }
 
