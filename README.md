@@ -5,6 +5,10 @@
 ```bash
 ssh register@shmail.vaultless.dev -p 2222   # claim a username with an invite code
 ssh <username>@shmail.vaultless.dev -p 2222 # open your inbox
+
+ssh who@shmail.vaultless.dev -p 2222        # public presence directory
+ssh help@shmail.vaultless.dev -p 2222       # public help
+ssh status@shmail.vaultless.dev -p 2222     # public service status and send budget
 ```
 
 shmail runs on [Hack Club Nest](https://hackclub.com/nest/), so SSH uses port `2222` and an IPv6-capable connection. Mail is sent and received through Resend.
@@ -16,22 +20,23 @@ Screenshots from the real Bubble Tea TUI over local demo data (`go run ./cmd/uil
 ## What you can do
 
 - **Register over SSH** — `register@` accepts any SSH key; enter a single-use invite code minted by the owner (15-minute TTL), pick a username, and the key is enrolled as your credential. New accounts land with an unread welcome message showing their SSH command and safety reminders.
-- **Read and send mail** — one timeline for incoming (`from:`) and outgoing (`to:`) threads, threaded by `In-Reply-To`/`References` with subject fallback; quoted blocks collapse by default and toggle with `z`; `[`/`]` jump between messages in long threads, and URLs in message bodies are underlined as links.
-- **Compose** — new mail, reply, reply-all, forward, CC/BCC, multiple recipients, and saved drafts (`:drafts`) that survive a dropped session.
+- **Read and send mail** — one timeline for incoming (`from:`) and outgoing (`to:`) threads, threaded by `In-Reply-To`/`References` with subject fallback; quoted blocks collapse by default and toggle with `z`; `[`/`]` jump between messages in long threads, and URLs in message bodies are underlined links (clickable OSC 8 hyperlinks in live terminals that support them).
+- **Compose** — new mail, reply, reply-all, forward, CC/BCC, multiple recipients, and saved drafts (`:drafts`) that survive a dropped session. Drafts keep version history (`h` in the drafts modal restores or deletes older snapshots), and reusable compose templates live in `:templates` (`:template add <name> <body>`, `:template delete <name>`, or `ctrl+t` while composing).
 - **Delivery visibility** — queued/sent/failed states with `:retry`, plus Resend delivery events (delivered, bounced, complained, delayed, failed).
-- **Search** — SQLite FTS5 full-text search over message bodies, subjects, and addresses, with matching-snippet previews plus `from:`, `to:`, `subject:`, `is:unread`, `is:read`, `is:spam`, `before:`, and `after:` operators.
-- **Built-in IRC-style chat** — `:irc` opens a self-contained terminal chat workspace with `#channels`, persisted history, live polling, IRC-style ranks (`~ & @ % +` for founder/admin/op/halfop/voice), and channel modes (`+m`, `+t`, `+n`, `+i`, `+k`, `+b`). Mentions highlight and ring a bell, unread mention badges appear in the channel list, `/search` uses FTS5 with snippets, `/list` shows the channel directory, `/who`/`/whois`/`/info` show members/modes/bans/invites, and `/export` dumps a channel. No external IRC server or network is required.
+- **Search** — SQLite FTS5 full-text search over message bodies, subjects, and addresses, ranked by BM25 with matching terms highlighted in results and previews, plus `from:`, `to:`, `subject:`, `is:unread`, `is:read`, `is:spam`, `before:`, and `after:` operators. Recent queries persist across sessions (`up`/`down` in search), `:save-search <name>` saves the current query, and `:saved` opens saved searches plus recent history.
+- **Built-in IRC-style chat** — `:irc` opens a self-contained terminal chat workspace with `#channels`, direct conversations (`/query <nick>`, `/msg <nick> <text>`), persisted history, live polling, replies, message edit/delete with an audit trail, `/more` pagination, rate limiting, IRC-style ranks (`~ & @ % +` for founder/admin/op/halfop/voice), and channel modes (`+m`, `+t`, `+n`, `+i`, `+k`, `+b`). Mentions highlight and notify, unread mention badges appear in the channel list, `/search` uses FTS5 with snippets, `/list` shows the channel directory, `/who`/`/whois`/`/info` show members/modes/bans/invites, `/export` dumps a channel, and links in chat are clickable OSC 8 hyperlinks where supported. `/away [message]` sets (or clears) an away status. No external IRC server or network is required.
 - **Presence over SSH** — `ssh who@shmail.vaultless.dev -p 2222` lists who is online with idle state, away messages, and active chat channels; chat members show online/idle markers. `ssh <user>@... "who"` works from command mode too.
-- **SSH command mode** — `search`, `read`, `send`, `export`/`mbox`, `raw`, `status`, `contacts`, `rules`, `retry`, `chat export`, and `who` over non-interactive SSH, with `--json` output for scripting.
+- **SSH command mode** — `search`, `read`, `send`, `export`/`mbox`, `import`, `raw`, `status`, `contacts`, `rules`, `retry`, `chat list|send|log|who|export`, and `who` over non-interactive SSH, with `--json` output for scripting. Public `status@` and `help@` endpoints answer any SSH key; an enrolled key connecting to `status@` also sees its own mailbox summary and send limits.
+- **Mbox import** — `ssh <user>@... "import [--json]" < inbox.mbox` parses an mbox stream (including mboxrd-style `From ` escaping), imports messages into the timeline, threads by `In-Reply-To`/`References` with subject fallback, sanitizes bodies, and skips messages already stored with the same `Message-ID`.
 - **Spam filtering** — local heuristics, SPF/DKIM/DMARC signals, sender burst detection, a per-user Bayesian learner, allowlist/blocklist (`:allow`, `:unallow`, `:block`, `:unblock`, `:rules`), hidden spam threads, and `:spam`/`:not-spam`/`:spam-view`.
-- **Account safety** — `:keys` lists keys with fingerprints, labels, added and last-used dates; `:keys add` enrolls a pasted public key; `:keys remove <n>` revokes one (never the last key); `:keys label <n> <name>` renames.
-- **Profile** — `:settings` edits your display name, mail signature, IANA timezone, and theme (`auto` follows the terminal, or force `dark`/`light`); the display name is shown on outbound `From` while the address always stays your authenticated account address, and all timestamps render in your chosen timezone.
-- **Account activity** — `:activity` shows recent logins, SSH key changes, recovery-code actions, and settings updates for your account.
+- **Account safety** — `:keys` lists keys with fingerprints, labels, added and last-used dates; `:keys add` enrolls a pasted public key; `:keys remove <n>` revokes one (never the last key); `:keys label <n> <name>` renames. `:sessions` lists your live SSH sessions with remote address, key fingerprint, connected time, and idle/current markers; press `x` to disconnect another session (the current one stays protected; live session state is in memory and resets on server restart).
+- **Profile** — `:settings` edits your display name, mail signature, IANA timezone, theme (`auto` follows the terminal, or force `dark`/`light`), and terminal notifications (`on` rings the bell and updates the window title for new unread mail and chat mentions; `off` silences both); the display name is shown on outbound `From` while the address always stays your authenticated account address, and all timestamps render in your chosen timezone.
+- **Account activity** — `:activity` shows recent logins, SSH key changes, recovery-code actions, and settings updates for your account. Add filters after the command (`kind:login actor:oliver since:2027-01-01 before:2027-01-02 maya`), press `/` to edit, and `c` to clear.
 - **Account deletion** — `:delete` permanently deletes a non-owner account after typing the username to confirm, removing its keys, mail, drafts, rules, recovery codes, and activity; the owner account is protected.
 - **Recovery** — `:recovery` generates eight one-time recovery codes (shown once, stored only as SHA-256 hashes). `ssh recover@shmail.vaultless.dev -p 2222` redeems one to enroll a new key. The owner can mint a one-time code for a locked-out user with `:recover <username>` and inspect accounts with `:users`.
 - **Owner tools** — `:invite` mints a single-use 15-minute invite code; `:recover`, `:users`, `:invite` are owner-only.
 
-The live Nest deployment serves the inbox, sending, inbound webhook, spam filter, and the account-safety, settings, and activity commands above.
+The live Nest deployment serves every feature above: the inbox, sending, inbound webhook, spam filter, chat workspace, command mode, mbox import/export, presence and public status/help endpoints, and the account-safety, settings, session, notification, and activity features.
 
 ## Account recovery and honest limits
 
@@ -52,13 +57,17 @@ Type `:` in the inbox to open the command palette, or press `?` for the key map.
 | --- | --- |
 | `:compose` / `c` | Write a new message |
 | `:reply-all`, `:forward` | Reply to everyone or forward the selected thread |
-| `:drafts` | Resume or delete saved drafts |
+| `:drafts` | Resume or delete saved drafts (`h` opens draft history) |
+| `:saved` | Open saved searches and recent query history |
+| `:save-search <name>` | Save the current search query |
+| `:templates`, `:template add <name> <body>`, `:template delete <name>` | Manage compose templates |
+| `:sessions` | List active SSH sessions and disconnect another with `x` |
 | `:refresh` | Sync mail from Resend |
 | `:retry` | Resend the failed message in the selected thread |
 | `:keys`, `:keys add`, `:keys remove <n>`, `:keys label <n> <name>` | Manage SSH keys |
 | `:irc` / `:chat` | Open the built-in IRC-style chat workspace |
-| `:settings` | Edit display name, mail signature, timezone, and theme |
-| `:activity` | Show recent account security activity |
+| `:settings` | Edit display name, mail signature, timezone, theme, and terminal notifications |
+| `:activity [filter]` | Show account security activity, optionally filtered by `kind:`, `actor:`, `since:`, `before:`, or text |
 | `:delete` | Permanently delete your account (non-owner) |
 | `:recovery` | Generate one-time recovery codes |
 | `:recover <username>` | Mint a one-time recovery code for a user (owner) |
@@ -70,7 +79,7 @@ Type `:` in the inbox to open the command palette, or press `?` for the key map.
 | `:raw`, `:contacts`, `:read-all` | Inspect raw mail, list contacts, mark everything read |
 | `:help`, `:q` | Help or close the session |
 
-Keys: `j`/`k` or arrows move, `enter` opens, `esc` goes back, `c` compose, `r` reply, `a` reply-all, `f` forward, `u` toggle read, `n` next unread, `z` toggle quoted text, `[`/`]` previous/next message in a thread, `/` search, `:` command palette, `?` help, `q` quit. Search and the command palette keep `up`/`down` input history; compose To/Cc/Bcc fields suggest contacts from mail history (`up`/`down` choose, `tab` inserts). Bracketed paste works in wizards and inputs (invite codes, recovery codes, usernames, public keys, compose, search).
+Keys: `j`/`k` or arrows move, `enter` opens, `esc` goes back, `c` compose, `r` reply, `a` reply-all, `f` forward, `u` toggle read, `n` next unread, `z` toggle quoted text, `[`/`]` previous/next message in a thread, `/` search, `:` command palette, `?` help, `q` quit. Search and the command palette keep `up`/`down` input history; compose To/Cc/Bcc fields suggest contacts from mail history (`up`/`down` choose, `tab` inserts); `ctrl+t` opens templates in compose. In `:drafts`, `h` opens draft history (`enter` restores, `d` deletes a snapshot). In `:sessions`, `r` refreshes and `x` disconnects another session. In `:activity`, `/` edits the filter and `c` clears it. Bracketed paste works in wizards and inputs (invite codes, recovery codes, usernames, public keys, compose, search).
 
 ## Built-in IRC-style chat
 
@@ -78,8 +87,8 @@ Type `:irc` (or `:chat`) in the inbox to switch to a terminal chat workspace; `e
 
 - **Ranks** mirror IRC prefixes: founder `~`, admin `&`, op `@`, halfop `%`, voice `+`, then ordinary members. The first user to join a new channel becomes its founder; if the founder parts, the highest-ranked remaining member is promoted.
 - **Channel modes**: `+m` moderated (only voiced and above can speak), `+t` topic lock (halfop and above can change the topic), `+n` no external messages, `+i` invite-only, `+k <key>` join key, `+b <mask>` username ban mask.
-- **Commands** typed in the chat input: `/join [#channel] [key]`, `/part`, `/topic [text]`, `/mode <modes>` (for example `/mode +m`, `/mode +o maya`, `/mode +b arjun`), `/op`, `/deop`, `/voice`, `/devoice`, `/halfop`, `/dehalfop`, `/kick <nick> [reason]`, `/ban`, `/unban`, `/invite <nick>`, `/me <text>`, `/names`, `/list` (channel directory with topics and member counts), `/who [#channel]`, `/whois <nick>`, `/info` (members/modes/bans/invites modal), `/search <query>` (FTS5 snippets; `esc` clears), `/export [#channel]`, `/help`, `/quit`.
-- **Keys**: `tab`/`shift+tab` switch channels, `pgup`/`pgdown` scroll the buffer, `up`/`down` recall input history, `enter` sends, `esc` clears search/directory/export or returns to mail. `@username` mentions highlight and trigger a bell + window title when new; the channel list shows `@N` mention counts.
+- **Commands** typed in the chat input: `/join [#channel] [key]`, `/part`, `/topic [text]`, `/mode <modes>` (for example `/mode +m`, `/mode +o maya`, `/mode +b arjun`), `/op`, `/deop`, `/voice`, `/devoice`, `/halfop`, `/dehalfop`, `/kick <nick> [reason]`, `/ban`, `/unban`, `/invite <nick>`, `/me <text>`, `/names`, `/list` (channel directory with topics and member counts), `/who [#channel]`, `/whois <nick>`, `/info` (members/modes/bans/invites modal), `/query <nick>` (open a direct conversation), `/msg <nick> <text>` (send a DM without switching), `/reply <message-id> <text>`, `/edit <message-id> <text>`, `/delete <message-id>`, `/more` (load older messages), `/away [message]` (set away, or clear with no message), `/search <query>` (FTS5 snippets; `esc` clears), `/export [#channel]`, `/help`, `/quit`.
+- **Keys**: `tab`/`shift+tab` switch channels and DMs, `pgup`/`pgdown` scroll the buffer, `up`/`down` recall input history, `enter` sends, `esc` clears search/directory/export or returns to mail. `@username` mentions highlight and trigger a bell + window title when new unless terminal notifications are off in `:settings`; the channel list shows `@N` mention counts. Direct conversations live alongside channels in your chat sidebar and `chat list`.
 
 ## Command mode over SSH
 
@@ -93,21 +102,29 @@ ssh oliver@shmail.vaultless.dev -p 2222 "read --json 1"
 ssh oliver@shmail.vaultless.dev -p 2222 "send --to maya@chen.dev --subject hello" < message.txt
 ssh oliver@shmail.vaultless.dev -p 2222 "export" > inbox.mbox
 ssh oliver@shmail.vaultless.dev -p 2222 "export --json" > inbox.json
+ssh oliver@shmail.vaultless.dev -p 2222 "import" < inbox.mbox
+ssh oliver@shmail.vaultless.dev -p 2222 "import --json" < inbox.mbox
 ssh oliver@shmail.vaultless.dev -p 2222 "raw 1"
 ssh oliver@shmail.vaultless.dev -p 2222 "status"
 ssh oliver@shmail.vaultless.dev -p 2222 "contacts"
 ssh oliver@shmail.vaultless.dev -p 2222 "rules"
 ssh oliver@shmail.vaultless.dev -p 2222 "retry <message-id>"
+ssh oliver@shmail.vaultless.dev -p 2222 "chat list"
+ssh oliver@shmail.vaultless.dev -p 2222 "chat send #general hello"
+ssh oliver@shmail.vaultless.dev -p 2222 "chat log #general"
+ssh oliver@shmail.vaultless.dev -p 2222 "chat who #general"
 ssh oliver@shmail.vaultless.dev -p 2222 "chat export #general"
 ssh who@shmail.vaultless.dev -p 2222
+ssh status@shmail.vaultless.dev -p 2222 --json
+ssh help@shmail.vaultless.dev -p 2222
 ```
 
-`search` prints matching threads with ids and matching snippets; `read` prints one thread's messages; `send` reads the body from stdin and uses the same outbound validation, signature, rate limits, and `From` rules as the TUI; `export` (alias `mbox`) writes matching messages as an mbox stream, escaping `From ` lines in bodies; `raw` prints stored messages with full headers. `status`, `contacts`, `rules`, and `retry` expose account/mailbox status, known contacts, allow/block lists, and failed-send retry. `chat export [#channel]` exports a joined channel. `search`, `read`, `export`, `status`, `contacts`, `rules`, `retry`, and `chat export` accept `--json`; `who@` is a public presence directory (any SSH key, no account required). Use `help` for usage. Commands are available to registered accounts after key auth; `register@` and `recover@` remain interactive wizards.
+`search` prints matching threads with ids and matching snippets; `read` prints one thread's messages; `send` reads the body from stdin and uses the same outbound validation, signature, rate limits, and `From` rules as the TUI; `export` (alias `mbox`) writes matching messages as an mbox stream, escaping `From ` lines in bodies; `import` reads an mbox stream from stdin, dedupes by `Message-ID`, threads messages, and sanitizes bodies; `raw` prints stored messages with full headers. `status`, `contacts`, `rules`, and `retry` expose account/mailbox status, known contacts, allow/block lists, and failed-send retry. `chat list|send|log|who|export` lists channels and DMs, sends, reads logs, shows members, and exports. `search`, `read`, `export`, `import`, `status`, `contacts`, `rules`, `retry`, and every `chat` subcommand accept `--json`. Public endpoints: `who@` is the presence directory, `status@` reports read-only service status and the global send budget (an enrolled key also sees its own mailbox and per-user limits), and `help@` prints the onboarding reference — any SSH key works, no account required. Use `help` for command usage. Commands are available to registered accounts after key auth; `register@` and `recover@` remain interactive wizards.
 
 ## How it works
 
 - **Go + Charm v2**: `charm.land/wish/v2`, `charm.land/ssh`, `charm.land/bubbletea/v2`, `charm.land/bubbles/v2`, `charm.land/lipgloss/v2`.
-- **SQLite**, pure Go (no CGO), embedded SQL migrations applied at startup.
+- **SQLite**, pure Go (no CGO), embedded SQL migrations applied at startup (currently 21 migrations covering mail, chat, search history, templates, draft revisions, and notification settings).
 - **Resend** for outbound send and inbound receiving (`email.received` webhook). HTTP exists only for that webhook; it is Svix-verified, deduped on Resend `email_id`, and sanitizes inbound text before storing/rendering.
 - **Outbound rate limits**: 10/day and 3/minute per user, plus a global 60/day budget (`SHMAIL_DAILY_SEND_BUDGET`), leaving headroom under Resend's free 100/day quota that inbound mail also draws from.
 - **From is never client-supplied**: outbound mail always uses the authenticated user's address; `:settings` only controls the display name and signature.
@@ -127,6 +144,7 @@ Other useful commands:
 
 ```bash
 go test ./... -count=1
+go test ./... -shuffle=on -count=1 -timeout 180s
 go vet ./...
 gofmt -l .
 go run ./cmd/uilab                      # interactive UI lab over fake data
@@ -141,8 +159,9 @@ Configuration is environment-only: `SHMAIL_DOMAIN`, `SHMAIL_OWNER`, `SHMAIL_DB`,
 
 - `deploy/shmail.service` is the Nest systemd unit (static binary under `/root/shmail`, env in `/root/shmail/.env`).
 - Cloudflare AAAA `shmail.vaultless.dev` points at the Nest container IPv6 (DNS-only); SSH listens on `:2222`.
-- Nest's domain proxy terminates TLS and forwards the Resend webhook to the private HTTP listener; the webhook URL is `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`.
+- Nest's domain proxy terminates TLS and forwards the Resend webhook to the private HTTP listener (`10.60.5.8:8789`); the webhook URL is `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`. The container's own Caddy config is not used for shmail.
 - The SSH host key and SQLite database live together in `SHMAIL_DB`'s directory.
+- Backups: Nest takes nightly container backups; before each deploy, take a timestamped copy of `/root/shmail/shmail` and a consistent SQLite backup of `/root/shmail/data/shmail.db` into a fresh `/root/shmail/backups/<UTC timestamp>/` directory, then swap the binary and restart `shmail.service`.
 
 ## Docs
 
@@ -150,6 +169,7 @@ Configuration is environment-only: `SHMAIL_DOMAIN`, `SHMAIL_OWNER`, `SHMAIL_DB`,
 - [docs/roadmap.md](docs/roadmap.md) — build log and remaining ship checklist
 - [docs/backlog.md](docs/backlog.md) — massive overnight backlog with a 6-hour execution plan and 50+ deep projects
 - [docs/clanker-submission.md](docs/clanker-submission.md) — ready-to-paste Clanker submission copy and checklist
+- [docs/architecture.md](docs/architecture.md) — package map, data flow, schema/migration notes, and security boundaries
 - [AGENTS.md](AGENTS.md) — repo guide for coding agents and contributors
 
 Built for [Hack Club Clanker](https://clanker.hackclub.com/).

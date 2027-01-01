@@ -48,23 +48,25 @@ ssh client ──▶ shmail.vaultless.dev:2222  (Cloudflare AAAA → container I
                 ▼
         shmail — single Go binary + SQLite, systemd on Nest container "oliverbigbee"
                 ├─ Wish SSH server :2222 (dual-stack, public IPv6 2a01:4f9:3081:399c::1406)
-                │    ├─ register@  → Bubble Tea signup wizard
-                │    └─ <user>@    → Bubble Tea mail TUI (owner sees :invite)
-                ├─ HTTP 127.0.0.1:<HTTP_PORT>/webhooks/resend
-                │      ◀── container Caddy (https://shmail.vaultless.dev, Let's Encrypt over IPv6) ◀── Resend
-                ├─ SQLite: users, ssh_keys, invites, threads, messages   (~/shmail/data)
+                │    ├─ register@ / recover@ → Bubble Tea wizards
+                │    ├─ <user>@ (interactive) → Bubble Tea mail + chat TUI
+                │    ├─ <user>@ "command ..." → non-interactive command mode
+                │    └─ who@ / status@ / help@ → public read-only endpoints
+                ├─ HTTP 10.60.5.8:8789/webhooks/resend
+                │      ◀── Nest domain proxy (https://shmail.oliverbigbee.hackclub.app) ◀── Resend
+                ├─ SQLite (21 migrations: mail, chat, search history, templates, draft revisions, events) (~/shmail/data)
                 └─ Resend API: send mail + fetch received mail content
 ```
 
 ### Mail flow
 
 - **Outbound**: TUI → insert message (`queued`) → `POST https://api.resend.com/emails` with `from: <user>@shmail.vaultless.dev` and `In-Reply-To`/`References` for replies → mark `sent`. Errors surface in the TUI with retry.
-- **Inbound**: MX for `shmail.vaultless.dev` → Resend Receiving → `email.received` webhook to `https://shmail.vaultless.dev/webhooks/resend` (metadata only) → verify Svix signature on the raw body → `GET https://api.resend.com/emails/receiving/{email_id}` for headers/text/HTML → dedupe by `email_id` → match recipient to a user → insert into thread → visible on next refresh (poll every 15 s, or `:refresh`).
+- **Inbound**: MX for `shmail.vaultless.dev` → Resend Receiving → `email.received` webhook to `https://shmail.oliverbigbee.hackclub.app/webhooks/resend` (metadata only) → verify Svix signature on the raw body → `GET https://api.resend.com/emails/receiving/{email_id}` for headers/text/HTML → dedupe by `email_id` → match recipient to a user → check blocklist → sanitize + spam score → insert into thread → visible on next refresh (poll every 15 s, or `:refresh`).
 - **DNS on Cloudflare** (`vaultless.dev` is managed there; Resend records already live in the zone):
   - `shmail.vaultless.dev` **AAAA** → `2a01:4f9:3081:399c::1406` (the container's own public IPv6), **DNS-only / grey cloud** — Cloudflare's proxy can't carry SSH and would break port 2222.
   - **MX** for `shmail.vaultless.dev` → the Resend receiving MX from the dashboard; **TXT** SPF/DKIM/DMARC for the sending domain. MX and AAAA coexist on the same name.
-- **HTTPS for the webhook:** the container's own Caddy (`caddy.service`, `/etc/caddy/Caddyfile`, already listening on `*:80` and `*:443`) gets a site block for `shmail.vaultless.dev` → `reverse_proxy 127.0.0.1:<HTTP_PORT>`. Let's Encrypt issues the cert over IPv6 (80/443 verified reachable from outside), so the webhook is `https://shmail.vaultless.dev/webhooks/resend` with no extra proxy in front.
-- **Resend domain**: add `shmail.vaultless.dev` as a verified sending + receiving domain in Resend (free plan allows 3; `vaultless.dev` already verified does **not** cover the subdomain), copy its records into Cloudflare, and create the one `email.received` webhook pointing at `https://shmail.vaultless.dev/webhooks/resend`.
+- **HTTPS for the webhook (deployed):** Nest's managed domain proxy terminates TLS for `shmail.oliverbigbee.hackclub.app` and forwards to the container's private IPv4 `10.60.5.8:8789`, so the webhook is `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`. The container's own Caddy config is not used for shmail; the HTTP server binds only the private IPv4, not the public IPv6.
+- **Resend domain (verified):** `shmail.vaultless.dev` is verified in Resend for sending and receiving; its MX/SPF/DKIM/DMARC records live in Cloudflare, and the one `email.received` webhook points at `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`.
 
 ### Stack
 
@@ -73,7 +75,7 @@ ssh client ──▶ shmail.vaultless.dev:2222  (Cloudflare AAAA → container I
 - **Resend**: thin `net/http` client in `internal/resend` (send + retrieve received + Svix signature verify with `github.com/svix/svix-webhooks` or a small HMAC implementation). Free tier only — see the budget below.
 - **Hosting — Hack Club Nest** (container `oliverbigbee`, vmid 1405/1406): 2 CPU, 2 GB RAM, 16 GB disk, Debian LXC, **no sudo**, nightly platform backups (PBS, verified). Plenty for a ~20 MB binary + SQLite.
   - **Process:** systemd unit `shmail.service` (`Restart=always`, `EnvironmentFile=~/shmail/.env`, `WorkingDirectory=~/shmail`). The container's root can manage systemd units directly (`systemctl edit --full --force` works); Docker 28 and Go 1.24 are already installed in the container, but a plain static binary + systemd is the plan.
-  - **Network path — IPv6 direct (verified):** the container has its own public IPv6 `2a01:4f9:3081:399c::1406`; inbound ports 80, 443, 22 and 2222 are reachable from the internet over IPv6 (checked from an external IPv6 vantage). Nest's IPv4 front is HTTP-only (Caddy/Bun proxy by Host header) and does **not** forward arbitrary container ports, so IPv4-only clients cannot reach SSH. SSH listens on `:2222` dual-stack (`SHMAIL_SSH_ADDR=:2222`), which keeps Nest's own sshd on 22 untouched; the webhook HTTP server binds `127.0.0.1:<HTTP_PORT>` behind the container's Caddy.
+  - **Network path — IPv6 direct (verified):** the container has its own public IPv6 `2a01:4f9:3081:399c::1406`; inbound port 2222 is reachable from the internet over IPv6. Nest's IPv4 front is HTTP-only (Caddy/Bun proxy by Host header) and does **not** forward arbitrary container ports, so IPv4-only clients cannot reach SSH. SSH listens on `:2222` dual-stack (`SHMAIL_SSH_ADDR=:2222`), which keeps Nest's own sshd on 22 untouched; the webhook HTTP server binds the private IPv4 `10.60.5.8:8789` behind Nest's managed domain proxy.
   - **IPv4-only fallback (if it ever matters):** a tiny VPS TCP relay (or `cloudflared access ssh` ProxyCommand, which needs client setup) — not part of the MVP; README notes the IPv6 requirement.
   - **Data:** SQLite DB + SSH host key in `~/shmail/data` (persistent on the container, covered by Nest's nightly backups).
 - **Self-hosting alternative:** the same binary runs on any VPS under Docker Compose (shmail + Caddy, `SHMAIL_SSH_ADDR=:22`) — keep a `deploy/docker-compose.yml` for that, but Nest is the primary target.
@@ -94,6 +96,8 @@ How shmail stays comfortably inside it:
 
 ### Data model
 
+The schema now spans 21 embedded migrations; see [architecture.md](architecture.md) for the full table list and flows. The original core tables remain:
+
 ```sql
 -- migrations in internal/store/migrations; timestamps are Unix seconds (UTC),
 -- address lists are JSON arrays of strings
@@ -109,6 +113,8 @@ messages(id, thread_id, user_id, direction CHECK(in|out),
          status CHECK(received|queued|sent|failed), resend_id)
 -- unique partial index on messages(resend_id) WHERE resend_id <> '' (webhook dedupe)
 ```
+
+Later migrations add drafts + draft revisions, allow/block rules, spam learner state, recovery codes, account events/settings, FTS5 indexes (`message_fts`, `chat_message_fts`), chat channels/members/messages/bans/invites/audit, saved searches + history, compose templates, and notification preferences.
 
 - Reserved usernames: `register, admin, postmaster, abuse, root, mail, support, noreply, no-reply, www, api`.
 - Username rules: 3–30 chars, `[a-z0-9._-]`, starts with a letter or digit.
@@ -176,9 +182,9 @@ Two interactive mockups live under `design/` (gitignored, local reference only):
 
 - **Layout**: account widget top-left (`oliver@shmail.vaultless.dev`, connection + unread count); a slim list header (`✉ all mail · n threads`); left column = threads (`from:` for incoming, `to:` for outgoing, subject, `(n)` thread count, unread dot, time); right = reading pane (headers + messages); `bubbles/help`-style key bar at the bottom. Keep chrome minimal: no top-right status/port label and no thread count in the footer (only the search match count appears there while searching).
 - **Keys**: `↑`/`k`, `↓`/`j`, `g`/`G`, `Enter` open, `Esc` back, `c` compose, `r` reply, `u` toggle read, `z` toggle quoted text, `[`/`]` previous/next message in a thread, `/` search, `:` command palette, `?` help, `q` quit.
-- **Commands**: `:compose`, `:refresh`, `:keys` (`:keys add`, `:keys remove <n>`, `:keys label <n> <name>`), `:recovery`, `:recover <username>` (owner), `:users` (owner), `:settings`, `:activity`, `:delete`, `:invite` (owner), `:drafts`, `:raw`, `:contacts`, `:rules`, `:allow`/`:unallow`, `:block`/`:unblock`, `:spam`/`:not-spam`/`:spam-view`, `:read-all`, `:help`, `:quit`.
-- **SSH command mode**: non-interactive `search [query]`, `read <thread-id>`, `send --to ... --subject ...` (body on stdin), and `export [query]`/`mbox` over the same SSH key auth; output is plain text/mbox so it composes with normal shell tools.
-- **IRC-style chat**: `:irc` opens a self-contained channel workspace backed by SQLite (`chat_channels`, `chat_members`, `chat_messages`, `chat_bans`, `chat_invites`). It mirrors IRC ranks (`~` founder, `&` admin, `@` op, `%` halfop, `+` voice), channel modes (`+m`, `+t`, `+n`, `+i`, `+k`, `+b`), and commands (`/join`, `/part`, `/topic`, `/mode`, `/op`, `/voice`, `/halfop`, `/kick`, `/ban`, `/invite`, `/me`, `/names`). No external IRC server is involved; cross-posting with mail is intentionally out of scope.
+- **Commands**: `:compose`, `:refresh`, `:keys` (`:keys add`, `:keys remove <n>`, `:keys label <n> <name>`), `:recovery`, `:recover <username>` (owner), `:users` (owner), `:settings` (name/signature/timezone/theme/notifications), `:activity [filter]`, `:sessions`, `:delete`, `:invite` (owner), `:drafts` (with `h` history), `:saved`/`:save-search <name>`, `:templates`/`:template add|delete`, `:raw`, `:contacts`, `:rules`, `:allow`/`:unallow`, `:block`/`:unblock`, `:spam`/`:not-spam`/`:spam-view`, `:read-all`, `:help`, `:quit`.
+- **SSH command mode**: non-interactive `search`, `read`, `send`, `export`/`mbox`, `import`, `raw`, `status`, `contacts`, `rules`, `retry`, `chat list|send|log|who|export`, and `who` over the same SSH key auth, with `--json` where useful; public `status@` and `help@` answer any key. Output is plain text/JSON/mbox so it composes with normal shell tools.
+- **IRC-style chat**: `:irc` opens a self-contained workspace backed by SQLite (`chat_channels`, `chat_members`, `chat_messages`, `chat_bans`, `chat_invites`, `chat_message_audit`). It mirrors IRC ranks (`~` founder, `&` admin, `@` op, `%` halfop, `+` voice), channel modes (`+m`, `+t`, `+n`, `+i`, `+k`, `+b`), DMs (`/query`, `/msg`), replies, edit/delete with audit, pagination, rate limits, and commands (`/join`, `/part`, `/topic`, `/mode`, `/op`, `/voice`, `/halfop`, `/kick`, `/ban`, `/invite`, `/me`, `/names`, `/list`, `/who`, `/whois`, `/info`, `/search`, `/export`, `/away`). No external IRC server is involved; cross-posting with mail is intentionally out of scope.
 - **`:invite`**: owner-only; mints a single-use code valid for 15 minutes and shows it in a modal (`SH-7K2Q-9FMA`, "single use · expires in 15 minutes"). Non-owners get an "owner only" error in the command bar.
 - **Compose**: `bubbles/textinput` (To, Subject) + `bubbles/textarea` (body); `Tab` cycles fields, `Ctrl+D` sends, `Esc` cancels; validation, sending spinner, error banner.
 - **Help**: `bubbles/help` full view, driven by the same `key.Binding` map as the handlers.
@@ -214,22 +220,26 @@ Two interactive mockups live under `design/` (gitignored, local reference only):
 ## 6. Repo layout
 
 ```
-cmd/shmail/main.go      # config via env, wiring: ssh server + webhook server
-internal/store/         # sqlite schema + queries
-internal/ssh/           # wish server, auth, register vs user session routing
-internal/tui/           # bubbletea: inbox, compose, help, keys, invite, register
-internal/mail/          # message model, threading, sanitize, address validation
-internal/resend/        # send, fetch received, webhook verify
-internal/webhook/       # HTTP handler for Resend email.received (the only HTTP surface)
-deploy/shmail.service   # systemd unit for Nest
+cmd/shmail/            # config, wiring, SSH routing, command mode, public endpoints, webhook server
+cmd/uilab/             # local Bubble Tea demo/screenshot harness
+internal/store/        # sqlite schema, migrations, queries (mail, chat, search, templates, revisions, events)
+internal/ssh/          # wish server, pubkey auth, register/recover/who/status/help routing
+internal/tui/          # bubbletea: inbox, compose, search, chat, drafts, templates, sessions, notifications, links
+internal/mail/         # message model, threading, sanitize, address validation, invite codes
+internal/mbox/         # mbox parser/serializer with From escaping
+internal/mention/      # @mention parsing/highlighting
+internal/presence/     # live SSH session registry (idle/away/channels/revocation)
+internal/spam/         # heuristics, auth signals, Bayesian learner
+internal/resend/       # send, fetch received, webhook verify
+internal/webhook/      # HTTP handler for Resend email.received (the only HTTP surface)
+deploy/shmail.service  # systemd unit for Nest
 deploy/docker-compose.yml  # optional self-hosting elsewhere (shmail + Caddy)
 ```
 
 ## 7. Testing
 
-- `go test ./internal/mail/...` — threading, address validation, sanitizer.
-- Webhook signature verification against a fixture payload; store tests with a temp SQLite DB.
-- Invite tests: single use, 15-minute expiry, owner-only minting, bootstrap without a code on empty DB.
+- `go test ./...` and shuffled runs — mail threading/address/sanitizer, mbox parsing, webhook Svix verification + dedupe, invite single-use/expiry/owner-only, spam, presence/revocation, chat permissions/modes/DMs/search/edit audit, saved searches, templates, draft history, sessions, activity filters, notifications, command mode, `status@`/`help@`/`who@`, and TUI models.
+- Store tests run against a temp SQLite DB and assert the migration count (21).
 - Manual: Resend test addresses (`delivered@resend.dev`), Gmail round trip, register with a fresh `ssh-keygen` key.
 - **Try-command test:** from a phone/another network (with IPv6), `ssh register@shmail.vaultless.dev -p 2222`, register with a fresh `:invite` code, send + receive one mail; check the Resend dashboard shows the counts within 100/day.
 - `vhs` tape for the README demo GIF.
@@ -238,6 +248,6 @@ deploy/docker-compose.yml  # optional self-hosting elsewhere (shmail + Caddy)
 
 - **Resend domain** — `vaultless.dev` is verified in Resend, but `shmail.vaultless.dev` is a separate domain that still needs to be added + verified there (within the 3-domain free limit) before sending or receiving at the subdomain. In M3: add it in Resend, copy its MX + SPF/DKIM/DMARC records to Cloudflare, confirm the team's **one free webhook endpoint** is unused, then create the `email.received` webhook → `https://shmail.vaultless.dev/webhooks/resend`.
 - **Cloudflare DNS for `shmail.vaultless.dev`** — Oliver adds: AAAA → `2a01:4f9:3081:399c::1406` (DNS-only, grey cloud) for SSH; MX + TXT from Resend; optionally an `~/.ssh/config` alias note in the README.
-- **Nest ports** — SSH is fixed at **2222** (`SHMAIL_SSH_ADDR=:2222`, dual-stack, verified reachable over IPv6). Pick a free local port for the webhook HTTP server at deploy time (e.g. `SHMAIL_HTTP_ADDR=127.0.0.1:8789`) and point the container Caddy site block at it.
-- **Container Caddy** — add the `shmail.vaultless.dev` site block to `/etc/caddy/Caddyfile` and reload; the container already runs Caddy on `*:80`/`*:443` for `hardwire.oliverbigbee.hackclub.app`.
+- **Nest ports (deployed)** — SSH is fixed at **2222** (`SHMAIL_SSH_ADDR=:2222`, dual-stack, verified reachable over IPv6). The webhook HTTP server binds the container's private IPv4 `10.60.5.8:8789` (`SHMAIL_HTTP_ADDR`), reachable through Nest's managed domain proxy.
+- **Container Caddy (not used)** — shmail's webhook is served through Nest's domain proxy at `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`; do not add a container Caddy block for it.
 - **Owner username** — `oliver` via `SHMAIL_OWNER` (default in config); no action needed unless it changes.

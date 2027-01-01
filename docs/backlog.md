@@ -31,7 +31,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 - [ ] **Chat moderation modal** — 1 h. Visual ban/invite lists, `/unban`, `/invite` management, mode help in `/help`.
 - [x] **Chat over SSH command mode** — 1.5 h. `ssh ... "chat list"`, `"chat send #general hi"`, `"chat log #general"`, `"chat who #general"` with plain/JSON output.
 - [x] **Chat presence/away/idle** — 1 h. `/away [message]`, idle time from session registry, `/who` shows away; tests.
-- [ ] **Chat notifications** — 45 min. Terminal bell/title unread count for mentions/DMs; no duplicate bell on poll.
+- [x] **Chat notifications** — 45 min. Terminal bell/title unread count for mentions/DMs; no duplicate bell on poll.
 - [x] **Chat export formats** — 45 min. Plain text and JSON export per channel; date/username/prefix/body; tests.
 
 ### Email / TUI
@@ -68,7 +68,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 
 - [x] **`ssh status@`** — 1 h. Read-only health/mailbox summary/send budget over SSH; key auth policy explicit.
 - [x] **`ssh help@`** — 45 min. Interactive/manual-style command reference over SSH.
-- [ ] **SSH command-mode chat** — 1.5 h. `chat list/send/log/who` with JSON; shares chat backend.
+- [x] **SSH command-mode chat** — 1.5 h. `chat list/send/log/who` with JSON; shares chat backend.
 - [ ] **`ssh finger@`/`whois@`** — 1 h. Public-safe user/channel presence directory with privacy settings.
 - [ ] **Guest/read-only demo access** — 3–4 h + product decision. Needed for Clanker tryability, but must not bypass invite/single-use rules; requires Oliver approval and a documented security model.
 - [ ] **SSH session sharing/pair mode** — 4+ h. Experimental; likely out of scope unless product decision.
@@ -76,11 +76,11 @@ If the run has more time, continue with the **Deep projects** below in priority 
 ### Ship / demo / docs
 
 - [ ] **Chat screenshots + GIF** — 1 h. Use `cmd/uilab` or live demo data; add chat states to uilab.
-- [ ] **README + Clanker packet refresh** — 1 h. Document chat, command mode, FTS search, mbox export, demo links, invite caveat.
+- [x] **README + Clanker packet refresh** — 1 h. Document chat, command mode, FTS search, mbox export, demo links, invite caveat.
 - [ ] **CHANGELOG/release notes** — 45 min. Human-readable per-commit/release summary.
 - [ ] **Accessibility/theme contrast pass** — 1 h. Check dark/light palette, small terminals, color-only signals.
-- [ ] **Demo seed expansion** — 1 h. `SHMAIL_SEED_DEMO` seeds mail + chat channels/messages/users for screenshots/tests.
-- [ ] **Architecture docs refresh** — 1 h. Update `docs/plan.md`/`AGENTS.md`/repo layout for chat, FTS, command mode, mbox, migrations.
+- [x] **Demo seed expansion** — 1 h. `SHMAIL_SEED_DEMO` seeds mail + chat channels/messages/users for screenshots/tests.
+- [x] **Architecture docs refresh** — 1 h. Update `docs/plan.md`/`AGENTS.md`/repo layout for chat, FTS, command mode, mbox, migrations.
 
 ## Guardrails for an unattended run
 

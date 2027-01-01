@@ -16,20 +16,16 @@ keys.
 
 | Piece | State |
 |-------|-------|
-| UI lab: Bubble Tea/Bubbles inbox, compose, search, help, `:invite`, keys, register wizard, Coolors palette | Done (`df413d8`) |
-| Wish v2 server on `:2222` serving a Hello World Bubble Tea app + PTY integration test | Done (`30e2308`) |
-| `internal/config`: env parsing/validation, host key derived from DB dir | Done |
-| `internal/mail`: username rules + reserved list, address parsing/formatting/lists, invite format + minting, subject normalization, sanitizer + snippet | Done |
-| `internal/store`: schema + migrations + account/key/invite queries (atomic invite redemption, owner bootstrap, demo invite seed) | Done |
-| `internal/ssh`: Wish server, public-key auth against stored fingerprints, password/keyboard-interactive rejected, register@ routing | Done |
-| Register wizard wired to real invites; `cmd/shmail` serves register@ + signed-in placeholder | Done |
-| `internal/store`: thread/message queries, ordering, unread toggle, search, demo mail seed | Done |
-| Live inbox over SSH: real threads/preview, read/unread persisted, search via store, owner `:invite` minting, `:keys` listing, `SHMAIL_SEED_DEMO` demo mail | Done |
-| Outbound mail via Resend: send client, live compose/reply, queued → sent → failed states, `:retry`, rate limits (10/day, 3/min, global budget) | Done (S3 code + tests; live send waits on `RESEND_API_KEY` + verified domain) |
-| Inbound mail: Resend `email.received` webhook with Svix verify, `FetchReceived`, HTML→text + sanitize, `email_id` dedupe, reference/subject threading, 15 s poll | Done — live verified: Resend → webhook → inbox, threaded under the sent message |
+| UI lab: Bubble Tea/Bubbles inbox, compose, search, help, `:invite`, keys, register wizard, chat states, Coolors palette | Done (`df413d8`) |
+| Wish v2 server on `:2222`, public-key auth, register/recover routing | Done |
+| `internal/config`, `internal/mail`, `internal/store`, `internal/ssh`, `internal/resend`, `internal/webhook`, `internal/spam`, `internal/mbox`, `internal/mention`, `internal/presence` | Done — 21 embedded SQLite migrations |
+| Live inbox, compose/reply/forward, drafts with history, templates, search with FTS5/BM25 + saved searches/history, spam filter, rules, raw/contacts | Done |
+| Account safety: keys, recovery codes + `recover@`, owner tools, settings (name/signature/timezone/theme/notifications), activity filters, sessions, non-owner deletion, welcome thread | Done |
+| Built-in IRC-style chat: channels, DMs, ranks, modes, bans, invites, replies, edit/delete audit, pagination, rate limits, mentions, FTS5 search, directory, `who`/`whois`/`info`, export, away | Done |
+| Presence `who@`, public `status@`/`help@`, non-interactive command mode (`search`, `read`, `send`, `export`/`mbox`, `import`, `raw`, `status`, `contacts`, `rules`, `retry`, `chat`, `who`, `--json`) | Done |
 | Nest deploy: static Linux binary under systemd, data in `/root/shmail/data`, Nest-managed domain proxy for the webhook, owner account seeded with Oliver's key | Done — live at `shmail.vaultless.dev` (SSH `:2222`) and `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`; outbound delivered via Resend |
-| CI, README stub, `.env.example` | `.env.example` done; CI + README stub Todo (S0) |
-| Everything else (S4–S6) | Todo |
+| CI, README, `.env.example`, architecture docs | Done — CI runs gofmt/vet/build/test; README and docs refreshed |
+| Clanker submission | Oliver's action — ready-to-paste packet in [clanker-submission.md](clanker-submission.md) |
 
 ## Time budget
 
@@ -113,7 +109,8 @@ padding needed.
 - [x] `:settings` timezone (IANA name) applied to thread list, message dates, raw Date headers, keys, users, drafts, and activity timestamps.
 - [x] `:settings` theme override (`auto`, `dark`, `light`) persisted per account; explicit themes ignore the terminal background while `auto` follows it.
 - [x] Real-TUI screenshots + `vhs` GIF; README as the landing page (try command first, setup, architecture, "no password reset" honesty).
-- [ ] Clanker submission with live link + repo.
+- [x] Post-M5 backlog: chat DMs/away/replies/edit-delete/rate limits/pagination, presence and `who@`, public `status@`/`help@`, command mode v2, mbox import/export, saved searches/history, compose templates, draft history, sessions + disconnect, activity filters, terminal notifications, OSC 8 hyperlinks, architecture docs.
+- [ ] Clanker submission with live link + repo (Oliver's action).
 - Done when: repo public with clean commits, CI green, README + GIF done, submission sent.
 
 ## Extras that make it something to show off (folded into S3–S6 when cheap)

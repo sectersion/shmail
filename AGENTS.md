@@ -1,14 +1,14 @@
 # AGENTS.md — shmail
 
-Guide for coding agents and contributors working in this repo. Read [docs/plan.md](docs/plan.md) first — it is the source of truth for scope, architecture, data model, and milestones.
+Guide for coding agents and contributors working in this repo. Read [docs/plan.md](docs/plan.md) first — it is the source of truth for scope, architecture, data model, and milestones. [docs/architecture.md](docs/architecture.md) maps the current packages and schema.
 
 ## What this is
 
-shmail is email over SSH: `ssh register@shmail.vaultless.dev -p 2222` with any SSH key, enter a single-use invite code minted by the owner, pick a username, then `ssh <user>@shmail.vaultless.dev -p 2222` to read and send real email from a Bubble Tea TUI. No passwords, no web UI. Built for Hack Club Clanker; ship by January 15. Runs on Hack Club Nest (IPv6-only SSH); mail goes through Resend's free tier.
+shmail is email over SSH: `ssh register@shmail.vaultless.dev -p 2222` with any SSH key, enter a single-use invite code minted by the owner, pick a username, then `ssh <user>@shmail.vaultless.dev -p 2222` to read and send real email from a Bubble Tea TUI. It also includes a self-contained IRC-style chat workspace (`:irc`), live presence (`who@`), public `status@`/`help@` endpoints, and non-interactive SSH command mode with `--json` output. No passwords, no web UI. Built for Hack Club Clanker; ship by January 15. Runs on Hack Club Nest (IPv6-only SSH); mail goes through Resend's free tier.
 
 ## Current status
 
-M0–M4 are implemented and deployed to Nest: `ssh oliver@shmail.vaultless.dev -p 2222` serves the live inbox and `register@` serves the invite wizard; outbound mail goes through Resend with rate limits, queued/sent/failed states, and `:retry`; inbound mail arrives through the Resend `email.received` webhook (Svix-verified, deduped, threaded) at `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`; a 15 s poll refreshes the inbox. The spam filter, compose/drafts/search/blocking features, and account safety are also deployed: `:keys add`/`:keys remove`/`:keys label` with last-used tracking, paste handling across wizards and modals, hashed one-time recovery codes (`:recovery`), the `recover@` recovery wizard, owner `:recover <username>` minting, owner `:users`, `:settings` for display name, mail signature, timezone, and theme, `:activity` for the per-account security log, `:delete` for non-owner account deletion, a welcome thread on account creation, non-interactive SSH command mode (`search`, `read`, `send`, `export`/`mbox`, `raw`, `status`, `contacts`, `rules`, `retry`, `chat export`, `who`, and `--json`), live presence (`ssh who@` + chat online/idle markers), chat mentions/notifications, chat FTS5 search, channel directory/`/who`/`/whois`/`/info`, input history, compose recipient autocomplete, chat export/demo seeding, and a built-in self-contained IRC-style chat workspace (`:irc`) with channels, ranks, modes, bans, and invites. Remaining: S6 polish and Clanker submission — see [docs/roadmap.md](docs/roadmap.md). The `design/*.html` files are local, gitignored interactive mockups (inbox TUI and register wizard) — use them as the visual and behavioral reference, never commit them.
+M0–M4 are implemented and deployed to Nest: `ssh oliver@shmail.vaultless.dev -p 2222` serves the live inbox and `register@` serves the invite wizard; outbound mail goes through Resend with rate limits, queued/sent/failed states, and `:retry`; inbound mail arrives through the Resend `email.received` webhook (Svix-verified, deduped, threaded) at `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`; a 15 s poll refreshes the inbox. The spam filter, compose/drafts/search/blocking features, account safety, chat, and command mode are also deployed: `:keys add`/`:keys remove`/`:keys label` with last-used tracking, paste handling across wizards and modals, hashed one-time recovery codes (`:recovery`), the `recover@` wizard, owner `:recover <username>` and `:users`, `:settings` for display name, mail signature, timezone, theme, and terminal notifications, `:activity` with `kind:`/`actor:`/`since:`/`before:` filters, `:delete` for non-owner account deletion, `:sessions` live session listing and disconnect, and a welcome thread on account creation. Search uses FTS5 with BM25 ranking and highlighting, persisted query history, and saved searches (`:saved`, `:save-search`). Compose supports saved drafts with revision history (`h` in `:drafts`) and reusable templates (`:templates`, `:template add|delete`, `ctrl+t`). Chat is a built-in self-contained IRC-style workspace (`:irc`) with channels, DMs, replies, edit/delete audit, pagination, rate limits, ranks, modes, bans, invites, mentions/notifications, FTS5 search, directory, `/who``/whois``/info`, `/export`, `/away`, and OSC 8 hyperlinks. Presence: `ssh who@` plus chat online/idle markers. Command mode: `search`, `read`, `send`, `export``mbox`, `import`, `raw`, `status`, `contacts`, `rules`, `retry`, `chat list|send|log|who|export`, and `who`, all with `--json` where useful; public `status@` and `help@` answer any SSH key. Migrations are at 21 (notifications). Remaining: Clanker submission — see [docs/roadmap.md](docs/roadmap.md) and [docs/backlog.md](docs/backlog.md). The `design/*.html` files are local, gitignored interactive mockups (inbox TUI and register wizard) — use them as the visual and behavioral reference, never commit them.
 
 ## Stack
 
@@ -17,7 +17,7 @@ Decided in [docs/plan.md](docs/plan.md) § Stack; keep this list in sync when it
 - **Go** (module `github.com/sectersion/shmail`) + Charm v2: `charm.land/wish/v2`, `charm.land/ssh`, `charm.land/bubbletea/v2`, `charm.land/bubbles/v2`, `charm.land/lipgloss/v2`.
 - **SQLite**, pure Go (no CGO), embedded SQL migrations applied at startup.
 - **Resend (free tier)** for outbound send and inbound receiving (`email.received` webhook). HTTP exists only for that webhook. Sent + received share the 100/day, 3,000/month quota; free plan has 1 webhook endpoint.
-- **Hosting — Hack Club Nest** (container `oliverbigbee`, 2 CPU / 2 GB RAM / 16 GB disk, nightly backups): static binary under systemd. The container's own public IPv6 `2a01:4f9:3081:399c::1406` is the network path — Cloudflare AAAA `shmail.vaultless.dev` (DNS-only) points at it. SSH listens on `:2222` (Nest can't serve port 22 and doesn't forward arbitrary IPv4 ports, so SSH is IPv6-only). The container's existing Caddy (`/etc/caddy/Caddyfile`, 80/443) gets a `shmail.vaultless.dev` site block reverse-proxying to the local webhook HTTP port for `https://shmail.vaultless.dev/webhooks/resend`. Optional `deploy/docker-compose.yml` is for self-hosting elsewhere.
+- **Hosting — Hack Club Nest** (container `oliverbigbee`, 2 CPU / 2 GB RAM / 16 GB disk, nightly backups): static binary under systemd. The container's own public IPv6 `2a01:4f9:3081:399c::1406` is the network path — Cloudflare AAAA `shmail.vaultless.dev` (DNS-only) points at it. SSH listens on `:2222` (Nest can't serve port 22 and doesn't forward arbitrary IPv4 ports, so SSH is IPv6-only). Nest's domain proxy terminates TLS for `shmail.oliverbigbee.hackclub.app` and forwards to the container's private HTTP listener `10.60.5.8:8789` for `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`; the container's own Caddy config is not used for shmail. Optional `deploy/docker-compose.yml` is for self-hosting elsewhere.
 
 ## Non-negotiable product rules
 
@@ -29,23 +29,29 @@ Decided in [docs/plan.md](docs/plan.md) § Stack; keep this list in sync when it
 - **Never trust client-supplied sender data:** outbound `From` is always the authenticated user's address.
 - **Rate limit** outbound mail per user: 10/day, 3/min, plus a global 60/day send budget (`SHMAIL_DAILY_SEND_BUDGET`) — leaves headroom under Resend's 100/day free quota, which inbound mail also draws from.
 - **Webhook must be idempotent:** dedupe on Resend `email_id` before storing a received message.
-- **Sanitize inbound mail** (strip ANSI/control characters) before rendering in the TUI.
+- **Sanitize inbound mail** (strip ANSI/control characters) before rendering in the TUI; imported mbox bodies and chat message bodies are sanitized too.
 - **Store only public keys + SHA-256 fingerprints**, never private keys. Store recovery codes only as SHA-256 hashes, never plaintext.
-- **Deferred — do not build now:** linking Gmail/IMAP, self-hosted SMTP/MX, folders/labels, multiple inboxes, attachments UI, vanity `shmail.sh`, IMAP/SMTP access.
+- **Public endpoints are read-only:** `who@`, `status@`, and `help@` accept any SSH key and never change mail or account state.
+- **Deferred — do not build now:** linking Gmail/IMAP, self-hosted SMTP/MX, folders/labels, multiple inboxes, attachments UI, vanity `shmail.sh`, IMAP/SMTP access, mail↔chat cross-posting.
 
 ## Repo layout
 
 ```
-cmd/shmail/main.go      # env config + wiring: ssh server + webhook server
+cmd/shmail/             # env config + wiring: ssh server, webhook server, command mode, who@/status@/help@, mbox import
+cmd/uilab/              # local Bubble Tea demo/screenshot harness over fake data
 internal/config/        # env parsing/validation
-internal/store/         # sqlite schema, migrations, queries
-internal/ssh/           # wish server, pubkey auth, register/recover vs user session routing
-internal/tui/           # bubbletea: inbox, compose, help, keys, invite, register, recover
-internal/mail/          # message model, threading, sanitize, address validation
+internal/store/         # sqlite schema, embedded migrations, queries (mail, chat, searches, templates, draft revisions, events)
+internal/ssh/           # wish server, pubkey auth, register/recover/status/help/who vs user session routing
+internal/tui/           # bubbletea: inbox, compose, search, chat, drafts, templates, sessions, saved searches, notifications, links
+internal/mail/          # message model, threading, sanitize, address validation, invite codes
+internal/mbox/          # mbox parser/serializer with From escaping and Message-ID threading inputs
+internal/mention/       # @mention parsing and highlighting helpers
+internal/presence/      # in-memory live SSH session registry (idle/away/channels/revocation)
+internal/spam/          # local heuristics, auth signals, Bayesian learner
 internal/resend/        # send + fetch received + webhook verify
 internal/webhook/       # HTTP handler for Resend email.received (the only HTTP surface)
 deploy/                 # shmail.service (Nest systemd unit), optional docker-compose.yml for self-hosting
-docs/                   # plan and project docs
+docs/                   # plan, architecture, roadmap, backlog, Clanker packet
 design/                 # local mockups — gitignored
 ```
 
@@ -53,23 +59,27 @@ design/                 # local mockups — gitignored
 
 - **Go:** `gofmt`, `go vet ./...`, small focused packages, wrap errors with context (`fmt.Errorf("...: %w", err)`), structured logs with `log/slog`.
 - **Config:** env vars only (`SHMAIL_DOMAIN`, `SHMAIL_OWNER`, `SHMAIL_DB`, `SHMAIL_SSH_ADDR`, `SHMAIL_HTTP_ADDR`, `SHMAIL_DAILY_SEND_BUDGET`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`, `SHMAIL_SEED_DEMO`). Keep `.env.example` updated; never commit secrets or `.env`.
-- **TUI:** keep all lipgloss colors in one styles file with dark/light adaptive values, using the palette in [docs/plan.md](docs/plan.md) § TUI. Share one `key.Binding` map between handlers and `bubbles/help`.
-- **Search:** SQLite FTS5 external-content index (`message_fts`) over message bodies, subjects, and addresses, kept in sync by triggers; free-text terms use FTS5 while structured operators use indexed thread/message filters. Matching snippets appear in search results.
-- **Tests:** `go test ./...`. Table tests for threading, address validation, sanitizer, invite single-use/15-minute expiry/owner-only minting, and webhook signature verification against a fixture. Store tests run against a temp SQLite DB.
+- **TUI:** keep all lipgloss colors in `internal/tui/styles.go` with dark/light adaptive values, using the palette in [docs/plan.md](docs/plan.md) § TUI. Share one `key.Binding` map between handlers and `bubbles/help`. OSC 8 hyperlinks are enabled only for live sessions; the UI lab keeps plain underlined fallbacks.
+- **Search:** SQLite FTS5 external-content indexes (`message_fts` and `chat_message_fts`) over bodies/subjects/addresses, kept in sync by triggers; free-text terms use FTS5 with BM25 ranking and highlighted snippets while structured operators use indexed filters. Saved searches and query history are persisted per account.
+- **Migrations:** numbered SQL files in `internal/store/migrations/` applied at startup; currently 21. Bump the migration-count assertion in `internal/store/store_test.go` when adding one, and keep [docs/architecture.md](docs/architecture.md) in sync.
+- **Tests:** `go test ./...` and `go test ./... -shuffle=on -count=1 -timeout 180s`. Table tests for threading, address validation, sanitizer, mbox parsing, invite single-use/15-minute expiry/owner-only minting, webhook signature verification, chat permissions, saved searches, templates, sessions, draft history, notifications, status@/help@, and command mode. Store tests run against a temp SQLite DB.
 - **Commits:** small and focused, one per meaningful step or milestone, imperative mood.
 
 ## Commands
-
-Expected once M0 lands:
 
 ```bash
 go build ./...
 go test ./...
 go vet ./...
 SHMAIL_SEED_DEMO=1 go run ./cmd/shmail   # local server: ssh -p 2222 register@localhost (binds :2222 dual-stack)
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o shmail ./cmd/shmail   # binary for Nest
+go run ./cmd/uilab -states              # list UI lab demo states
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o shmail ./cmd/shmail   # binary for Nest
 ```
 
 ## Docs
 
 - [docs/plan.md](docs/plan.md) — product plan: MVP, non-goals, architecture, data model, SSH key auth, account recovery, TUI, milestones, risks, testing.
+- [docs/architecture.md](docs/architecture.md) — current package map, data flow, schema/migrations, and security boundaries.
+- [docs/roadmap.md](docs/roadmap.md) — milestones and remaining ship checklist.
+- [docs/backlog.md](docs/backlog.md) — extended backlog and execution notes.
+- [docs/clanker-submission.md](docs/clanker-submission.md) — ready-to-paste Clanker submission copy and checklist.

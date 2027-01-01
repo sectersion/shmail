@@ -4,34 +4,39 @@ Ready-to-paste copy for [clanker.hackclub.com](https://clanker.hackclub.com/). T
 
 ## Short description
 
-**shmail — email over SSH.** No passwords, no browser, no app install, and no web UI at all. Connect with your SSH key, claim a username, and read and send real email from a Bubble Tea TUI in your terminal.
+**shmail — email over SSH.** No passwords, no browser, no app install, and no web UI at all. Connect with your SSH key, claim a username with a one-time invite code, and read and send real email from a Bubble Tea TUI in your terminal. It also includes a self-contained IRC-style chat workspace, live presence, and non-interactive SSH commands for scripting.
 
 ## Try it
 
 ```bash
-ssh register@shmail.vaultless.dev -p 2222
+ssh register@shmail.vaultless.dev -p 2222   # claim a username with an invite code
+ssh <username>@shmail.vaultless.dev -p 2222 # open your inbox
+ssh who@shmail.vaultless.dev -p 2222        # public presence directory
+ssh help@shmail.vaultless.dev -p 2222       # public help and onboarding
+ssh status@shmail.vaultless.dev -p 2222     # public service status
 ```
 
-The server runs on Hack Club Nest, so port `2222` and an IPv6-capable connection are required. Registration needs a single-use invite code minted by the owner with `:invite` (valid for 15 minutes); include a fresh code with the submission or mint one right before sending reviewers through.
+The server runs on Hack Club Nest, so port `2222` and an IPv6-capable connection are required. Registration needs a single-use invite code minted by the owner with `:invite` (valid for 15 minutes); include a fresh code with the submission or mint one right before sending reviewers through. `who@`, `help@`, and `status@` work with any SSH key and need no account.
 
 Repo: https://github.com/sectersion/shmail
 
 ## What it does
 
-- Register over SSH with any public key and an owner-minted single-use invite code.
-- One timeline for incoming (`from:`) and outgoing (`to:`) threads, threaded by `In-Reply-To`/`References`.
-- Compose, reply, reply-all, forward, CC/BCC, drafts, search operators, and quoted-text collapsing.
-- Real delivery through Resend, with queued/sent/failed states, `:retry`, and delivery events.
-- Inbound mail arrives through a Svix-verified, idempotent Resend `email.received` webhook.
-- Spam filtering with local heuristics, SPF/DKIM/DMARC signals, a per-user Bayesian learner, allow/block lists, and hidden spam.
-- Account safety: multiple SSH keys, fingerprints and last-used dates, hashed one-time recovery codes, `recover@` wizard, security activity log, per-account settings (display name, signature, timezone, theme), and non-owner account deletion.
-- Built-in IRC-style chat: `:irc` channels, ranks, modes, bans, invites, mentions with bell/title notifications, unread mention badges, FTS5 `/search`, channel directory (`/list`), `/who`, `/whois`, `/info`, `/export`, and input history.
-- Presence: `ssh who@shmail.vaultless.dev -p 2222` lists online users, idle state, away messages, and active chat channels; chat members show online/idle markers.
-- SSH command mode v2: `search`, `read`, `send`, `export`/`mbox`, `raw`, `status`, `contacts`, `rules`, `retry`, `chat export`, and `who`, with `--json` output for scripting.
+- **Email over SSH:** register with any public key and an owner-minted single-use invite code; no passwords, no keyboard-interactive auth, no web surface.
+- **One timeline:** incoming threads show `from:`, outgoing show `to:`, threaded by `In-Reply-To`/`References` with subject fallback; quoted blocks collapse, long threads jump with `[`/`]`, and links are clickable OSC 8 hyperlinks in terminals that support them.
+- **Compose and organize:** compose, reply, reply-all, forward, CC/BCC, saved drafts with version history and restore, reusable compose templates, and recipient autocomplete from mail history.
+- **Real delivery through Resend:** queued/sent/failed states, `:retry`, and delivery events; inbound mail arrives through a Svix-verified, idempotent Resend `email.received` webhook and is sanitized before rendering.
+- **Search:** SQLite FTS5 full-text search ranked with BM25, highlighted matches, structured operators (`from:`, `to:`, `subject:`, `is:unread`, `is:spam`, `before:`, `after:`), persisted query history, and saved searches.
+- **Spam filtering:** local heuristics, SPF/DKIM/DMARC signals, sender burst detection, a per-user Bayesian learner, allow/block lists, and hidden spam threads.
+- **Built-in IRC-style chat:** `:irc` opens channels and DMs with persisted history, live polling, replies, edit/delete with an audit trail, pagination, rate limiting, IRC ranks (`~` `&` `@` `%` `+`), channel modes (`+m +t +n +i +k +b`), bans, invites, mentions with unread badges, FTS5 search, channel directory, `/who`/`/whois`/`/info`, `/export`, and `/away` status. No external IRC server is required.
+- **Presence over SSH:** `ssh who@shmail.vaultless.dev -p 2222` lists online users, idle state, away messages, and active chat channels; chat shows online/idle markers.
+- **SSH command mode:** `search`, `read`, `send`, `export``mbox`, `import`, `raw`, `status`, `contacts`, `rules`, `retry`, `chat list|send|log|who|export`, and `who`, with `--json` output for scripting. `import` reads an mbox stream, dedupes by `Message-ID`, threads messages, and sanitizes bodies.
+- **Public endpoints:** `who@` presence directory, `status@` read-only service status and send budget (enrolled keys also see their mailbox summary), and `help@` onboarding reference.
+- **Account safety:** multiple SSH keys with fingerprints and last-used dates, live session listing with disconnect, hashed one-time recovery codes and the `recover@` wizard, a filterable security activity log, per-account settings (display name, mail signature, timezone, theme, terminal notifications), and non-owner account deletion.
 
 ## How it was built
 
-Go + Charm v2 (`wish/v2`, `ssh`, `bubbletea/v2`, `bubbles/v2`, `lipgloss/v2`), pure-Go SQLite with embedded migrations, Resend for outbound and inbound mail, deployed as a static Linux binary under systemd on Hack Club Nest. The only HTTP surface is the Resend webhook; everything users touch is SSH.
+Go + Charm v2 (`wish/v2`, `ssh`, `bubbletea/v2`, `bubbles/v2`, `lipgloss/v2`), pure-Go SQLite with 21 embedded migrations, Resend for outbound and inbound mail, deployed as a static Linux binary under systemd on Hack Club Nest. The only HTTP surface is the Resend webhook; everything users touch is SSH.
 
 ## Screenshot / demo
 
@@ -39,7 +44,7 @@ Go + Charm v2 (`wish/v2`, `ssh`, `bubbletea/v2`, `bubbles/v2`, `lipgloss/v2`), p
 - Inbox screenshot: `docs/screenshots/inbox.png`
 - Settings screenshot: `docs/screenshots/settings.png`
 - Chat demo: `go run ./cmd/uilab -state chat` (also `chat-info`, `chat-directory`, `chat-search`, `chat-export`; VHS tape in `docs/demo-chat.tape`)
-- Presence: `ssh who@shmail.vaultless.dev -p 2222`
+- Public try commands: `ssh who@shmail.vaultless.dev -p 2222`, `ssh help@shmail.vaultless.dev -p 2222`, `ssh status@shmail.vaultless.dev -p 2222`
 
 ## Submission checklist
 
