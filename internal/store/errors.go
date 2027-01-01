@@ -15,6 +15,7 @@ var (
 	ErrDuplicateMessage = errors.New("store: message already stored")
 	ErrOwnerExists      = errors.New("store: owner already registered")
 	ErrOwnerName        = errors.New("store: first account must be the owner username")
+	ErrOwnerDelete      = errors.New("store: owner account cannot be deleted")
 	ErrLastKey          = errors.New("store: cannot remove last ssh key")
 	ErrRecoveryInvalid  = errors.New("store: recovery code invalid")
 	ErrRecoveryUsed     = errors.New("store: recovery code already used")

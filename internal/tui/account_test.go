@@ -364,6 +364,64 @@ func TestLiveInboxActivity(t *testing.T) {
 	}
 }
 
+func TestLiveInboxDeleteAccount(t *testing.T) {
+	ownerBackend := &fakeInboxBackend{threads: liveThreads()}
+	owner := newLiveInbox(t, ownerBackend, liveAccount(true))
+	owner, _ = press(t, owner, ":", "d", "e", "l", "e", "t", "e", "enter")
+	if owner.modal != modalCommand || !strings.Contains(owner.cmdError, "owner account") {
+		t.Fatalf("owner delete modal=%v err=%q", owner.modal, owner.cmdError)
+	}
+	if len(ownerBackend.deleteCalls) != 0 {
+		t.Fatalf("owner delete reached backend: %v", ownerBackend.deleteCalls)
+	}
+
+	backend := &fakeInboxBackend{threads: liveThreads()}
+	m := newLiveInbox(t, backend, liveAccount(false))
+	m, _ = press(t, m, ":", "d", "e", "l", "e", "t", "e", "enter")
+	if m.modal != modalDeleteAccount {
+		t.Fatalf("modal = %v, want delete account", m.modal)
+	}
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Delete account", "permanently deletes @oliver", "type oliver to confirm", "undone"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("delete modal missing %q:\n%s", want, view)
+		}
+	}
+
+	m = typeText(t, m, "maya")
+	m, _ = press(t, m, "enter")
+	if len(backend.deleteCalls) != 0 || !strings.Contains(m.deleteErr, "doesn't match") {
+		t.Fatalf("wrong confirmation calls=%v err=%q", backend.deleteCalls, m.deleteErr)
+	}
+
+	m.deleteInput.SetValue("")
+	nm, _ := m.Update(tea.PasteMsg{Content: " Oliver@shmail.test\n"})
+	m = nm.(Model)
+	if got := m.deleteInput.Value(); got != "oliver" {
+		t.Fatalf("pasted confirmation = %q, want oliver", got)
+	}
+	m, cmd := press(t, m, "enter")
+	if !m.deleteBusy {
+		t.Fatal("deleting account should mark busy")
+	}
+	m = settleCmd(t, m, cmd)
+	if len(backend.deleteCalls) != 1 || backend.deleteCalls[0] != "oliver" {
+		t.Fatalf("DeleteAccount calls = %v", backend.deleteCalls)
+	}
+	if m.modal != modalNone || m.deleteBusy || m.deleteErr != "" {
+		t.Fatalf("after delete modal=%v busy=%v err=%q", m.modal, m.deleteBusy, m.deleteErr)
+	}
+
+	backend.deleteErr = errors.New("couldn't delete your account right now — try again")
+	m, _ = press(t, m, ":", "d", "e", "l", "e", "t", "e", "enter")
+	m = typeText(t, m, "oliver")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if m.modal != modalDeleteAccount || m.deleteBusy || !strings.Contains(m.deleteErr, "couldn't delete") {
+		t.Fatalf("delete error modal=%v busy=%v err=%q", m.modal, m.deleteBusy, m.deleteErr)
+	}
+}
+
 type fakeRecoverBackend struct {
 	domain     string
 	checkErr   error

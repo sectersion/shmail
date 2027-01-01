@@ -45,6 +45,9 @@ type InboxBackend interface {
 	SaveSettings(info SettingsInfo) error
 	// Activity returns the signed-in user's recent account activity, newest first.
 	Activity() ([]ActivityInfo, error)
+	// DeleteAccount permanently deletes the signed-in non-owner account after
+	// confirming the username.
+	DeleteAccount(confirm string) error
 	// Send stores and delivers a validated message from the signed-in user.
 	// On a delivery failure the returned outcome still carries the stored
 	// message id so the draft can be retried in place.
@@ -224,6 +227,10 @@ type settingsSavedMsg struct {
 type activityLoadedMsg struct {
 	events []ActivityInfo
 	err    error
+}
+
+type accountDeletedMsg struct {
+	err error
 }
 
 type blockResultMsg struct {

@@ -268,6 +268,22 @@ func (b inboxBackend) SaveSettings(info tui.SettingsInfo) error {
 	return nil
 }
 
+func (b inboxBackend) DeleteAccount(confirm string) error {
+	if strings.ToLower(strings.TrimSpace(confirm)) != b.user.Username {
+		return errors.New("type your username exactly to confirm deletion")
+	}
+	err := b.st.DeleteUser(b.user.ID)
+	switch {
+	case errors.Is(err, store.ErrOwnerDelete):
+		return errors.New("the owner account can't be deleted from the TUI")
+	case errors.Is(err, store.ErrNotFound):
+		return errors.New("that account is already gone")
+	case err != nil:
+		return errors.New("couldn't delete your account right now — try again")
+	}
+	return nil
+}
+
 func (b inboxBackend) Activity() ([]tui.ActivityInfo, error) {
 	events, err := b.st.ListAccountEvents(b.user.ID, 50)
 	if err != nil {

@@ -24,6 +24,7 @@ Screenshots from the real Bubble Tea TUI over local demo data (`go run ./cmd/uil
 - **Account safety** — `:keys` lists keys with fingerprints, labels, added and last-used dates; `:keys add` enrolls a pasted public key; `:keys remove <n>` revokes one (never the last key); `:keys label <n> <name>` renames.
 - **Profile** — `:settings` edits your display name and mail signature; the display name is shown on outbound `From` while the address always stays your authenticated account address.
 - **Account activity** — `:activity` shows recent logins, SSH key changes, recovery-code actions, and settings updates for your account.
+- **Account deletion** — `:delete` permanently deletes a non-owner account after typing the username to confirm, removing its keys, mail, drafts, rules, recovery codes, and activity; the owner account is protected.
 - **Recovery** — `:recovery` generates eight one-time recovery codes (shown once, stored only as SHA-256 hashes). `ssh recover@shmail.vaultless.dev -p 2222` redeems one to enroll a new key. The owner can mint a one-time code for a locked-out user with `:recover <username>` and inspect accounts with `:users`.
 - **Owner tools** — `:invite` mints a single-use 15-minute invite code; `:recover`, `:users`, `:invite` are owner-only.
 
@@ -54,6 +55,7 @@ Type `:` in the inbox to open the command palette, or press `?` for the key map.
 | `:keys`, `:keys add`, `:keys remove <n>`, `:keys label <n> <name>` | Manage SSH keys |
 | `:settings` | Edit display name and mail signature |
 | `:activity` | Show recent account security activity |
+| `:delete` | Permanently delete your account (non-owner) |
 | `:recovery` | Generate one-time recovery codes |
 | `:recover <username>` | Mint a one-time recovery code for a user (owner) |
 | `:users` | List accounts, key counts, and recovery codes (owner) |

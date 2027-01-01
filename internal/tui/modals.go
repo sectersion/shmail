@@ -561,6 +561,17 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 		m.activity = labActivity()
 		m.activityLoaded = true
 		return m, nil
+	case "delete":
+		if m.liveInbox() && m.account.IsOwner {
+			m.cmdError = "the owner account can't be deleted from the TUI"
+			m.modal = modalCommand
+			return m, m.cmdInput.Focus()
+		}
+		m.modal = modalDeleteAccount
+		m.deleteBusy = false
+		m.deleteErr = ""
+		m.deleteInput.SetValue("")
+		return m, m.deleteInput.Focus()
 	case "users":
 		if m.liveInbox() {
 			if !m.account.IsOwner {

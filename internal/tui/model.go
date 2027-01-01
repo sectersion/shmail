@@ -44,6 +44,7 @@ const (
 	modalUsers
 	modalSettings
 	modalActivity
+	modalDeleteAccount
 )
 
 type focusKind int
@@ -119,6 +120,9 @@ type Model struct {
 	activity       []ActivityInfo
 	activityLoaded bool
 	activityErr    string
+	deleteInput    textinput.Model
+	deleteBusy     bool
+	deleteErr      string
 
 	inboxBackend   InboxBackend
 	compose        composeState
@@ -165,6 +169,7 @@ func NewLab() Model {
 		keyInput:     newInput(st, "ssh-ed25519 AAAA… comment", 4096),
 		settingsName: newInput(st, "e.g. Oliver Bigbee", 80),
 		settingsSig:  newInput(st, "e.g. sent from shmail", 500),
+		deleteInput:  newInput(st, "type your username to confirm", 30),
 		spinner:      sp,
 		uid:          100,
 	}
@@ -306,6 +311,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case activityLoadedMsg:
 		return m.finishActivityLoaded(msg)
 
+	case accountDeletedMsg:
+		return m.finishAccountDeleted(msg)
+
 	case recoverCheckedMsg:
 		cmd := m.finishRecoverCheck(msg)
 		return m, tea.Batch(cmd, clearScreenCmd())
@@ -377,6 +385,7 @@ func (m *Model) applyStylesToInputs() {
 	m.keyInput.SetStyles(st.Input)
 	m.settingsName.SetStyles(st.Input)
 	m.settingsSig.SetStyles(st.Input)
+	m.deleteInput.SetStyles(st.Input)
 	m.recover.username.SetStyles(st.Input)
 	m.recover.code.SetStyles(st.Input)
 }
@@ -551,6 +560,8 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.modal = modalNone
 		}
 		return m, nil
+	case modalDeleteAccount:
+		return m.updateDeleteAccountKey(msg)
 	case modalHelp, modalKeys, modalInvite, modalRaw, modalContacts, modalRules:
 		if k == "esc" || k == "?" || k == "q" || k == "enter" {
 			m.modal = modalNone
@@ -762,6 +773,8 @@ func (m Model) inboxView() string {
 		base = overlayCenter(base, m.settingsModalView(), m.width, m.height)
 	case modalActivity:
 		base = overlayCenter(base, m.activityModalView(), m.width, m.height)
+	case modalDeleteAccount:
+		base = overlayCenter(base, m.deleteAccountModalView(), m.width, m.height)
 	}
 
 	if m.toast != "" {

@@ -415,6 +415,42 @@ func TestBackendRecordsAccountActivity(t *testing.T) {
 	}
 }
 
+func TestBackendDeleteAccount(t *testing.T) {
+	_, st, b := newOutboundBackend(t, nil, "")
+	if err := b.DeleteAccount("oliver"); err == nil || !strings.Contains(err.Error(), "owner account") {
+		t.Fatalf("owner DeleteAccount = %v, want owner error", err)
+	}
+	if _, err := st.UserByUsername("oliver"); err != nil {
+		t.Fatalf("owner should remain: %v", err)
+	}
+
+	now := time.Now()
+	maya, err := st.CreateUser("maya", false, now)
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if err := st.AddKey(maya.ID, testKeyInput("SHA256:maya"), now); err != nil {
+		t.Fatalf("AddKey: %v", err)
+	}
+	mb := b
+	mb.user = maya
+	if err := mb.DeleteAccount("oliver"); err == nil || !strings.Contains(err.Error(), "username") {
+		t.Fatalf("wrong confirmation = %v, want username error", err)
+	}
+	if _, err := st.UserByUsername("maya"); err != nil {
+		t.Fatalf("maya should remain after wrong confirmation: %v", err)
+	}
+	if err := mb.DeleteAccount("Maya"); err != nil {
+		t.Fatalf("DeleteAccount: %v", err)
+	}
+	if _, err := st.UserByUsername("maya"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("maya after delete = %v, want ErrNotFound", err)
+	}
+	if _, err := st.UserByUsername("oliver"); err != nil {
+		t.Fatalf("owner after maya delete: %v", err)
+	}
+}
+
 func TestSessionRecordsLoginActivity(t *testing.T) {
 	cfg, st, addr := newTestServer(t)
 	signer, fp := newClientKey(t)

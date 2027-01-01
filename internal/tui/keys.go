@@ -86,6 +86,7 @@ var commands = []command{
 	{"users", "list accounts and keys (owner)"},
 	{"settings", "edit display name and mail signature"},
 	{"activity", "show account security activity"},
+	{"delete", "permanently delete your account"},
 	{"retry", "resend the failed message in this thread"},
 	{"invite", "mint a 15-minute invite code (owner)"},
 	{"reply-all", "reply to everyone on the selected thread"},

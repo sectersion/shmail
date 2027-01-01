@@ -114,6 +114,14 @@ func (m Model) handlePaste(msg tea.PasteMsg) (tea.Model, tea.Cmd) {
 		}
 		m.settingsErr = ""
 		return m, cmd
+	case modalDeleteAccount:
+		if m.deleteBusy {
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.deleteInput, cmd = m.deleteInput.Update(tea.PasteMsg{Content: pasteUsername(msg.Content)})
+		m.deleteErr = ""
+		return m, cmd
 	case modalCompose:
 		return m.updateComposePaste(msg)
 	}
@@ -726,6 +734,105 @@ func (m Model) usersModalView() string {
 	}
 	b.WriteString("\n")
 	b.WriteString(st.ModalHint.Render("esc close"))
+	return st.ModalBox.Width(w).Render(b.String())
+}
+
+// ---------- delete account ----------
+
+func (m Model) updateDeleteAccountKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.deleteBusy {
+		return m, nil
+	}
+	switch msg.String() {
+	case "esc":
+		m.modal = modalNone
+		m.deleteInput.Blur()
+		m.deleteErr = ""
+		return m, nil
+	case "enter":
+		return m.submitDeleteAccount()
+	}
+	var cmd tea.Cmd
+	m.deleteInput, cmd = m.deleteInput.Update(msg)
+	m.deleteErr = ""
+	return m, cmd
+}
+
+func (m Model) submitDeleteAccount() (tea.Model, tea.Cmd) {
+	confirm := strings.ToLower(strings.TrimSpace(m.deleteInput.Value()))
+	if confirm == "" {
+		m.deleteErr = "type your username to confirm"
+		return m, nil
+	}
+	if confirm != m.account.Username {
+		m.deleteErr = "that doesn't match — type " + m.account.Username + " to confirm"
+		return m, nil
+	}
+	if !m.liveInbox() {
+		m.modal = modalNone
+		m.deleteInput.Blur()
+		m.deleteInput.SetValue("")
+		m.deleteErr = ""
+		m.toastNow("Account deleted", false)
+		return m, m.toastCmd()
+	}
+	m.deleteBusy = true
+	m.deleteErr = ""
+	return m, m.deleteAccountCmd(confirm)
+}
+
+func (m Model) deleteAccountCmd(confirm string) tea.Cmd {
+	backend := m.inboxBackend
+	if backend == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		return accountDeletedMsg{err: backend.DeleteAccount(confirm)}
+	}
+}
+
+func (m Model) finishAccountDeleted(msg accountDeletedMsg) (tea.Model, tea.Cmd) {
+	m.deleteBusy = false
+	if msg.err != nil {
+		m.deleteErr = msg.err.Error()
+		return m, nil
+	}
+	m.modal = modalNone
+	m.deleteInput.Blur()
+	m.deleteInput.SetValue("")
+	m.deleteErr = ""
+	return m, tea.Quit
+}
+
+func (m Model) deleteAccountModalView() string {
+	st := m.styles
+	w := 74
+	if m.width-6 < w {
+		w = m.width - 6
+	}
+	if w < 30 {
+		w = 30
+	}
+	inner := w - 6
+
+	var b strings.Builder
+	b.WriteString(st.ModalTitle.Render("Delete account"))
+	b.WriteString("  " + st.Faint.Render("· permanent") + "\n\n")
+	b.WriteString(st.WarnBox.Width(inner).Render(
+		st.WarnText.Render("This permanently deletes @"+m.account.Username+" and all mail, SSH keys,\ndrafts, rules, recovery codes, and activity. It cannot be undone."),
+	) + "\n\n")
+	b.WriteString(st.FieldLabel.Render("type "+m.account.Username+" to confirm") + "\n")
+	m.deleteInput.SetWidth(inner)
+	b.WriteString(m.deleteInput.View() + "\n")
+	switch {
+	case m.deleteBusy:
+		b.WriteString(st.Dim.Render("deleting account…") + "\n")
+	case m.deleteErr != "":
+		b.WriteString(st.ErrorText.Width(inner).Render("! "+m.deleteErr) + "\n")
+	default:
+		b.WriteString("\n")
+	}
+	b.WriteString(st.ModalHint.Render("enter delete account · esc cancel"))
 	return st.ModalBox.Width(w).Render(b.String())
 }
 

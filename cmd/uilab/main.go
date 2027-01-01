@@ -21,7 +21,7 @@ import (
 )
 
 var states = []string{
-	"inbox", "preview", "help", "keys", "keys-add", "recovery", "users", "settings", "activity",
+	"inbox", "preview", "help", "keys", "keys-add", "recovery", "users", "settings", "activity", "delete",
 	"invite", "command", "compose", "reply", "search", "disconnected",
 	"register", "register-user", "register-done",
 }
@@ -104,6 +104,8 @@ func stateKeys(state string) []string {
 		return []string{":", "s", "e", "t", "t", "i", "n", "g", "s", "enter"}
 	case "activity":
 		return []string{":", "a", "c", "t", "i", "v", "i", "t", "y", "enter"}
+	case "delete":
+		return []string{":", "d", "e", "l", "e", "t", "e", "enter"}
 	case "invite":
 		return []string{":", "i", "n", "v", "i", "t", "e", "enter"}
 	case "command":

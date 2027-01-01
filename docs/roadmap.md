@@ -109,6 +109,7 @@ padding needed.
 - [x] One-time recovery codes: hashed at rest, `:recovery`, `recover@` wizard, owner `:recover <username>` and `:users`.
 - [x] `:settings` account profile: display name and mail signature applied to outbound mail, sanitized server-side.
 - [x] `:activity` account security log: logins, key changes, recovery actions, settings updates (per-user SQLite events).
+- [x] `:delete` non-owner account deletion with typed confirmation, full cascade, consumed-invite preservation, and owner protection.
 - [x] Real-TUI screenshots + `vhs` GIF; README as the landing page (try command first, setup, architecture, "no password reset" honesty).
 - [ ] Clanker submission with live link + repo.
 - Done when: repo public with clean commits, CI green, README + GIF done, submission sent.

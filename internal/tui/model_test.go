@@ -397,7 +397,7 @@ func TestDisconnectedAnyKeyReconnects(t *testing.T) {
 func TestLayoutFitsAllStates(t *testing.T) {
 	sizes := [][2]int{{140, 40}, {120, 34}, {100, 30}, {80, 24}, {68, 22}, {60, 20}}
 	names := []string{
-		"inbox", "preview", "help", "keys", "keys-add", "recovery", "users", "settings", "activity",
+		"inbox", "preview", "help", "keys", "keys-add", "recovery", "users", "settings", "activity", "delete",
 		"invite", "command", "compose", "reply", "search", "disconnected",
 		"raw", "contacts", "drafts", "rules", "register", "register-user",
 		"register-done", "toast",
@@ -646,6 +646,8 @@ func buildState(t *testing.T, m Model, name string) Model {
 		m, _ = press(t, m, ":", "s", "e", "t", "t", "i", "n", "g", "s", "enter")
 	case "activity":
 		m, _ = press(t, m, ":", "a", "c", "t", "i", "v", "i", "t", "y", "enter")
+	case "delete":
+		m, _ = press(t, m, ":", "d", "e", "l", "e", "t", "e", "enter")
 	case "raw":
 		m, _ = press(t, m, ":", "r", "a", "w", "enter")
 	case "contacts":

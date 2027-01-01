@@ -27,14 +27,15 @@ func checkInviteRow(q queryRower, code string, now time.Time) (createdBy int64, 
 	var (
 		expires int64
 		usedBy  sql.NullInt64
+		usedAt  sql.NullInt64
 		isOwner int
 	)
 	err = q.QueryRow(
-		`SELECT i.created_by, i.expires_at, i.used_by, u.is_owner
+		`SELECT i.created_by, i.expires_at, i.used_by, i.used_at, u.is_owner
 		 FROM invites i JOIN users u ON u.id = i.created_by
 		 WHERE i.code = ?`,
 		code,
-	).Scan(&createdBy, &expires, &usedBy, &isOwner)
+	).Scan(&createdBy, &expires, &usedBy, &usedAt, &isOwner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrInviteNotFound
 	}
@@ -42,7 +43,7 @@ func checkInviteRow(q queryRower, code string, now time.Time) (createdBy int64, 
 		return 0, fmt.Errorf("lookup invite: %w", err)
 	}
 	switch {
-	case usedBy.Valid:
+	case usedBy.Valid || usedAt.Valid:
 		return 0, ErrInviteUsed
 	case now.Unix() >= expires:
 		return 0, ErrInviteExpired

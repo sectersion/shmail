@@ -45,6 +45,8 @@ type fakeInboxBackend struct {
 	activity           []ActivityInfo
 	activityErr        error
 	activityCalls      int
+	deleteCalls        []string
+	deleteErr          error
 	lastAddedKeyResult SSHKeyInfo
 
 	sendErr      error
@@ -381,6 +383,11 @@ func (f *fakeInboxBackend) Activity() ([]ActivityInfo, error) {
 		return nil, f.activityErr
 	}
 	return append([]ActivityInfo(nil), f.activity...), nil
+}
+
+func (f *fakeInboxBackend) DeleteAccount(confirm string) error {
+	f.deleteCalls = append(f.deleteCalls, confirm)
+	return f.deleteErr
 }
 
 func liveThreads() []Thread {
