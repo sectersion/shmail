@@ -66,8 +66,8 @@ If the run has more time, continue with the **Deep projects** below in priority 
 
 ### SSH-native / unconventional
 
-- [ ] **`ssh status@`** — 1 h. Read-only health/mailbox summary/send budget over SSH; key auth policy explicit.
-- [ ] **`ssh help@`** — 45 min. Interactive/manual-style command reference over SSH.
+- [x] **`ssh status@`** — 1 h. Read-only health/mailbox summary/send budget over SSH; key auth policy explicit.
+- [x] **`ssh help@`** — 45 min. Interactive/manual-style command reference over SSH.
 - [ ] **SSH command-mode chat** — 1.5 h. `chat list/send/log/who` with JSON; shares chat backend.
 - [ ] **`ssh finger@`/`whois@`** — 1 h. Public-safe user/channel presence directory with privacy settings.
 - [ ] **Guest/read-only demo access** — 3–4 h + product decision. Needed for Clanker tryability, but must not bypass invite/single-use rules; requires Oliver approval and a documented security model.

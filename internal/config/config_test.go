@@ -102,6 +102,8 @@ func TestLoadInvalid(t *testing.T) {
 		{"bad owner chars", map[string]string{"SHMAIL_OWNER": "oliver!"}, "SHMAIL_OWNER"},
 		{"reserved owner register", map[string]string{"SHMAIL_OWNER": "register"}, "SHMAIL_OWNER"},
 		{"reserved owner recover", map[string]string{"SHMAIL_OWNER": "recover"}, "SHMAIL_OWNER"},
+		{"reserved owner status", map[string]string{"SHMAIL_OWNER": "status"}, "SHMAIL_OWNER"},
+		{"reserved owner help", map[string]string{"SHMAIL_OWNER": "help"}, "SHMAIL_OWNER"},
 		{"bad ssh addr", map[string]string{"SHMAIL_SSH_ADDR": "2222"}, "SHMAIL_SSH_ADDR"},
 		{"bad ssh port", map[string]string{"SHMAIL_SSH_ADDR": ":99999"}, "SHMAIL_SSH_ADDR"},
 		{"bad http addr", map[string]string{"SHMAIL_HTTP_ADDR": "localhost"}, "SHMAIL_HTTP_ADDR"},

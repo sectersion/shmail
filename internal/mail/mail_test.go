@@ -27,7 +27,7 @@ func TestUsername(t *testing.T) {
 		}
 	}
 
-	reserved := []string{"register", "admin", "postmaster", "abuse", "root", "mail", "support", "noreply", "no-reply", "www", "api", "Register", " ADMIN "}
+	reserved := []string{"register", "recover", "who", "status", "help", "admin", "postmaster", "abuse", "root", "mail", "support", "noreply", "no-reply", "www", "api", "Register", " ADMIN "}
 	for _, name := range reserved {
 		err := ValidateUsername(name)
 		if !errors.Is(err, ErrUsernameReserved) {

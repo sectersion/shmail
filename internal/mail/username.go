@@ -31,6 +31,8 @@ var reservedUsernames = map[string]struct{}{
 	"register":   {},
 	"recover":    {},
 	"who":        {},
+	"status":     {},
+	"help":       {},
 	"admin":      {},
 	"postmaster": {},
 	"abuse":      {},

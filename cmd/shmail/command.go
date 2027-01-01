@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"charm.land/ssh"
+	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/sectersion/shmail/internal/config"
 	"github.com/sectersion/shmail/internal/mail"
@@ -33,6 +34,8 @@ usage:
   ssh <user>@shmail.vaultless.dev -p 2222 "rules [--json]"
   ssh <user>@shmail.vaultless.dev -p 2222 "retry <message-id>"
   ssh <user>@shmail.vaultless.dev -p 2222 "chat list|send|log|who|export ... [--json]"
+  ssh status@shmail.vaultless.dev -p 2222 [--json]
+  ssh help@shmail.vaultless.dev -p 2222
 
 search   list matching threads with their ids
 read     print one thread's messages
@@ -45,6 +48,8 @@ rules    show allowlist and blocklist entries
 retry    resend a failed outbound message
 chat     list/send/log/who/export chat channels and DMs (see chat help)
 who      list who is online right now (also: ssh who@shmail.vaultless.dev -p 2222)
+status@  read-only service status and send budget (enrolled keys also see mailbox summary)
+help@    how to reach shmail over SSH and command mode
 `
 
 // runCommand serves non-interactive SSH commands after public-key auth.
@@ -58,6 +63,22 @@ func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 			return
 		}
 		commandFail(s, fmt.Errorf("unknown command %q — try 'who'", args[0]))
+		return
+	}
+	if s.User() == sshserver.HelpUser {
+		if err := runHelpUserCommand(s, cfg); err != nil {
+			commandFail(s, err)
+		}
+		return
+	}
+	if s.User() == sshserver.StatusUser {
+		fp := ""
+		if key := s.PublicKey(); key != nil {
+			fp = gossh.FingerprintSHA256(key)
+		}
+		if err := runStatusUserCommand(s, st, cfg, activePresence, fp, args); err != nil {
+			commandFail(s, err)
+		}
 		return
 	}
 	if len(args) == 0 {

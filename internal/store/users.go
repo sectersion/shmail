@@ -89,6 +89,25 @@ func (s *Store) UserByUsername(username string) (User, error) {
 	return u, nil
 }
 
+// UserByKeyFingerprint looks up the account that owns an enrolled public key.
+// It returns ErrNotFound when no account has that fingerprint.
+func (s *Store) UserByKeyFingerprint(fingerprint string) (User, error) {
+	fingerprint = strings.TrimSpace(fingerprint)
+	if fingerprint == "" {
+		return User{}, ErrNotFound
+	}
+	u, err := scanUser(s.db.QueryRow(
+		`SELECT u.id, u.username, u.is_owner, u.created_at FROM users u
+		 JOIN ssh_keys k ON k.user_id = u.id WHERE k.fingerprint = ? ORDER BY k.id LIMIT 1`, fingerprint))
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("lookup user by key: %w", err)
+	}
+	return u, nil
+}
+
 // UsernameTaken reports whether the username is already registered.
 func (s *Store) UsernameTaken(username string) (bool, error) {
 	var n int
