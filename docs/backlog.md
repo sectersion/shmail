@@ -46,7 +46,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 - [x] **Mbox import** — 3–4 h. `ssh ... "import"` reads mbox from stdin, parses headers/body, dedupes by Message-ID, threads, sanitizes; fixture tests.
 - [ ] **Message raw/copy polish** — 45 min. Toggle raw/pretty, copy-friendly headers, width-safe rendering.
 - [x] **Account sessions/devices** — 2–3 h. `:sessions` lists active SSH sessions and recent key usage; revoke/refresh semantics where possible; tests.
-- [ ] **Activity filters/search** — 1 h. Filter `:activity` by event type/date/query; tests.
+- [x] **Activity filters/search** — 1 h. Filter `:activity` by event type/date/query; tests.
 - [ ] **Terminal notifications** — 1 h. Bell/title unread counts for mail/mentions; opt-out setting in `:settings`.
 - [ ] **OSC 8 hyperlinks** — 45 min. Clickable links in preview/chat where terminal supports OSC 8; fallback underline; tests for escaping.
 - [ ] **Attachment research spike only** — 1–2 h. Document MIME/Resend attachment limits and a design; do not build attachments UI unless rules change.

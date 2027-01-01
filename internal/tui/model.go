@@ -158,6 +158,7 @@ type Model struct {
 	activity       []ActivityInfo
 	activityLoaded bool
 	activityErr    string
+	activityFilter string
 	deleteInput    textinput.Model
 	deleteBusy     bool
 	deleteErr      string
@@ -747,10 +748,7 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case modalSettings:
 		return m.updateSettingsKey(msg)
 	case modalActivity:
-		if k == "esc" || k == "?" || k == "q" || k == "enter" {
-			m.modal = modalNone
-		}
-		return m, nil
+		return m.updateActivityKey(msg)
 	case modalDeleteAccount:
 		return m.updateDeleteAccountKey(msg)
 	case modalSavedSearches:

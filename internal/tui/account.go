@@ -962,6 +962,28 @@ func activityKindLabel(kind string) string {
 	}
 }
 
+func (m Model) updateActivityKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc", "?", "q", "enter":
+		m.modal = modalNone
+	case "/":
+		m.modal = modalCommand
+		m.cmdError = ""
+		m.cmdSel = 0
+		value := "activity"
+		if m.activityFilter != "" {
+			value += " " + m.activityFilter
+		}
+		m.cmdInput.SetValue(value)
+		m.cmdInput.CursorEnd()
+		m.cmdHistIdx = len(m.cmdHistory)
+		return m, m.cmdInput.Focus()
+	case "c", "x":
+		m.activityFilter = ""
+	}
+	return m, nil
+}
+
 func (m Model) activityModalView() string {
 	st := m.styles
 	w := 78
@@ -979,7 +1001,12 @@ func (m Model) activityModalView() string {
 
 	var b strings.Builder
 	b.WriteString(st.ModalTitle.Render("Account activity"))
-	b.WriteString("  " + st.Dim.Render("· "+m.account.Email) + "\n\n")
+	subtitle := "· " + m.account.Email
+	if m.activityFilter != "" {
+		subtitle += " · filter: " + m.activityFilter
+	}
+	b.WriteString("  " + st.Dim.Render(subtitle) + "\n\n")
+	events := filterActivity(m.activity, m.activityFilter)
 	switch {
 	case m.liveInbox() && !m.activityLoaded && m.activityErr == "":
 		b.WriteString(st.Dim.Render("loading activity…"))
@@ -987,10 +1014,12 @@ func (m Model) activityModalView() string {
 		b.WriteString(st.ErrorText.Width(inner).Render("! " + m.activityErr))
 	case len(m.activity) == 0:
 		b.WriteString(st.Dim.Render("No account activity yet."))
+	case len(events) == 0:
+		b.WriteString(st.Dim.Render("No activity matches “" + m.activityFilter + "” — press c to clear."))
 	default:
-		for i, e := range m.activity {
+		for i, e := range events {
 			if i >= maxEvents {
-				b.WriteString(st.Dim.Render(fmt.Sprintf("… and %d more", len(m.activity)-maxEvents)) + "\n")
+				b.WriteString(st.Dim.Render(fmt.Sprintf("… and %d more", len(events)-maxEvents)) + "\n")
 				break
 			}
 			when := e.At.In(m.location()).Format("Jan 2, 2006 · 15:04")
@@ -1010,7 +1039,11 @@ func (m Model) activityModalView() string {
 		}
 	}
 	b.WriteString("\n")
-	b.WriteString(st.ModalHint.Render("esc close"))
+	hint := "esc close · / filter · kind:, actor:, since:, before:"
+	if m.activityFilter != "" {
+		hint = "/ edit filter · c clear · esc close"
+	}
+	b.WriteString(st.ModalHint.Render(hint))
 	return st.ModalBox.Width(w).Render(b.String())
 }
 

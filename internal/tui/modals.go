@@ -737,6 +737,7 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 	case "settings":
 		return m.openSettings()
 	case "activity":
+		m.activityFilter = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), fields[0]))
 		m.modal = modalActivity
 		m.activityLoaded = false
 		m.activityErr = ""
