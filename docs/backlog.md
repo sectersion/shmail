@@ -42,7 +42,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 - [x] **Compose templates/snippets** — 1.5 h. `:templates` list/add/delete; insert into compose; sanitize; tests.
 - [x] **Draft history/versioning** — 1.5–2 h. Keep previous draft snapshots on save, restore/delete; schema + tests.
 - [x] **Rules management modal** — 1.5–2 h. View/add/remove allow/block entries without remembering commands; validation; tests.
-- [ ] **Spam quarantine review** — 2–3 h. Digest/list of spam, release/delete, train ham/spam from TUI; tests.
+- [x] **Spam quarantine review** — 2–3 h. Digest/list of spam, release/delete, train ham/spam from TUI; tests.
 - [x] **Mbox import** — 3–4 h. `ssh ... "import"` reads mbox from stdin, parses headers/body, dedupes by Message-ID, threads, sanitizes; fixture tests.
 - [ ] **Message raw/copy polish** — 45 min. Toggle raw/pretty, copy-friendly headers, width-safe rendering.
 - [x] **Account sessions/devices** — 2–3 h. `:sessions` lists active SSH sessions and recent key usage; revoke/refresh semantics where possible; tests.

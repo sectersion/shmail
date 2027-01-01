@@ -72,6 +72,8 @@ type InboxBackend interface {
 	SpamCount() (int, error)
 	// Rules returns the account's allowlist and blocklist entries.
 	Rules() (allowed, blocked []string, err error)
+	// DeleteThread permanently deletes a conversation owned by the account.
+	DeleteThread(id string) error
 }
 
 // SearchStore persists recent search queries and named saved searches for an
@@ -346,6 +348,16 @@ type spamResultMsg struct {
 	id   string
 	spam bool
 	err  error
+}
+
+type spamTrainedMsg struct {
+	id  string
+	err error
+}
+
+type threadDeletedMsg struct {
+	id  string
+	err error
 }
 
 type allowResultMsg struct {
@@ -727,6 +739,7 @@ func (m Model) finishSpamResult(msg spamResultMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) toggleSpamView() (tea.Model, tea.Cmd) {
 	m.spamView = !m.spamView
+	m.spamDeleteID = ""
 	m.selected = 0
 	m.previewFor = ""
 	m.clampSelection()
@@ -743,6 +756,7 @@ func (m Model) toggleSpamView() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) markSelectedSpam(spam bool) (tea.Model, tea.Cmd) {
+	m.spamDeleteID = ""
 	i := m.selectedThreadIdx()
 	if i < 0 {
 		m.toastNow("No conversation selected", true)
@@ -960,6 +974,111 @@ func (m Model) finishBlockResult(msg blockResultMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.toastCmd(), m.loadRulesCmd())
 	}
 	return m, m.toastCmd()
+}
+
+func (m Model) trainSpamCmd(id string) tea.Cmd {
+	backend := m.inboxBackend
+	if backend == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		return spamTrainedMsg{id: id, err: backend.SetThreadSpam(id, true)}
+	}
+}
+
+func (m Model) trainSelectedSpam() (tea.Model, tea.Cmd) {
+	i := m.selectedThreadIdx()
+	if i < 0 {
+		m.toastNow("No spam conversation selected", true)
+		return m, m.toastCmd()
+	}
+	t := m.threads[i]
+	if !t.IsSpam {
+		m.toastNow("Only spam conversations can be trained as spam", true)
+		return m, m.toastCmd()
+	}
+	if !m.liveInbox() {
+		m.toastNow("Trained classifier on this spam", false)
+		return m, m.toastCmd()
+	}
+	return m, m.trainSpamCmd(t.ID)
+}
+
+func (m Model) finishSpamTrained(msg spamTrainedMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.toastNow(msg.err.Error(), true)
+		return m, m.toastCmd()
+	}
+	m.toastNow("Trained classifier on this spam", false)
+	return m, m.toastCmd()
+}
+
+func (m Model) deleteThreadCmd(id string) tea.Cmd {
+	backend := m.inboxBackend
+	if backend == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		return threadDeletedMsg{id: id, err: backend.DeleteThread(id)}
+	}
+}
+
+func (m Model) deleteSelectedSpam() (tea.Model, tea.Cmd) {
+	i := m.selectedThreadIdx()
+	if i < 0 {
+		m.toastNow("No spam conversation selected", true)
+		return m, m.toastCmd()
+	}
+	t := m.threads[i]
+	if !t.IsSpam {
+		m.toastNow("Only spam conversations can be deleted here", true)
+		return m, m.toastCmd()
+	}
+	if m.spamDeleteID != t.ID {
+		m.spamDeleteID = t.ID
+		m.toastNow("Press d again to permanently delete this spam", false)
+		return m, m.toastCmd()
+	}
+	m.spamDeleteID = ""
+	if !m.liveInbox() {
+		out := m.threads[:0]
+		for _, th := range m.threads {
+			if th.ID != t.ID {
+				out = append(out, th)
+			}
+		}
+		m.threads = out
+		if m.spamCount > 0 {
+			m.spamCount--
+		}
+		m.selected = 0
+		m.clampSelection()
+		m.previewFor = ""
+		m.refreshPreview()
+		m.toastNow("Deleted spam conversation", false)
+		return m, m.toastCmd()
+	}
+	return m, m.deleteThreadCmd(t.ID)
+}
+
+func (m Model) finishThreadDeleted(msg threadDeletedMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.toastNow(msg.err.Error(), true)
+		return m, m.toastCmd()
+	}
+	out := m.threads[:0]
+	for _, th := range m.threads {
+		if th.ID != msg.id {
+			out = append(out, th)
+		}
+	}
+	m.threads = out
+	m.spamDeleteID = ""
+	m.clampSelection()
+	m.previewFor = ""
+	m.refreshPreview()
+	m.toastNow("Deleted spam conversation", false)
+	return m, tea.Batch(m.reloadThreadsCmd(m.query), m.loadSpamCountCmd(), m.toastCmd())
 }
 
 // retryMailCmd retries a failed message from the command palette.

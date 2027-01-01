@@ -80,6 +80,7 @@ type Model struct {
 	selectNewest bool
 	query        string
 	spamView     bool
+	spamDeleteID string
 	spamCount    int
 	showQuotes   bool
 
@@ -446,6 +447,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case spamResultMsg:
 		return m.finishSpamResult(msg)
 
+	case spamTrainedMsg:
+		return m.finishSpamTrained(msg)
+
+	case threadDeletedMsg:
+		return m.finishThreadDeleted(msg)
+
 	case allowResultMsg:
 		return m.finishAllowResult(msg)
 
@@ -785,6 +792,19 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.updateComposeKey(msg)
 	case modalCommand:
 		return m.updateCommandKey(msg)
+	}
+
+	if m.spamView && m.focus == focusList {
+		switch k {
+		case "r":
+			m.spamDeleteID = ""
+			return m.markSelectedSpam(false)
+		case "s":
+			m.spamDeleteID = ""
+			return m.trainSelectedSpam()
+		case "d":
+			return m.deleteSelectedSpam()
+		}
 	}
 
 	if m.searching {
@@ -1346,6 +1366,9 @@ func (m Model) bottomView() string {
 			bindings = m.keys.PreviewHelp()
 		}
 		left = m.help.ShortHelpView(bindings)
+		if m.spamView {
+			right = st.Faint.Render("r restore · d delete · s train spam")
+		}
 	}
 	inner := m.width - 2
 	if inner < 1 {

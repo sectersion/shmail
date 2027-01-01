@@ -662,6 +662,21 @@ func (b inboxBackend) SetThreadSpam(id string, isSpam bool) error {
 	return nil
 }
 
+// DeleteThread permanently deletes a conversation owned by the user.
+func (b inboxBackend) DeleteThread(id string) error {
+	threadID, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return errors.New("that conversation is gone — try :refresh")
+	}
+	if err := b.st.DeleteThread(b.user.ID, threadID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errors.New("that conversation is already gone")
+		}
+		return errors.New("couldn't delete that conversation — try again")
+	}
+	return nil
+}
+
 // AllowSender adds or removes an address or domain from the user's allowlist.
 func (b inboxBackend) AllowSender(addr string, allow bool) error {
 	if allow {

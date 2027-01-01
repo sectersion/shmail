@@ -171,3 +171,44 @@ func TestSpamThreadsHiddenAndSearchable(t *testing.T) {
 		t.Fatalf("SetThreadSpam missing = %v, want ErrNotFound", err)
 	}
 }
+
+func TestDeleteThreadRemovesMessagesAndSearchIndex(t *testing.T) {
+	s := openTestStore(t)
+	oliver := insertUser(t, s.DB(), "oliver", true)
+	maya := insertUser(t, s.DB(), "maya", false)
+	now := time.Unix(1700000000, 0).UTC()
+
+	_, th, err := s.InsertInbound(InboundRequest{
+		UserID: oliver, ResendID: "in_del", FromName: "Winner", FromAddr: "spam@evil.example",
+		ToAddrs: []string{"oliver@x.dev"}, Subject: "claim your prize", BodyText: "unique-deletable-token",
+		ReceivedAt: now, IsSpam: true, SpamScore: 80,
+	})
+	if err != nil {
+		t.Fatalf("InsertInbound: %v", err)
+	}
+	if _, _, err := s.InsertInbound(InboundRequest{
+		UserID: oliver, ResendID: "in_keep", FromName: "Maya", FromAddr: "maya@chen.dev",
+		ToAddrs: []string{"oliver@x.dev"}, Subject: "keep me", BodyText: "keep-token", ReceivedAt: now,
+	}); err != nil {
+		t.Fatalf("InsertInbound keep: %v", err)
+	}
+	if err := s.DeleteThread(maya, th.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteThread other user = %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteThread(oliver, th.ID); err != nil {
+		t.Fatalf("DeleteThread: %v", err)
+	}
+	if err := s.DeleteThread(oliver, th.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteThread again = %v, want ErrNotFound", err)
+	}
+	msgs, err := s.ListThreadMessages(oliver, th.ID)
+	if len(msgs) != 0 || (err != nil && !errors.Is(err, ErrNotFound)) {
+		t.Fatalf("messages after delete = %+v, %v", msgs, err)
+	}
+	if got, err := s.SearchThreads(oliver, "unique-deletable-token"); err != nil || len(got) != 0 {
+		t.Fatalf("FTS search after delete = %+v, %v", got, err)
+	}
+	if got, err := s.SearchThreads(oliver, "keep-token"); err != nil || len(got) != 1 {
+		t.Fatalf("FTS search keep = %+v, %v", got, err)
+	}
+}

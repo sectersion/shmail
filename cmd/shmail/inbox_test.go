@@ -478,6 +478,18 @@ func TestSpamBackendCommands(t *testing.T) {
 	if err := b.SetThreadSpam("9999", true); err == nil || !strings.Contains(err.Error(), "gone") {
 		t.Fatalf("missing thread error = %v", err)
 	}
+	if err := b.DeleteThread("nope"); err == nil || !strings.Contains(err.Error(), "gone") {
+		t.Fatalf("invalid delete id error = %v", err)
+	}
+	if err := b.DeleteThread(id); err != nil {
+		t.Fatalf("DeleteThread: %v", err)
+	}
+	if spamThreads, err := b.LoadThreads("is:spam"); err != nil || len(spamThreads) != 0 {
+		t.Fatalf("spam threads after delete = %+v, %v", spamThreads, err)
+	}
+	if err := b.DeleteThread(id); err == nil || !strings.Contains(err.Error(), "already gone") {
+		t.Fatalf("DeleteThread missing error = %v", err)
+	}
 
 	if err := b.AllowSender("Maya@Chen.dev", true); err != nil {
 		t.Fatalf("AllowSender: %v", err)

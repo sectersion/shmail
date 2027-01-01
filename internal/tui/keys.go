@@ -101,7 +101,7 @@ var commands = []command{
 	{"block", "block selected sender"},
 	{"unblock", "unblock selected sender"},
 	{"spam", "mark conversation as spam"},
-	{"spam-view", "show or hide spam filter"},
+	{"spam-view", "open spam review (restore/delete/train)"},
 	{"not-spam", "restore spam to inbox"},
 	{"allow", "allow selected sender"},
 	{"unallow", "remove sender from allowlist"},

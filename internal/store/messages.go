@@ -437,6 +437,35 @@ func (s *Store) SetThreadSpam(userID, threadID int64, spam bool) error {
 	return nil
 }
 
+// DeleteThread permanently deletes a user's thread and its messages. Message
+// rows are removed first so the FTS delete triggers stay in sync; it returns
+// ErrNotFound when the thread is not owned by userID.
+func (s *Store) DeleteThread(userID, threadID int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin delete thread: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`DELETE FROM messages WHERE thread_id = ? AND user_id = ?`, threadID, userID); err != nil {
+		return fmt.Errorf("delete thread messages: %w", err)
+	}
+	res, err := tx.Exec(`DELETE FROM threads WHERE id = ? AND user_id = ?`, threadID, userID)
+	if err != nil {
+		return fmt.Errorf("delete thread: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("delete thread: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete thread: %w", err)
+	}
+	return nil
+}
+
 // MarkThreadRead clears a thread's unread count. It returns ErrNotFound when
 // the thread is not owned by userID.
 func (s *Store) MarkThreadRead(userID, threadID int64) error {

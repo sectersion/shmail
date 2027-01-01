@@ -74,14 +74,16 @@ type fakeInboxBackend struct {
 	draftErr     error
 	nextDraftID  int
 
-	spamCalls  []string
-	spamErr    error
-	allowCalls []string
-	allowErr   error
-	spamCount  int
-	rulesAllow []string
-	rulesBlock []string
-	rulesErr   error
+	spamCalls         []string
+	spamErr           error
+	threadDeleteCalls []string
+	threadDeleteErr   error
+	allowCalls        []string
+	allowErr          error
+	spamCount         int
+	rulesAllow        []string
+	rulesBlock        []string
+	rulesErr          error
 
 	searchHistory    []string
 	savedSearches    []SavedSearchInfo
@@ -222,6 +224,20 @@ func (f *fakeInboxBackend) SetThreadSpam(id string, spam bool) error {
 	for i := range f.threads {
 		if f.threads[i].ID == id {
 			f.threads[i].IsSpam = spam
+		}
+	}
+	return nil
+}
+
+func (f *fakeInboxBackend) DeleteThread(id string) error {
+	f.threadDeleteCalls = append(f.threadDeleteCalls, id)
+	if f.threadDeleteErr != nil {
+		return f.threadDeleteErr
+	}
+	for i, th := range f.threads {
+		if th.ID == id {
+			f.threads = append(f.threads[:i], f.threads[i+1:]...)
+			break
 		}
 	}
 	return nil
