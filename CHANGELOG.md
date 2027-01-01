@@ -51,4 +51,6 @@ All notable changes to shmail. The project is deployed continuously to Hack Club
 
 ### Documentation
 - `docs/plan.md`, `docs/architecture.md`, `docs/roadmap.md`, `docs/backlog.md`, `docs/runbook.md`, `docs/clanker-submission.md`, and the README are kept in sync with shipped behavior and migration count (25).
+- `docs/attachments-spike.md` records Resend/MIME attachment limits and a future SSH-stream design; attachments UI remains deferred.
 - Local gitignored `design/*.html` mockups remain the visual reference and are never committed.
+- Chat media: `docs/demo-chat.gif` recorded with VHS from `docs/demo-chat.tape`, plus `docs/screenshots/chat.png`; README and Clanker submission packet link both.

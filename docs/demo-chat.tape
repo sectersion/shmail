@@ -1,7 +1,7 @@
 Output docs/demo-chat.gif
 Set FontSize 14
-Set Width 120
-Set Height 34
+Set Width 1200
+Set Height 700
 Set TypingSpeed 35ms
 Set Theme "Dracula"
 Type "go run ./cmd/uilab -state chat"
@@ -16,10 +16,10 @@ Sleep 2s
 Type "/info"
 Enter
 Sleep 2s
-Key Escape
+Escape
 Sleep 500ms
 Type "/export"
 Enter
 Sleep 2s
-Key Ctrl+C
+Ctrl+C
 Sleep 500ms

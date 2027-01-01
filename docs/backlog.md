@@ -49,7 +49,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 - [x] **Activity filters/search** — 1 h. Filter `:activity` by event type/date/query; tests.
 - [x] **Terminal notifications** — 1 h. Bell/title unread counts for mail/mentions; opt-out setting in `:settings`.
 - [x] **OSC 8 hyperlinks** — 45 min. Clickable links in preview/chat where terminal supports OSC 8; fallback underline; tests for escaping.
-- [ ] **Attachment research spike only** — 1–2 h. Document MIME/Resend attachment limits and a design; do not build attachments UI unless rules change.
+- [x] **Attachment research spike only** — 1–2 h. Document MIME/Resend attachment limits and a design; do not build attachments UI unless rules change. Shipped: [docs/attachments-spike.md](attachments-spike.md) documents Resend send/receive limits, MIME behavior, content-addressed storage, inbound download worker, SSH-stream upload phases, quotas, security, and open decisions; no attachments code or UI was added.
 
 ### Reliability / security / ops
 
@@ -75,7 +75,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 
 ### Ship / demo / docs
 
-- [ ] **Chat screenshots + GIF** — 1 h. Use `cmd/uilab` or live demo data; add chat states to uilab.
+- [x] **Chat screenshots + GIF** — 1 h. Use `cmd/uilab` or live demo data; add chat states to uilab. Shipped: [docs/demo-chat.gif](demo-chat.gif) recorded with VHS from `cmd/uilab -state chat` (tape in [docs/demo-chat.tape](demo-chat.tape)), and [docs/screenshots/chat.png](screenshots/chat.png).
 - [x] **README + Clanker packet refresh** — 1 h. Document chat, command mode, FTS search, mbox export, demo links, invite caveat.
 - [x] **CHANGELOG/release notes** — 45 min. Human-readable per-commit/release summary. Shipped: [CHANGELOG.md](../CHANGELOG.md) covering mail, chat, accounts, endpoints, operations, and docs.
 - [x] **Accessibility/theme contrast pass** — 1 h. Check dark/light palette, small terminals, color-only signals. Shipped: refined dark/light palette to WCAG AA, contrast tests for text/selected/borders/code/logo, `!` prefixes on all error lines, chat/audit layout tests across 60×20–140×40, and non-color cue tests.

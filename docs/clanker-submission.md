@@ -45,7 +45,9 @@ Go + Charm v2 (`wish/v2`, `ssh`, `bubbletea/v2`, `bubbles/v2`, `lipgloss/v2`), p
 - Demo GIF: `docs/demo.gif`
 - Inbox screenshot: `docs/screenshots/inbox.png`
 - Settings screenshot: `docs/screenshots/settings.png`
-- Chat demo: `go run ./cmd/uilab -state chat` (also `chat-info`, `chat-directory`, `chat-search`, `chat-export`; VHS tape in `docs/demo-chat.tape`)
+- Chat screenshot: `docs/screenshots/chat.png`
+- Chat GIF: `docs/demo-chat.gif` (recorded with VHS from `docs/demo-chat.tape`)
+- Chat demo: `go run ./cmd/uilab -state chat` (also `chat-info`, `chat-directory`, `chat-search`, `chat-export`)
 - Public try commands: `ssh who@shmail.vaultless.dev -p 2222`, `ssh help@shmail.vaultless.dev -p 2222`, `ssh status@shmail.vaultless.dev -p 2222`
 
 ## Submission checklist

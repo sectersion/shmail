@@ -17,7 +17,7 @@ shmail runs on [Hack Club Nest](https://hackclub.com/nest/), so SSH uses port `2
 
 ![shmail demo — inbox, reply, recovery codes, settings, compose](docs/demo.gif)
 
-Screenshots from the real Bubble Tea TUI over local demo data (`go run ./cmd/uilab`): [inbox](docs/screenshots/inbox.png) · [reply](docs/screenshots/reply.png) · [recovery codes](docs/screenshots/recovery.png) · [settings](docs/screenshots/settings.png) · [activity](docs/screenshots/activity.png) · [delete account](docs/screenshots/delete.png) · [compose](docs/screenshots/compose.png).
+Screenshots from the real Bubble Tea TUI over local demo data (`go run ./cmd/uilab`): [inbox](docs/screenshots/inbox.png) · [reply](docs/screenshots/reply.png) · [recovery codes](docs/screenshots/recovery.png) · [settings](docs/screenshots/settings.png) · [activity](docs/screenshots/activity.png) · [delete account](docs/screenshots/delete.png) · [compose](docs/screenshots/compose.png) · [chat](docs/screenshots/chat.png). A chat walkthrough GIF lives at [docs/demo-chat.gif](docs/demo-chat.gif).
 
 ## What you can do
 
@@ -195,6 +195,7 @@ Configuration is environment-only and validated at startup; an invalid value sto
 - [docs/backlog.md](docs/backlog.md) — massive overnight backlog with a 6-hour execution plan and 50+ deep projects
 - [docs/clanker-submission.md](docs/clanker-submission.md) — ready-to-paste Clanker submission copy and checklist
 - [docs/architecture.md](docs/architecture.md) — package map, data flow, schema/migration notes, and security boundaries
+- [docs/attachments-spike.md](docs/attachments-spike.md) — attachment MIME/Resend research and future design (deferred; no UI yet)
 - [CHANGELOG.md](CHANGELOG.md) — human-readable release summary
 - [docs/runbook.md](docs/runbook.md) — deploy, backup, restore, rollback, and migration/index drill procedures
 - [AGENTS.md](AGENTS.md) — repo guide for coding agents and contributors
