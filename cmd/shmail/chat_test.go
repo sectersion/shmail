@@ -121,6 +121,52 @@ func TestChatBackendPresenceMarkers(t *testing.T) {
 	}
 }
 
+func TestChatBackendAway(t *testing.T) {
+	_, st, b := newOutboundBackend(t, nil, "")
+	now := time.Date(2027, 1, 1, 6, 0, 0, 0, time.UTC)
+	reg := presence.NewWithClock(time.Minute, func() time.Time { return now })
+	b.presence = reg
+	b.sessionID = reg.Add(b.user.Username, "SHA256:owner", "203.0.113.1:2200")
+	if _, err := b.ChatChannels(); err != nil {
+		t.Fatalf("ChatChannels: %v", err)
+	}
+
+	if err := b.ChatAway("lunch"); err != nil {
+		t.Fatalf("ChatAway: %v", err)
+	}
+	info, err := b.ChatWhois("oliver")
+	if err != nil || info.Away != "lunch" || !info.Online {
+		t.Fatalf("ChatWhois after away = %+v, %v", info, err)
+	}
+	who, err := b.ChatWho("#general")
+	if err != nil {
+		t.Fatalf("ChatWho: %v", err)
+	}
+	found := false
+	for _, mem := range who {
+		if mem.Username == "oliver" {
+			found = true
+			if mem.Away != "lunch" {
+				t.Fatalf("who member away = %+v", mem)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("oliver missing from who: %+v", who)
+	}
+	if err := b.ChatAway(""); err != nil {
+		t.Fatalf("clear away: %v", err)
+	}
+	if info, _ := b.ChatWhois("oliver"); info.Away != "" {
+		t.Fatalf("away not cleared: %+v", info)
+	}
+
+	noPresence := inboxBackend{st: st, user: b.user, cfg: b.cfg}
+	if err := noPresence.ChatAway("x"); err == nil || !strings.Contains(err.Error(), "presence") {
+		t.Fatalf("no presence error = %v", err)
+	}
+}
+
 func TestChatBackendSearch(t *testing.T) {
 	_, st, b := newOutboundBackend(t, nil, "")
 	if _, err := b.ChatChannels(); err != nil {

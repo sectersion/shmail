@@ -279,6 +279,14 @@ func (b inboxBackend) chatMemberFromStore(m store.ChatMember) tui.ChatMember {
 	return member
 }
 
+func (b inboxBackend) ChatAway(message string) error {
+	if b.presence == nil || b.sessionID == "" {
+		return errors.New("presence is unavailable")
+	}
+	b.presence.SetAway(b.sessionID, message)
+	return nil
+}
+
 func (b inboxBackend) ChatReply(channel string, replyToID int64, body string) error {
 	_, err := b.st.PostChatReply(b.user.ID, channel, "msg", body, replyToID, time.Now())
 	return chatFriendlyErr(err)

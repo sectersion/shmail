@@ -172,6 +172,7 @@ type ChatBackend interface {
 	ChatDelete(messageID int64) error
 	ChatOlder(channel string, beforeID int64) ([]ChatMessage, bool, error)
 	ChatReply(channel string, replyToID int64, body string) error
+	ChatAway(message string) error
 }
 
 type chatState struct {
@@ -190,6 +191,7 @@ type chatState struct {
 	directory     []ChatDirectoryEntry
 	directoryView bool
 	infoOpen      bool
+	pendingNotice string
 	history       []string
 	histIdx       int
 	exportView    string
@@ -218,6 +220,7 @@ type chatPartedMsg struct {
 
 type chatActionResult struct {
 	channel string
+	notice  string
 	err     error
 }
 
@@ -478,12 +481,16 @@ func (m Model) chatPartCmd(channel string) tea.Cmd {
 }
 
 func (m Model) chatActionCmd(channel string, fn func(ChatBackend) error) tea.Cmd {
+	return m.chatActionCmdNotice(channel, "", fn)
+}
+
+func (m Model) chatActionCmdNotice(channel, notice string, fn func(ChatBackend) error) tea.Cmd {
 	backend := m.chatBackend
 	return func() tea.Msg {
 		if backend == nil {
-			return chatActionResult{channel: channel, err: errors.New("chat is unavailable")}
+			return chatActionResult{channel: channel, notice: notice, err: errors.New("chat is unavailable")}
 		}
-		return chatActionResult{channel: channel, err: fn(backend)}
+		return chatActionResult{channel: channel, notice: notice, err: fn(backend)}
 	}
 }
 
@@ -551,6 +558,11 @@ func (m Model) finishChatState(msg chatStateMsg) (tea.Model, tea.Cmd) {
 	m.chat.err = ""
 	m.chatSetActive(m.chat.active)
 	m.refreshChatViewport()
+	if m.chat.pendingNotice != "" {
+		notice := m.chat.pendingNotice
+		m.chat.pendingNotice = ""
+		m.chatNotice(notice)
+	}
 	return m, nil
 }
 
@@ -679,14 +691,12 @@ func (m Model) finishChatWhois(msg chatWhoisMsg) (tea.Model, tea.Cmd) {
 func chatMemberLabel(mem ChatMember) string {
 	label := chatRankPrefix(mem.Rank) + mem.Username
 	switch {
-	case mem.Online && mem.Idle:
-		label += " (idle)"
-	case mem.Online && mem.Away != "":
-		label += " (away)"
-	case mem.Online:
-		label += " (online)"
 	case mem.Away != "":
 		label += " (away)"
+	case mem.Online && mem.Idle:
+		label += " (idle)"
+	case mem.Online:
+		label += " (online)"
 	}
 	return label
 }
@@ -737,6 +747,16 @@ func (m Model) finishChatAction(msg chatActionResult) (tea.Model, tea.Cmd) {
 	}
 	m.chat.err = ""
 	m.chat.follow = true
+	if m.chat.active == "" {
+		if msg.notice != "" {
+			m.chatNotice(msg.notice)
+		}
+		return m, m.chatChannelsCmd()
+	}
+	if msg.notice != "" {
+		m.chat.pendingNotice = msg.notice
+		return m, m.chatStateCmd(m.chat.active)
+	}
 	return m, tea.Batch(m.chatStateCmd(m.chat.active), m.chatChannelsCmd())
 }
 
@@ -888,7 +908,7 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 		return m, m.closeChat()
 	}
 	if cmd == "/help" {
-		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /who [#channel] · /whois <nick> · /query <nick> · /msg <nick> <text> · /edit <id> <text> · /delete <id> · /reply <id> <text> · /more · /info · /search <query> · /export [#channel] · /quit")
+		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /who [#channel] · /whois <nick> · /query <nick> · /msg <nick> <text> · /edit <id> <text> · /delete <id> · /reply <id> <text> · /away [message] · /more · /info · /search <query> · /export [#channel] · /quit")
 		return m, nil
 	}
 	if cmd == "/search" {
@@ -957,6 +977,18 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.chatDMCmd(target, text)
+	}
+	if cmd == "/away" {
+		message := strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
+		if len(message) > 120 {
+			m.chat.err = "away message is too long (max 120 characters)"
+			return m, nil
+		}
+		notice := "you're back"
+		if message != "" {
+			notice = "you're now away: " + message
+		}
+		return m, m.chatActionCmdNotice(m.chat.active, notice, func(b ChatBackend) error { return b.ChatAway(message) })
 	}
 	if cmd == "/export" {
 		channel := m.chat.active

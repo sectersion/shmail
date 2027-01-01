@@ -273,6 +273,19 @@ func (b *labChatBackend) ChatOlder(channel string, beforeID int64) ([]ChatMessag
 	return out, false, nil
 }
 
+func (b *labChatBackend) ChatAway(message string) error {
+	for name, st := range b.states {
+		for i := range st.Members {
+			if st.Members[i].Username == "oliver" {
+				st.Members[i].Away = message
+				b.states[name] = st
+				break
+			}
+		}
+	}
+	return nil
+}
+
 func (b *labChatBackend) ChatReply(channel string, replyToID int64, body string) error {
 	st, ok := b.states[channel]
 	if !ok {

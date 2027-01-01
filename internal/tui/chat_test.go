@@ -163,6 +163,19 @@ func (f *fakeChatBackend) ChatOlder(channel string, beforeID int64) ([]ChatMessa
 	return f.older, f.olderMore, nil
 }
 
+func (f *fakeChatBackend) ChatAway(message string) error {
+	f.note("away " + message)
+	if f.err != nil {
+		return f.err
+	}
+	for i := range f.state.Members {
+		if f.state.Members[i].Username == "oliver" {
+			f.state.Members[i].Away = message
+		}
+	}
+	return nil
+}
+
 func (f *fakeChatBackend) ChatReply(channel string, replyToID int64, body string) error {
 	f.note(fmt.Sprintf("reply %s %d %s", channel, replyToID, body))
 	if f.err != nil {
@@ -649,6 +662,53 @@ func TestChatHistoryPaginationUI(t *testing.T) {
 	}
 	if len(m.chat.state.Messages) != 4 || m.chat.state.HasMore {
 		t.Fatalf("state after final page = len %d hasMore %v", len(m.chat.state.Messages), m.chat.state.HasMore)
+	}
+}
+
+func TestChatAwayCommandAndNotice(t *testing.T) {
+	m, fake := newChatTestModel(t)
+	m, cmd := press(t, m, ":", "i", "r", "c", "enter")
+	m = settleCmd(t, m, cmd)
+
+	m.chat.input.SetValue("/away lunch")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "away lunch") {
+		t.Fatalf("away calls = %v", fake.calls)
+	}
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "you're now away: lunch") {
+		t.Fatalf("away view missing notice:\n%s", view)
+	}
+	m.chat.input.SetValue("/names")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "oliver (away)") {
+		t.Fatalf("names view missing away status:\n%s", view)
+	}
+
+	m.chat.input.SetValue("/away")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "away ") {
+		t.Fatalf("clear away calls = %v", fake.calls)
+	}
+	view = ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "you're back") {
+		t.Fatalf("back view missing notice:\n%s", view)
+	}
+	m.chat.input.SetValue("/names")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if view := ansi.Strip(m.View().Content); strings.Contains(view, "oliver (away)") {
+		t.Fatalf("names view still away:\n%s", view)
+	}
+
+	m.chat.input.SetValue("/away " + strings.Repeat("x", 121))
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "max 120") {
+		t.Fatalf("long away message not rejected:\n%s", view)
 	}
 }
 
