@@ -37,7 +37,7 @@ usage:
   ssh <user>@shmail.vaultless.dev -p 2222 "schedule list [--json] | cancel <id> | reschedule <id> "YYYY-MM-DD HH:MM""
   ssh <user>@shmail.vaultless.dev -p 2222 "chat list|send|log|who|export ... [--json]"
   ssh <user>@shmail.vaultless.dev -p 2222 "audit [--json]"
-  ssh status@shmail.vaultless.dev -p 2222 [--json]
+  ssh status@shmail.vaultless.dev -p 2222 "status [--json]"
   ssh help@shmail.vaultless.dev -p 2222
 
 search   list matching threads with their ids

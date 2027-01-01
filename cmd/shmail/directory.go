@@ -57,6 +57,9 @@ func directoryUserLine(u directoryUserOutput, reg *presence.Registry) string {
 }
 
 func runFingerCommand(w io.Writer, st *store.Store, reg *presence.Registry, args []string) error {
+	if len(args) > 0 && strings.EqualFold(args[0], "finger") {
+		args = args[1:]
+	}
 	jsonOut, rest := takeJSONFlag(args)
 	if len(rest) > 1 {
 		return errors.New("usage: finger [--json] [username]")
@@ -64,7 +67,7 @@ func runFingerCommand(w io.Writer, st *store.Store, reg *presence.Registry, args
 	if len(rest) == 1 {
 		switch strings.ToLower(rest[0]) {
 		case "help", "-h", "--help":
-			_, err := io.WriteString(w, "usage: ssh finger@shmail.vaultless.dev -p 2222 [--json] [username]\n\nLists public directory users and their presence. Accounts can opt out with :settings public directory off.\n")
+			_, err := io.WriteString(w, "usage: ssh finger@shmail.vaultless.dev -p 2222 \"finger [--json] [username]\"\n\nLists public directory users and their presence. Accounts can opt out with :settings public directory off.\n")
 			return err
 		}
 		user, err := st.PublicUserByName(rest[0])
@@ -152,6 +155,9 @@ func whoisMember(username string, rank int, reg *presence.Registry) whoisMemberO
 }
 
 func runWhoisCommand(w io.Writer, st *store.Store, reg *presence.Registry, args []string) error {
+	if len(args) > 0 && strings.EqualFold(args[0], "whois") {
+		args = args[1:]
+	}
 	jsonOut, rest := takeJSONFlag(args)
 	if len(rest) > 1 {
 		return errors.New("usage: whois [--json] [#channel|username]")
@@ -226,7 +232,7 @@ func runWhoisCommand(w io.Writer, st *store.Store, reg *presence.Registry, args 
 		return nil
 	}
 	if len(rest) == 1 {
-		_, err := io.WriteString(w, "usage: ssh whois@shmail.vaultless.dev -p 2222 [--json] [#channel|username]\n\nLists public channels, or shows a public channel's topic/modes/members or a visible user's presence.\n")
+		_, err := io.WriteString(w, "usage: ssh whois@shmail.vaultless.dev -p 2222 \"whois [--json] [#channel|username]\"\n\nLists public channels, or shows a public channel's topic/modes/members or a visible user's presence.\n")
 		return err
 	}
 	dir, err := st.ListChatDirectory()

@@ -62,6 +62,18 @@ func TestPublicFingerAndWhoisEndpoints(t *testing.T) {
 		t.Fatalf("finger json output = %+v", userOut)
 	}
 
+	out, errOut, code = runSSHCommand(t, addr, "finger", anon, "finger --json maya", "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("finger command-word json exit=%d stderr=%q", code, errOut)
+	}
+	var fingerPrefixed directoryUserOutput
+	if err := json.Unmarshal([]byte(out), &fingerPrefixed); err != nil {
+		t.Fatalf("finger command-word json: %v\n%s", err, out)
+	}
+	if fingerPrefixed.Username != "maya" || !fingerPrefixed.Online {
+		t.Fatalf("finger command-word output = %+v", fingerPrefixed)
+	}
+
 	// whois@ lists public channels and channel details.
 	out, errOut, code = runSSHCommand(t, addr, "whois", anon, "", "")
 	if code != 0 || errOut != "" {
@@ -91,6 +103,18 @@ func TestPublicFingerAndWhoisEndpoints(t *testing.T) {
 	}
 	if chanOut.Name != "#general" || chanOut.Topic != "shmail lounge" || chanOut.Modes != "+m" || len(chanOut.Members) != 2 {
 		t.Fatalf("whois json output = %+v", chanOut)
+	}
+
+	out, errOut, code = runSSHCommand(t, addr, "whois", anon, "whois --json #general", "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("whois command-word json exit=%d stderr=%q", code, errOut)
+	}
+	var whoisPrefixed whoisChannelOutput
+	if err := json.Unmarshal([]byte(out), &whoisPrefixed); err != nil {
+		t.Fatalf("whois command-word json: %v\n%s", err, out)
+	}
+	if whoisPrefixed.Name != "#general" || len(whoisPrefixed.Members) != 2 {
+		t.Fatalf("whois command-word output = %+v", whoisPrefixed)
 	}
 
 	// Opting out hides the account from finger@, whois@, and who@.

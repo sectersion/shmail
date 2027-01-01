@@ -27,7 +27,7 @@ Screenshots from the real Bubble Tea TUI over local demo data (`go run ./cmd/uil
 - **Delivery visibility and durable queue** — queued/sent/failed states with `:retry`, plus Resend delivery events (delivered, bounced, complained, delayed, failed). A background worker drains queued outbound mail, retries transient failures with exponential backoff and stable `Idempotency-Key` headers so a retry cannot double-send, and recovers leases left behind by a restart; terminal failures (quota, bad key, rejected message) surface as failed for manual retry. Scheduled sends pick a future UTC time (`ctrl+g` in compose or `send --at`), reserve rate-limit slots for that send window, are listed in `:scheduled`, and can be cancelled or rescheduled until the worker claims them.
 - **Search** — SQLite FTS5 full-text search over message bodies, subjects, and addresses, ranked by BM25 with matching terms highlighted in results and previews, plus `from:`, `to:`, `subject:`, `is:unread`, `is:read`, `is:spam`, `before:`, and `after:` operators. Recent queries persist across sessions (`up`/`down` in search), `:save-search <name>` saves the current query, and `:saved` opens saved searches plus recent history.
 - **Built-in IRC-style chat** — `:irc` opens a self-contained terminal chat workspace with `#channels`, direct conversations (`/query <nick>`, `/msg <nick> <text>`), persisted history, live polling, replies, message edit/delete with an audit trail, `/more` pagination, rate limiting, IRC-style ranks (`~ & @ % +` for founder/admin/op/halfop/voice), and channel modes (`+m`, `+t`, `+n`, `+i`, `+k`, `+b`). Mentions highlight and notify, unread mention badges appear in the channel list, `/search` uses FTS5 with snippets, `/list` shows the channel directory, `/who`/`/whois`/`/info` show members/modes/bans/invites (the `/info` moderation modal lets `j`/`k` select a ban or invite and `x` unban/revoke it), `/uninvite <nick>` revokes a pending invite, `/export` dumps a channel, inline `code` spans are styled, links in chat are clickable OSC 8 hyperlinks where supported, and timestamps can be toggled with `ctrl+t` or `/timestamps [on|off]`. `/away [message]` sets (or clears) an away status. No external IRC server or network is required.
-- **Presence over SSH** — `ssh who@shmail.vaultless.dev -p 2222` lists who is online with idle state, away messages, and active chat channels; chat members show online/idle markers. `ssh <user>@... "who"` works from command mode too. `ssh finger@shmail.vaultless.dev -p 2222 [--json] [username]` is a public user directory with presence and public channels, and `ssh whois@shmail.vaultless.dev -p 2222 [--json] [#channel|username]` lists public channels or shows channel members/modes or a visible user. Accounts can hide from these directories (and from `who@`) with `:settings` → public directory off.
+- **Presence over SSH** — `ssh who@shmail.vaultless.dev -p 2222` lists who is online with idle state, away messages, and active chat channels; chat members show online/idle markers. `ssh <user>@... "who"` works from command mode too. `ssh finger@shmail.vaultless.dev -p 2222 "finger [--json] [username]"` is a public user directory with presence and public channels, and `ssh whois@shmail.vaultless.dev -p 2222 "whois [--json] [#channel|username]"` lists public channels or shows channel members/modes or a visible user. Accounts can hide from these directories (and from `who@`) with `:settings` → public directory off.
 - **SSH command mode** — `search`, `read`, `send` (including `--at` scheduling), `export`/`mbox`, `import`, `raw`, `status`, `contacts`, `rules`, `retry`, `schedule list|cancel|reschedule`, `chat list|send|log|who|export`, `audit` (owner only), and `who` over non-interactive SSH, with `--json` output for scripting. Public `status@`, `help@`, `finger@`, and `whois@` endpoints answer any SSH key; an enrolled key connecting to `status@` also sees its own mailbox summary and send limits.
 - **Mbox import** — `ssh <user>@... "import [--json]" < inbox.mbox` parses an mbox stream (including mboxrd-style `From ` escaping), imports messages into the timeline, threads by `In-Reply-To`/`References` with subject fallback, sanitizes bodies, and skips messages already stored with the same `Message-ID`.
 - **Spam filtering and review** — local heuristics, SPF/DKIM/DMARC signals, sender burst detection, a per-user Bayesian learner, allowlist/blocklist (`:allow`, `:unallow`, `:block`, `:unblock`, and the interactive `:rules` modal with add/remove), hidden spam threads, and `:spam`/`:not-spam`/`:spam-view`. Spam view shows each thread's score and reasons and acts as a quarantine queue: `r` restores to the inbox (training ham), `s` trains the classifier as spam, and `d` permanently deletes after a second `d` confirmation.
@@ -123,10 +123,10 @@ ssh oliver@shmail.vaultless.dev -p 2222 "chat log #general"
 ssh oliver@shmail.vaultless.dev -p 2222 "chat who #general"
 ssh oliver@shmail.vaultless.dev -p 2222 "chat export #general"
 ssh who@shmail.vaultless.dev -p 2222
-ssh status@shmail.vaultless.dev -p 2222 --json
-ssh finger@shmail.vaultless.dev -p 2222 --json
-ssh whois@shmail.vaultless.dev -p 2222 "#general"
-ssh whois@shmail.vaultless.dev -p 2222 --json maya
+ssh status@shmail.vaultless.dev -p 2222 "status --json"
+ssh finger@shmail.vaultless.dev -p 2222 "finger --json"
+ssh whois@shmail.vaultless.dev -p 2222 "whois #general"
+ssh whois@shmail.vaultless.dev -p 2222 "whois --json maya"
 ssh help@shmail.vaultless.dev -p 2222
 ```
 
@@ -196,6 +196,7 @@ Configuration is environment-only and validated at startup; an invalid value sto
 - [docs/clanker-submission.md](docs/clanker-submission.md) — ready-to-paste Clanker submission copy and checklist
 - [docs/architecture.md](docs/architecture.md) — package map, data flow, schema/migration notes, and security boundaries
 - [docs/attachments-spike.md](docs/attachments-spike.md) — attachment MIME/Resend research and future design (deferred; no UI yet)
+- [docs/guest-demo.md](docs/guest-demo.md) — proposal for guest/read-only demo access (not implemented; needs approval)
 - [CHANGELOG.md](CHANGELOG.md) — human-readable release summary
 - [docs/runbook.md](docs/runbook.md) — deploy, backup, restore, rollback, and migration/index drill procedures
 - [AGENTS.md](AGENTS.md) — repo guide for coding agents and contributors

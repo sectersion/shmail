@@ -51,7 +51,7 @@ func statusUserHelp(domain, port string) string {
 	return fmt.Sprintf(`shmail status@ — read-only service status
 
 usage:
-  ssh status@%s -p %s [--json]
+  ssh status@%s -p %s "status [--json]"
 
 Prints service health, online presence, and the global send budget. If the
 offered SSH key is enrolled on an account, the response also includes that
@@ -152,7 +152,7 @@ start:
 public:
   ssh who@%s -p %s             who is online right now
   ssh status@%s -p %s          read-only service status and send budget
-  ssh status@%s -p %s --json   same status as JSON
+  ssh status@%s -p %s "status --json"   same status as JSON
   ssh finger@%s -p %s          public user directory and presence
   ssh whois@%s -p %s           public channel directory and lookups
   ssh help@%s -p %s            this help
