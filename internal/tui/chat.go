@@ -11,6 +11,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/sectersion/shmail/internal/mention"
 )
 
 const (
@@ -24,11 +26,12 @@ const (
 
 // ChatChannel is one joined channel in the chat sidebar.
 type ChatChannel struct {
-	Name        string
-	Topic       string
-	Modes       string
-	MemberCount int
-	UnreadCount int
+	Name         string
+	Topic        string
+	Modes        string
+	MemberCount  int
+	UnreadCount  int
+	MentionCount int
 }
 
 // ChatMember is one member of the active channel.
@@ -72,14 +75,16 @@ type ChatBackend interface {
 }
 
 type chatState struct {
-	channels []ChatChannel
-	active   string
-	state    ChatState
-	input    textinput.Model
-	viewport viewport.Model
-	seq      int
-	follow   bool
-	err      string
+	channels     []ChatChannel
+	active       string
+	state        ChatState
+	input        textinput.Model
+	viewport     viewport.Model
+	seq          int
+	follow       bool
+	err          string
+	mentionTotal int
+	mentionInit  bool
 }
 
 type chatChannelsMsg struct {
@@ -237,6 +242,13 @@ func (m Model) finishChatChannels(msg chatChannelsMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.chat.channels = msg.channels
+	totalMentions := 0
+	for _, ch := range msg.channels {
+		totalMentions += ch.MentionCount
+	}
+	notify := m.chat.mentionInit && totalMentions > m.chat.mentionTotal
+	m.chat.mentionTotal = totalMentions
+	m.chat.mentionInit = true
 	activeExists := false
 	for _, ch := range msg.channels {
 		if ch.Name == m.chat.active {
@@ -254,10 +266,26 @@ func (m Model) finishChatChannels(msg chatChannelsMsg) (tea.Model, tea.Cmd) {
 			m.refreshChatViewport()
 		}
 	}
+	var cmds []tea.Cmd
 	if m.chat.active != "" {
-		return m, m.chatStateCmd(m.chat.active)
+		cmds = append(cmds, m.chatStateCmd(m.chat.active))
 	}
-	return m, nil
+	if notify {
+		cmds = append(cmds, chatMentionNotifyCmd(totalMentions))
+	}
+	if len(cmds) == 0 {
+		return m, nil
+	}
+	return m, tea.Batch(cmds...)
+}
+
+func chatMentionNotifyCmd(count int) tea.Cmd {
+	word := "mentions"
+	if count == 1 {
+		word = "mention"
+	}
+	title := fmt.Sprintf("shmail · %d %s", count, word)
+	return tea.Raw("\x07\x1b]0;" + title + "\x07")
 }
 
 func (m Model) finishChatState(msg chatStateMsg) (tea.Model, tea.Cmd) {
@@ -602,15 +630,28 @@ func (m Model) chatMessagesView(width int) string {
 		case "system":
 			lines = append(lines, st.Faint.Width(width).Render("* "+msg.Body))
 		case "me":
-			line := st.FuchsiaText.Render("* "+msg.Username+" ") + st.PreviewBody.Render(msg.Body)
+			line := st.FuchsiaText.Render("* "+msg.Username+" ") + m.chatBodyView(msg.Body)
 			lines = append(lines, lipgloss.NewStyle().Width(width).Render(line))
 		default:
 			nick := chatRankPrefix(ranks[msg.Username]) + msg.Username
-			line := st.IndigoText.Bold(true).Render("<"+nick+"> ") + st.PreviewBody.Render(msg.Body)
+			line := st.IndigoText.Bold(true).Render("<"+nick+"> ") + m.chatBodyView(msg.Body)
 			lines = append(lines, lipgloss.NewStyle().Width(width).Render(line))
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+func (m Model) chatBodyView(body string) string {
+	st := m.styles
+	var b strings.Builder
+	for _, seg := range mention.Split(body) {
+		if seg.Mention {
+			b.WriteString(st.Mention.Render(seg.Text))
+		} else {
+			b.WriteString(st.PreviewBody.Render(seg.Text))
+		}
+	}
+	return b.String()
 }
 
 func (m Model) chatSidebarView(width, height int) string {
@@ -639,6 +680,9 @@ func (m Model) chatSidebarView(width, height int) string {
 			name = st.SubjectRead.Render(name)
 		}
 		line := " " + marker + " " + dot + " " + name
+		if ch.MentionCount > 0 {
+			line += " " + st.Mention.Render(fmt.Sprintf("@%d", ch.MentionCount))
+		}
 		lines = append(lines, padRight(line, width))
 	}
 	if len(m.chat.channels) == 0 {

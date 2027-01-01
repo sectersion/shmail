@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sectersion/shmail/internal/mail"
+	"github.com/sectersion/shmail/internal/mention"
 )
 
 // Chat membership ranks mirror IRC channel prefixes.
@@ -49,6 +50,7 @@ type ChatChannel struct {
 	Key           string
 	MemberCount   int
 	UnreadCount   int
+	MentionCount  int
 	LastMessageAt time.Time
 }
 
@@ -471,6 +473,41 @@ func (s *Store) ListChatChannels(userID int64) ([]ChatChannel, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate chat channels: %w", err)
+	}
+	username, err := chatUsername(s.db, userID)
+	if err != nil {
+		return nil, err
+	}
+	mentionRows, err := s.db.Query(
+		`SELECT m.channel_id, m.body
+		 FROM chat_messages m JOIN chat_members cm ON cm.channel_id = m.channel_id AND cm.user_id = ?
+		 WHERE m.id > cm.last_read_id AND m.user_id <> ? AND m.kind <> 'system'`,
+		userID, userID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list chat mentions: %w", err)
+	}
+	mentions := make(map[int64]int)
+	for mentionRows.Next() {
+		var (
+			channelID int64
+			body      string
+		)
+		if err := mentionRows.Scan(&channelID, &body); err != nil {
+			_ = mentionRows.Close()
+			return nil, fmt.Errorf("scan chat mention: %w", err)
+		}
+		if mention.Contains(body, username) {
+			mentions[channelID]++
+		}
+	}
+	if err := mentionRows.Err(); err != nil {
+		_ = mentionRows.Close()
+		return nil, fmt.Errorf("iterate chat mentions: %w", err)
+	}
+	_ = mentionRows.Close()
+	for i := range out {
+		out[i].MentionCount = mentions[out[i].ID]
 	}
 	return out, nil
 }

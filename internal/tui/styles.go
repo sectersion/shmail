@@ -111,6 +111,7 @@ type Styles struct {
 	PreviewBody    lipgloss.Style
 	PreviewQuote   lipgloss.Style
 	PreviewLink    lipgloss.Style
+	Mention        lipgloss.Style
 	Separator      lipgloss.Style
 	Avatar         lipgloss.Style
 	StatusBar      lipgloss.Style
@@ -191,6 +192,7 @@ func NewStyles(isDark bool) Styles {
 	s.PreviewBody = lipgloss.NewStyle().Foreground(s.TextBody)
 	s.PreviewQuote = lipgloss.NewStyle().Foreground(s.TextDim)
 	s.PreviewLink = lipgloss.NewStyle().Foreground(s.Indigo).Underline(true)
+	s.Mention = lipgloss.NewStyle().Foreground(s.Fuchsia).Bold(true)
 	s.Separator = lipgloss.NewStyle().Foreground(s.SubtleIndigo)
 	s.Avatar = lipgloss.NewStyle().Foreground(s.Fuchsia).Background(s.SelectionBg).Bold(true).Padding(0, 1)
 

@@ -155,3 +155,45 @@ func TestChatJoinPostModesAndRanks(t *testing.T) {
 		t.Fatalf("promoted member = %+v", state.Members)
 	}
 }
+
+func TestChatListTracksUnreadMentions(t *testing.T) {
+	s := openTestStore(t)
+	now := time.Unix(1700000000, 0).UTC()
+	oliver := insertUser(t, s.DB(), "oliver", true)
+	maya := insertUser(t, s.DB(), "maya", false)
+
+	if _, err := s.JoinChatChannel(oliver, "#general", "", now); err != nil {
+		t.Fatalf("oliver join: %v", err)
+	}
+	if _, err := s.JoinChatChannel(maya, "#general", "", now.Add(time.Second)); err != nil {
+		t.Fatalf("maya join: %v", err)
+	}
+	if _, err := s.PostChatMessage(maya, "#general", "msg", "hello @oliver", now.Add(2*time.Second)); err != nil {
+		t.Fatalf("mention post: %v", err)
+	}
+	if _, err := s.PostChatMessage(maya, "#general", "msg", "email maya@oliver.dev is not a mention", now.Add(3*time.Second)); err != nil {
+		t.Fatalf("non-mention post: %v", err)
+	}
+	last, err := s.PostChatMessage(maya, "#general", "msg", "@oliver second", now.Add(4*time.Second))
+	if err != nil {
+		t.Fatalf("second mention post: %v", err)
+	}
+
+	channels, err := s.ListChatChannels(oliver)
+	if err != nil {
+		t.Fatalf("ListChatChannels: %v", err)
+	}
+	if len(channels) != 1 || channels[0].MentionCount != 2 || channels[0].UnreadCount != 4 {
+		t.Fatalf("channels = %+v", channels)
+	}
+	if err := s.MarkChatRead(oliver, "#general", last.ID); err != nil {
+		t.Fatalf("MarkChatRead: %v", err)
+	}
+	channels, err = s.ListChatChannels(oliver)
+	if err != nil {
+		t.Fatalf("ListChatChannels after read: %v", err)
+	}
+	if channels[0].MentionCount != 0 || channels[0].UnreadCount != 0 {
+		t.Fatalf("after read channels = %+v", channels)
+	}
+}

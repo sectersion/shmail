@@ -28,11 +28,12 @@ func (b inboxBackend) ChatChannels() ([]tui.ChatChannel, error) {
 	out := make([]tui.ChatChannel, 0, len(channels))
 	for _, ch := range channels {
 		out = append(out, tui.ChatChannel{
-			Name:        ch.Name,
-			Topic:       ch.Topic,
-			Modes:       ch.ModeString(),
-			MemberCount: ch.MemberCount,
-			UnreadCount: ch.UnreadCount,
+			Name:         ch.Name,
+			Topic:        ch.Topic,
+			Modes:        ch.ModeString(),
+			MemberCount:  ch.MemberCount,
+			UnreadCount:  ch.UnreadCount,
+			MentionCount: ch.MentionCount,
 		})
 	}
 	return out, nil

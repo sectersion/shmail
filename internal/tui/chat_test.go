@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -247,4 +248,63 @@ func containsCall(calls []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestChatMentionBadgesAndBell(t *testing.T) {
+	m, fake := newChatTestModel(t)
+	fake.channels[0].MentionCount = 2
+	fake.state.Messages = append(fake.state.Messages, ChatMessage{ID: 3, Username: "maya", Kind: "msg", Body: "hey @oliver"})
+	m, cmd := press(t, m, ":", "i", "r", "c", "enter")
+	m = settleCmd(t, m, cmd)
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "@2") || !strings.Contains(view, "@oliver") {
+		t.Fatalf("mention badge/body missing:\n%s", view)
+	}
+	if raw := m.chatBodyView("hey @oliver"); !strings.Contains(raw, "\x1b[") {
+		t.Fatalf("mention should be styled: %q", raw)
+	}
+
+	// A new mention after the initial load rings the terminal bell and sets
+	// the window title.
+	fake.channels[0].MentionCount = 3
+	m.chat.mentionTotal = 2
+	m.chat.mentionInit = true
+	nm, cmd := m.finishChatChannels(chatChannelsMsg{channels: fake.channels})
+	m = nm.(Model)
+	if cmd == nil {
+		t.Fatal("new mention should return a notification command")
+	}
+	raw, ok := rawFromCmd(cmd)
+	if !ok || !strings.Contains(raw, "\x07") || !strings.Contains(raw, "3 mentions") {
+		t.Fatalf("raw notification = %q, ok=%v", raw, ok)
+	}
+
+	// First load is silent.
+	m2, _ := newChatTestModel(t)
+	m2.chat.mentionInit = false
+	fake.channels[0].MentionCount = 1
+	_, cmd = m2.finishChatChannels(chatChannelsMsg{channels: fake.channels})
+	if cmd != nil {
+		if raw, ok := rawFromCmd(cmd); ok {
+			t.Fatalf("initial load should not ring: %q", raw)
+		}
+	}
+}
+
+func rawFromCmd(cmd tea.Cmd) (string, bool) {
+	if cmd == nil {
+		return "", false
+	}
+	switch msg := cmd().(type) {
+	case tea.RawMsg:
+		s, ok := msg.Msg.(string)
+		return s, ok
+	case tea.BatchMsg:
+		for _, c := range msg {
+			if s, ok := rawFromCmd(c); ok {
+				return s, true
+			}
+		}
+	}
+	return "", false
 }
