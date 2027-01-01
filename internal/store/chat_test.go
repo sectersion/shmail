@@ -1,0 +1,157 @@
+package store
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+func TestChatChannelNameValidation(t *testing.T) {
+	valid := map[string]string{
+		"#general": "#general",
+		"General":  "#general",
+		" #dev-1 ": "#dev-1",
+	}
+	for in, want := range valid {
+		got, err := NormalizeChatChannelName(in)
+		if err != nil || got != want {
+			t.Fatalf("NormalizeChatChannelName(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "#", "#a", "#-bad", "#has space", "#way-too-long-name-that-is-over-thirty-one-characters"} {
+		if _, err := NormalizeChatChannelName(in); err == nil {
+			t.Fatalf("NormalizeChatChannelName(%q) succeeded", in)
+		}
+	}
+}
+
+func TestChatJoinPostModesAndRanks(t *testing.T) {
+	s := openTestStore(t)
+	now := time.Unix(1700000000, 0).UTC()
+	oliver := insertUser(t, s.DB(), "oliver", true)
+	maya := insertUser(t, s.DB(), "maya", false)
+	arjun := insertUser(t, s.DB(), "arjun", false)
+
+	state, err := s.JoinChatChannel(oliver, "General", "", now)
+	if err != nil {
+		t.Fatalf("JoinChatChannel: %v", err)
+	}
+	if state.Channel.Name != "#general" || len(state.Members) != 1 || state.Members[0].Rank != ChatRankFounder {
+		t.Fatalf("created channel state = %+v", state)
+	}
+	if state.Channel.ModeString() != "" {
+		t.Fatalf("new channel modes = %q", state.Channel.ModeString())
+	}
+
+	if _, err := s.JoinChatChannel(maya, "#general", "", now.Add(time.Second)); err != nil {
+		t.Fatalf("maya join: %v", err)
+	}
+	if _, err := s.PostChatMessage(maya, "#general", "msg", "hello everyone", now.Add(2*time.Second)); err != nil {
+		t.Fatalf("maya post: %v", err)
+	}
+	state, err = s.ChatChannelState(oliver, "#general")
+	if err != nil || len(state.Messages) != 3 {
+		t.Fatalf("state messages = %+v, %v", state.Messages, err)
+	}
+	if state.Messages[2].Username != "maya" || state.Messages[2].Body != "hello everyone" {
+		t.Fatalf("posted message = %+v", state.Messages[2])
+	}
+
+	// +m blocks ordinary members until they are voiced.
+	if err := s.SetChatFlag(oliver, "#general", "m", true, now.Add(3*time.Second)); err != nil {
+		t.Fatalf("set +m: %v", err)
+	}
+	if _, err := s.PostChatMessage(maya, "#general", "msg", "blocked", now.Add(4*time.Second)); !errors.Is(err, ErrChatModerated) {
+		t.Fatalf("unvoiced post under +m = %v, want ErrChatModerated", err)
+	}
+	if err := s.SetChatRank(oliver, "#general", "maya", ChatRankVoice, now.Add(5*time.Second)); err != nil {
+		t.Fatalf("voice maya: %v", err)
+	}
+	if _, err := s.PostChatMessage(maya, "#general", "msg", "voiced", now.Add(6*time.Second)); err != nil {
+		t.Fatalf("voiced post under +m: %v", err)
+	}
+
+	// Ordinary members cannot change modes or topic while +t is on.
+	if err := s.SetChatFlag(oliver, "#general", "t", true, now.Add(7*time.Second)); err != nil {
+		t.Fatalf("set +t: %v", err)
+	}
+	if err := s.SetChatTopic(maya, "#general", "hijack", now.Add(8*time.Second)); !errors.Is(err, ErrChatPrivileges) {
+		t.Fatalf("voiced topic under +t = %v, want ErrChatPrivileges", err)
+	}
+	if err := s.SetChatTopic(oliver, "#general", "shmail lounge", now.Add(9*time.Second)); err != nil {
+		t.Fatalf("op topic: %v", err)
+	}
+
+	// Invite-only blocks arjun until invited.
+	if err := s.SetChatFlag(oliver, "#general", "i", true, now.Add(10*time.Second)); err != nil {
+		t.Fatalf("set +i: %v", err)
+	}
+	if _, err := s.JoinChatChannel(arjun, "#general", "", now.Add(11*time.Second)); !errors.Is(err, ErrChatInviteOnly) {
+		t.Fatalf("uninvited join = %v, want ErrChatInviteOnly", err)
+	}
+	if err := s.InviteChatUser(maya, "#general", "arjun", now.Add(12*time.Second)); err != nil {
+		t.Fatalf("invite arjun: %v", err)
+	}
+	if _, err := s.JoinChatChannel(arjun, "#general", "", now.Add(13*time.Second)); err != nil {
+		t.Fatalf("invited join: %v", err)
+	}
+
+	// Halfops can kick ordinary members but not ops; bans block rejoining.
+	if err := s.SetChatRank(oliver, "#general", "maya", ChatRankHalfop, now.Add(14*time.Second)); err != nil {
+		t.Fatalf("halfop maya: %v", err)
+	}
+	if err := s.KickChatMember(maya, "#general", "arjun", "quiet", now.Add(15*time.Second)); err != nil {
+		t.Fatalf("halfop kick: %v", err)
+	}
+	if err := s.SetChatBan(maya, "#general", "arjun", true, now.Add(16*time.Second)); !errors.Is(err, ErrChatPrivileges) {
+		t.Fatalf("halfop ban = %v, want ErrChatPrivileges", err)
+	}
+	if err := s.SetChatBan(oliver, "#general", "arjun", true, now.Add(17*time.Second)); err != nil {
+		t.Fatalf("op ban: %v", err)
+	}
+	if _, err := s.JoinChatChannel(arjun, "#general", "", now.Add(18*time.Second)); !errors.Is(err, ErrChatBanned) {
+		t.Fatalf("banned join = %v, want ErrChatBanned", err)
+	}
+
+	// Keys gate joins.
+	if err := s.SetChatBan(oliver, "#general", "arjun", false, now.Add(19*time.Second)); err != nil {
+		t.Fatalf("unban arjun: %v", err)
+	}
+	if err := s.SetChatKey(oliver, "#general", "secret", now.Add(19*time.Second)); err != nil {
+		t.Fatalf("set key: %v", err)
+	}
+	if _, err := s.JoinChatChannel(arjun, "#general", "wrong", now.Add(20*time.Second)); !errors.Is(err, ErrChatBadKey) {
+		t.Fatalf("bad key join = %v, want ErrChatBadKey", err)
+	}
+
+	channels, err := s.ListChatChannels(maya)
+	if err != nil || len(channels) != 1 || channels[0].Name != "#general" {
+		t.Fatalf("maya channels = %+v, %v", channels, err)
+	}
+	if channels[0].UnreadCount == 0 {
+		t.Fatalf("maya unread = 0, want unread messages")
+	}
+	state, _ = s.ChatChannelState(maya, "#general")
+	if len(state.Messages) == 0 {
+		t.Fatal("maya channel state has no messages")
+	}
+	if err := s.MarkChatRead(maya, "#general", state.Messages[len(state.Messages)-1].ID); err != nil {
+		t.Fatalf("MarkChatRead: %v", err)
+	}
+	channels, _ = s.ListChatChannels(maya)
+	if channels[0].UnreadCount != 0 {
+		t.Fatalf("unread after mark read = %d", channels[0].UnreadCount)
+	}
+
+	// Founder parting promotes the highest remaining rank.
+	if err := s.PartChatChannel(oliver, "#general", now.Add(21*time.Second)); err != nil {
+		t.Fatalf("PartChatChannel: %v", err)
+	}
+	state, err = s.ChatChannelState(maya, "#general")
+	if err != nil {
+		t.Fatalf("state after founder part: %v", err)
+	}
+	if state.Members[0].Username != "maya" || state.Members[0].Rank != ChatRankFounder {
+		t.Fatalf("promoted member = %+v", state.Members)
+	}
+}

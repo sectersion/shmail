@@ -1,0 +1,200 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/sectersion/shmail/internal/store"
+	"github.com/sectersion/shmail/internal/tui"
+)
+
+func (b inboxBackend) ChatChannels() ([]tui.ChatChannel, error) {
+	channels, err := b.st.ListChatChannels(b.user.ID)
+	if err != nil {
+		return nil, chatFriendlyErr(err)
+	}
+	if len(channels) == 0 {
+		if _, err := b.st.JoinChatChannel(b.user.ID, "#general", "", time.Now()); err != nil {
+			return nil, chatFriendlyErr(err)
+		}
+		channels, err = b.st.ListChatChannels(b.user.ID)
+		if err != nil {
+			return nil, chatFriendlyErr(err)
+		}
+	}
+	out := make([]tui.ChatChannel, 0, len(channels))
+	for _, ch := range channels {
+		out = append(out, tui.ChatChannel{
+			Name:        ch.Name,
+			Topic:       ch.Topic,
+			Modes:       ch.ModeString(),
+			MemberCount: ch.MemberCount,
+			UnreadCount: ch.UnreadCount,
+		})
+	}
+	return out, nil
+}
+
+func (b inboxBackend) ChatJoin(name, key string) (tui.ChatState, error) {
+	state, err := b.st.JoinChatChannel(b.user.ID, name, key, time.Now())
+	if err != nil {
+		return tui.ChatState{}, chatFriendlyErr(err)
+	}
+	return chatStateFromStore(state), nil
+}
+
+func (b inboxBackend) ChatPart(name string) error {
+	return chatFriendlyErr(b.st.PartChatChannel(b.user.ID, name, time.Now()))
+}
+
+func (b inboxBackend) ChatState(name string) (tui.ChatState, error) {
+	state, err := b.st.ChatChannelState(b.user.ID, name)
+	if err != nil {
+		return tui.ChatState{}, chatFriendlyErr(err)
+	}
+	return chatStateFromStore(state), nil
+}
+
+func (b inboxBackend) ChatSend(name, kind, body string) error {
+	_, err := b.st.PostChatMessage(b.user.ID, name, kind, body, time.Now())
+	return chatFriendlyErr(err)
+}
+
+func (b inboxBackend) ChatMarkRead(name string, lastID int64) error {
+	return b.st.MarkChatRead(b.user.ID, name, lastID)
+}
+
+func (b inboxBackend) ChatSetTopic(name, topic string) error {
+	return chatFriendlyErr(b.st.SetChatTopic(b.user.ID, name, topic, time.Now()))
+}
+
+func (b inboxBackend) ChatSetMode(name, modes string) error {
+	parts := strings.Fields(modes)
+	if len(parts) == 0 {
+		return errors.New("usage: /mode <modes>")
+	}
+	modeStr := parts[0]
+	if !strings.HasPrefix(modeStr, "+") && !strings.HasPrefix(modeStr, "-") {
+		modeStr = "+" + modeStr
+	}
+	params := parts[1:]
+	pi := 0
+	adding := true
+	now := time.Now()
+	for _, r := range modeStr {
+		switch r {
+		case '+':
+			adding = true
+		case '-':
+			adding = false
+		case 'm', 't', 'n', 'i':
+			if err := b.st.SetChatFlag(b.user.ID, name, string(r), adding, now); err != nil {
+				return chatFriendlyErr(err)
+			}
+		case 'k':
+			key := ""
+			if adding {
+				if pi >= len(params) {
+					return errors.New("mode +k needs a key")
+				}
+				key = params[pi]
+				pi++
+			}
+			if err := b.st.SetChatKey(b.user.ID, name, key, now); err != nil {
+				return chatFriendlyErr(err)
+			}
+		case 'b':
+			if pi >= len(params) {
+				return errors.New("mode +b/-b needs a mask")
+			}
+			mask := params[pi]
+			pi++
+			if err := b.st.SetChatBan(b.user.ID, name, mask, adding, now); err != nil {
+				return chatFriendlyErr(err)
+			}
+		case 'v', 'h', 'o', 'a', 'q':
+			if pi >= len(params) {
+				return fmt.Errorf("mode %c needs a nick", r)
+			}
+			target := params[pi]
+			pi++
+			rank := map[rune]int{
+				'v': store.ChatRankVoice,
+				'h': store.ChatRankHalfop,
+				'o': store.ChatRankOp,
+				'a': store.ChatRankAdmin,
+				'q': store.ChatRankFounder,
+			}[r]
+			if !adding {
+				rank = store.ChatRankNone
+			}
+			if err := b.st.SetChatRank(b.user.ID, name, target, rank, now); err != nil {
+				return chatFriendlyErr(err)
+			}
+		default:
+			return fmt.Errorf("unknown mode %q", string(r))
+		}
+	}
+	return nil
+}
+
+func (b inboxBackend) ChatKick(name, target, reason string) error {
+	return chatFriendlyErr(b.st.KickChatMember(b.user.ID, name, target, reason, time.Now()))
+}
+
+func (b inboxBackend) ChatInvite(name, target string) error {
+	return chatFriendlyErr(b.st.InviteChatUser(b.user.ID, name, target, time.Now()))
+}
+
+func chatStateFromStore(state store.ChatChannelState) tui.ChatState {
+	out := tui.ChatState{
+		Channel: tui.ChatChannel{
+			Name:        state.Channel.Name,
+			Topic:       state.Channel.Topic,
+			Modes:       state.Channel.ModeString(),
+			MemberCount: len(state.Members),
+		},
+		Bans: state.Bans,
+	}
+	for _, m := range state.Members {
+		out.Members = append(out.Members, tui.ChatMember{Username: m.Username, Rank: m.Rank})
+	}
+	for _, msg := range state.Messages {
+		out.Messages = append(out.Messages, tui.ChatMessage{
+			ID:        msg.ID,
+			Username:  msg.Username,
+			Kind:      msg.Kind,
+			Body:      msg.Body,
+			CreatedAt: msg.CreatedAt,
+		})
+	}
+	return out
+}
+
+func chatFriendlyErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, store.ErrChatChannelNotFound):
+		return errors.New("channel not found")
+	case errors.Is(err, store.ErrChatNotMember):
+		return errors.New("you're not in that channel")
+	case errors.Is(err, store.ErrChatBanned):
+		return errors.New("you're banned from that channel")
+	case errors.Is(err, store.ErrChatInviteOnly):
+		return errors.New("that channel is invite-only — ask for an invite")
+	case errors.Is(err, store.ErrChatBadKey):
+		return errors.New("wrong channel key")
+	case errors.Is(err, store.ErrChatModerated):
+		return errors.New("channel is moderated — you need voice to speak")
+	case errors.Is(err, store.ErrChatPrivileges):
+		return errors.New("you don't have permission to do that")
+	case errors.Is(err, store.ErrChatUserNotFound):
+		return errors.New("that user isn't registered")
+	default:
+		return err
+	}
+}

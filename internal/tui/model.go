@@ -24,6 +24,7 @@ const (
 	screenInbox screen = iota
 	screenRegister
 	screenRecover
+	screenChat
 )
 
 type modalKind int
@@ -131,6 +132,8 @@ type Model struct {
 	deleteErr      string
 
 	inboxBackend   InboxBackend
+	chatBackend    ChatBackend
+	chat           chatState
 	compose        composeState
 	reg            registerState
 	regBackend     RegisterBackend
@@ -179,6 +182,7 @@ func NewLab() Model {
 		settingsTZ:    newInput(st, "e.g. America/Chicago", 64),
 		settingsTheme: newInput(st, "auto, dark, or light", 16),
 		deleteInput:   newInput(st, "type your username to confirm", 30),
+		chat:          newChatState(st),
 		spinner:       sp,
 		uid:           100,
 	}
@@ -366,6 +370,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case rulesLoadedMsg:
 		return m.finishRulesLoaded(msg)
 
+	case chatChannelsMsg:
+		return m.finishChatChannels(msg)
+
+	case chatStateMsg:
+		return m.finishChatState(msg)
+
+	case chatJoinedMsg:
+		return m.finishChatJoined(msg)
+
+	case chatPartedMsg:
+		return m.finishChatParted(msg)
+
+	case chatActionResult:
+		return m.finishChatAction(msg)
+
+	case chatTickMsg:
+		if msg.seq != m.chat.seq || m.screen != screenChat || m.chatBackend == nil {
+			return m, nil
+		}
+		return m, tea.Batch(m.chatChannelsCmd(), chatTickCmd(msg.seq))
+
 	case tea.PasteMsg:
 		return m.handlePaste(msg)
 
@@ -377,6 +402,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.screen == screenRecover {
 			nm, cmd := m.handleRecoverKey(msg)
 			return nm, tea.Batch(cmd, clearScreenCmd())
+		}
+		if m.screen == screenChat {
+			return m.handleChatKey(msg)
 		}
 		return m.handleInboxKey(msg)
 	}
@@ -413,6 +441,7 @@ func (m *Model) applyStylesToInputs() {
 	m.deleteInput.SetStyles(st.Input)
 	m.recover.username.SetStyles(st.Input)
 	m.recover.code.SetStyles(st.Input)
+	m.chat.input.SetStyles(st.Input)
 }
 
 // ---------- threads ----------
@@ -748,6 +777,8 @@ func (m Model) View() tea.View {
 			content = m.registerView()
 		case screenRecover:
 			content = m.recoverView()
+		case screenChat:
+			content = m.chatView()
 		default:
 			content = m.inboxView()
 		}
@@ -771,6 +802,9 @@ func (m Model) View() tea.View {
 			domain = m.recoverDomain
 		}
 		v.WindowTitle = "recover@" + domain
+	}
+	if m.screen == screenChat {
+		v.WindowTitle = m.account.Email + " · irc"
 	}
 	return v
 }
@@ -1139,6 +1173,9 @@ func (m Model) bottomView() string {
 func (m *Model) layout() {
 	m.clampSelection()
 	m.refreshPreview()
+	if m.width > 0 && m.height > 0 {
+		m.layoutChat()
+	}
 }
 
 // refreshPreview rebuilds the reading-pane viewport from the selected thread.

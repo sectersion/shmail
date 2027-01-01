@@ -20,6 +20,7 @@ Screenshots from the real Bubble Tea TUI over local demo data (`go run ./cmd/uil
 - **Compose** — new mail, reply, reply-all, forward, CC/BCC, multiple recipients, and saved drafts (`:drafts`) that survive a dropped session.
 - **Delivery visibility** — queued/sent/failed states with `:retry`, plus Resend delivery events (delivered, bounced, complained, delayed, failed).
 - **Search** — SQLite FTS5 full-text search over message bodies, subjects, and addresses, with matching-snippet previews plus `from:`, `to:`, `subject:`, `is:unread`, `is:read`, `is:spam`, `before:`, and `after:` operators.
+- **Built-in IRC-style chat** — `:irc` opens a self-contained terminal chat workspace with `#channels`, persisted history, live polling, IRC-style ranks (`~ & @ % +` for founder/admin/op/halfop/voice), and channel modes (`+m`, `+t`, `+n`, `+i`, `+k`, `+b`). No external IRC server or network is required.
 - **Spam filtering** — local heuristics, SPF/DKIM/DMARC signals, sender burst detection, a per-user Bayesian learner, allowlist/blocklist (`:allow`, `:unallow`, `:block`, `:unblock`, `:rules`), hidden spam threads, and `:spam`/`:not-spam`/`:spam-view`.
 - **Account safety** — `:keys` lists keys with fingerprints, labels, added and last-used dates; `:keys add` enrolls a pasted public key; `:keys remove <n>` revokes one (never the last key); `:keys label <n> <name>` renames.
 - **Profile** — `:settings` edits your display name, mail signature, IANA timezone, and theme (`auto` follows the terminal, or force `dark`/`light`); the display name is shown on outbound `From` while the address always stays your authenticated account address, and all timestamps render in your chosen timezone.
@@ -53,6 +54,7 @@ Type `:` in the inbox to open the command palette, or press `?` for the key map.
 | `:refresh` | Sync mail from Resend |
 | `:retry` | Resend the failed message in the selected thread |
 | `:keys`, `:keys add`, `:keys remove <n>`, `:keys label <n> <name>` | Manage SSH keys |
+| `:irc` / `:chat` | Open the built-in IRC-style chat workspace |
 | `:settings` | Edit display name, mail signature, timezone, and theme |
 | `:activity` | Show recent account security activity |
 | `:delete` | Permanently delete your account (non-owner) |
@@ -67,6 +69,15 @@ Type `:` in the inbox to open the command palette, or press `?` for the key map.
 | `:help`, `:q` | Help or close the session |
 
 Keys: `j`/`k` or arrows move, `enter` opens, `esc` goes back, `c` compose, `r` reply, `a` reply-all, `f` forward, `u` toggle read, `n` next unread, `z` toggle quoted text, `[`/`]` previous/next message in a thread, `/` search, `:` command palette, `?` help, `q` quit. Bracketed paste works in wizards and inputs (invite codes, recovery codes, usernames, public keys, compose, search).
+
+## Built-in IRC-style chat
+
+Type `:irc` (or `:chat`) in the inbox to switch to a terminal chat workspace; `esc` returns to mail. Channels, members, ranks, modes, bans, invites, and messages live in the same SQLite database — there is no external IRC server.
+
+- **Ranks** mirror IRC prefixes: founder `~`, admin `&`, op `@`, halfop `%`, voice `+`, then ordinary members. The first user to join a new channel becomes its founder; if the founder parts, the highest-ranked remaining member is promoted.
+- **Channel modes**: `+m` moderated (only voiced and above can speak), `+t` topic lock (halfop and above can change the topic), `+n` no external messages, `+i` invite-only, `+k <key>` join key, `+b <mask>` username ban mask.
+- **Commands** typed in the chat input: `/join [#channel] [key]`, `/part`, `/topic [text]`, `/mode <modes>` (for example `/mode +m`, `/mode +o maya`, `/mode +b arjun`), `/op`, `/deop`, `/voice`, `/devoice`, `/halfop`, `/dehalfop`, `/kick <nick> [reason]`, `/ban`, `/unban`, `/invite <nick>`, `/me <text>`, `/names`, `/list`, `/help`, `/quit`.
+- **Keys**: `tab`/`shift+tab` switch channels, `pgup`/`pgdown` scroll the buffer, `enter` sends, `esc` returns to mail.
 
 ## Command mode over SSH
 

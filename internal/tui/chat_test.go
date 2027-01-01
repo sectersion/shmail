@@ -1,0 +1,231 @@
+package tui
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/charmbracelet/x/ansi"
+)
+
+type fakeChatBackend struct {
+	channels []ChatChannel
+	state    ChatState
+	calls    []string
+	err      error
+}
+
+func (f *fakeChatBackend) note(s string) { f.calls = append(f.calls, s) }
+
+func (f *fakeChatBackend) ChatChannels() ([]ChatChannel, error) {
+	f.note("channels")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.channels, nil
+}
+
+func (f *fakeChatBackend) ChatJoin(name, key string) (ChatState, error) {
+	f.note("join " + name + " " + key)
+	if f.err != nil {
+		return ChatState{}, f.err
+	}
+	found := false
+	for _, ch := range f.channels {
+		if ch.Name == name {
+			found = true
+			break
+		}
+	}
+	if !found {
+		f.channels = append(f.channels, ChatChannel{Name: name, MemberCount: 1})
+	}
+	f.state.Channel.Name = name
+	return f.state, nil
+}
+
+func (f *fakeChatBackend) ChatPart(name string) error {
+	f.note("part " + name)
+	return f.err
+}
+
+func (f *fakeChatBackend) ChatState(name string) (ChatState, error) {
+	f.note("state " + name)
+	if f.err != nil {
+		return ChatState{}, f.err
+	}
+	return f.state, nil
+}
+
+func (f *fakeChatBackend) ChatSend(name, kind, body string) error {
+	f.note("send " + name + " " + kind + " " + body)
+	if f.err != nil {
+		return f.err
+	}
+	f.state.Messages = append(f.state.Messages, ChatMessage{Username: "oliver", Kind: kind, Body: body})
+	return nil
+}
+
+func (f *fakeChatBackend) ChatMarkRead(name string, lastID int64) error {
+	f.note("read " + name)
+	return nil
+}
+
+func (f *fakeChatBackend) ChatSetTopic(name, topic string) error {
+	f.note("topic " + name + " " + topic)
+	return f.err
+}
+
+func (f *fakeChatBackend) ChatSetMode(name, modes string) error {
+	f.note("mode " + name + " " + modes)
+	return f.err
+}
+
+func (f *fakeChatBackend) ChatKick(name, target, reason string) error {
+	f.note("kick " + name + " " + target + " " + reason)
+	return f.err
+}
+
+func (f *fakeChatBackend) ChatInvite(name, target string) error {
+	f.note("invite " + name + " " + target)
+	return f.err
+}
+
+func newChatTestModel(t *testing.T) (Model, *fakeChatBackend) {
+	t.Helper()
+	backend := &fakeInboxBackend{threads: liveThreads()}
+	m := newLiveInbox(t, backend, liveAccount(true))
+	fake := &fakeChatBackend{
+		channels: []ChatChannel{{Name: "#general", Topic: "shmail lounge", Modes: "+m", MemberCount: 2, UnreadCount: 1}},
+		state: ChatState{
+			Channel: ChatChannel{Name: "#general", Topic: "shmail lounge", Modes: "+m", MemberCount: 2},
+			Members: []ChatMember{{Username: "oliver", Rank: chatRankFounder}, {Username: "maya", Rank: chatRankVoice}},
+			Messages: []ChatMessage{
+				{ID: 1, Username: "oliver", Kind: "system", Body: "* oliver created #general"},
+				{ID: 2, Username: "maya", Kind: "msg", Body: "hello from chat"},
+			},
+		},
+	}
+	m.chatBackend = fake
+	return m, fake
+}
+
+func TestChatOpensAndSendsMessages(t *testing.T) {
+	m, fake := newChatTestModel(t)
+	m, cmd := press(t, m, ":", "i", "r", "c", "enter")
+	m = settleCmd(t, m, cmd)
+	if m.screen != screenChat || m.chat.active != "#general" {
+		t.Fatalf("screen=%v active=%q", m.screen, m.chat.active)
+	}
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"channels", "#general", "shmail lounge", "hello from chat", "› "} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("chat view missing %q:\n%s", want, view)
+		}
+	}
+
+	m.chat.input.SetValue("hi everyone")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "send #general msg hi everyone") {
+		t.Fatalf("calls = %v", fake.calls)
+	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "hi everyone") {
+		t.Fatalf("sent message not in view:\n%s", view)
+	}
+}
+
+func TestChatCommandsAndPermissionErrors(t *testing.T) {
+	m, fake := newChatTestModel(t)
+	m, cmd := press(t, m, ":", "i", "r", "c", "enter")
+	m = settleCmd(t, m, cmd)
+
+	m.chat.input.SetValue("/me waves")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "send #general me waves") {
+		t.Fatalf("me calls = %v", fake.calls)
+	}
+
+	m.chat.input.SetValue("/op maya")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "mode #general +o maya") {
+		t.Fatalf("op calls = %v", fake.calls)
+	}
+
+	m.chat.input.SetValue("/topic new topic")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "topic #general new topic") {
+		t.Fatalf("topic calls = %v", fake.calls)
+	}
+
+	m.chat.input.SetValue("/kick maya spam")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "kick #general maya spam") {
+		t.Fatalf("kick calls = %v", fake.calls)
+	}
+
+	m.chat.input.SetValue("/names")
+	m, _ = press(t, m, "enter")
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "~oliver") || !strings.Contains(view, "+maya") {
+		t.Fatalf("names missing:\n%s", view)
+	}
+
+	fake.err = errors.New("you don't have permission to do that")
+	m.chat.input.SetValue("/mode +m")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !strings.Contains(ansi.Strip(m.View().Content), "don't have permission") {
+		t.Fatalf("permission error not shown:\n%s", ansi.Strip(m.View().Content))
+	}
+
+	m, _ = press(t, m, "esc")
+	if m.screen != screenInbox {
+		t.Fatalf("esc should return to inbox, screen=%v", m.screen)
+	}
+}
+
+func TestChatChannelSwitchAndJoin(t *testing.T) {
+	m, fake := newChatTestModel(t)
+	fake.channels = append(fake.channels, ChatChannel{Name: "#dev", Topic: "dev"})
+	fake.state.Channel.Name = "#general"
+	m, cmd := press(t, m, ":", "i", "r", "c", "enter")
+	m = settleCmd(t, m, cmd)
+
+	m, cmd = press(t, m, "tab")
+	m = settleCmd(t, m, cmd)
+	if m.chat.active != "#dev" {
+		t.Fatalf("tab active = %q", m.chat.active)
+	}
+
+	m.chat.input.SetValue("/join #new secret")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "join #new secret") || m.chat.active != "#new" {
+		t.Fatalf("join calls=%v active=%q", fake.calls, m.chat.active)
+	}
+
+	// Tick reloads while the chat screen is open and stops after leaving.
+	nm, tickCmd := m.Update(chatTickMsg{seq: m.chat.seq})
+	m = nm.(Model)
+	if tickCmd == nil {
+		t.Fatal("chat tick should reschedule")
+	}
+	m, _ = press(t, m, "esc")
+	nm, tickCmd = m.Update(chatTickMsg{seq: m.chat.seq})
+	if tickCmd != nil {
+		t.Fatal("chat tick should stop after leaving chat")
+	}
+}
+
+func containsCall(calls []string, want string) bool {
+	for _, c := range calls {
+		if c == want {
+			return true
+		}
+	}
+	return false
+}

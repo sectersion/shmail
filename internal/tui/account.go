@@ -69,6 +69,11 @@ func pasteSingleLine(s string) string {
 // sanitizing codes, usernames, and key lines before they land in the field.
 func (m Model) handlePaste(msg tea.PasteMsg) (tea.Model, tea.Cmd) {
 	switch m.screen {
+	case screenChat:
+		var cmd tea.Cmd
+		m.chat.input, cmd = m.chat.input.Update(tea.PasteMsg{Content: pasteSingleLine(msg.Content)})
+		m.chat.err = ""
+		return m, cmd
 	case screenRegister:
 		if m.busy {
 			return m, nil

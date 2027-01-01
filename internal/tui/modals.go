@@ -343,7 +343,6 @@ func (m Model) commandModalView() string {
 			b.WriteString("\n")
 		}
 	}
-	b.WriteString("\n")
 	b.WriteString(st.ModalHint.Render("↑/↓ move · tab complete · enter run · esc cancel"))
 	return st.CommandBox.Width(w).Render(b.String())
 }
@@ -461,6 +460,10 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 		m.rulesAllowed = nil
 		m.rulesBlocked = nil
 		return m, nil
+	case "irc", "chat":
+		m.modal = modalNone
+		m.cmdError = ""
+		return m, m.openChat()
 	case "raw":
 		m.modal = modalNone
 		i := m.selectedThreadIdx()

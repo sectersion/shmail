@@ -311,6 +311,9 @@ func NewInboxSession(account Account, backend InboxBackend) Model {
 		m.applyPalette(true)
 	}
 	m.inboxBackend = backend
+	if cb, ok := backend.(ChatBackend); ok {
+		m.chatBackend = cb
+	}
 	m.selected = 0
 	m.query = ""
 	m.initCmd = tea.Batch(m.loadThreadsCmd(""), m.loadKeysCmd(), m.loadSpamCountCmd(), pollTickCmd())

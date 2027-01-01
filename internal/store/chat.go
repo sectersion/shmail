@@ -1,0 +1,1004 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"path"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/sectersion/shmail/internal/mail"
+)
+
+// Chat membership ranks mirror IRC channel prefixes.
+const (
+	ChatRankNone    = 0
+	ChatRankVoice   = 1
+	ChatRankHalfop  = 2
+	ChatRankOp      = 3
+	ChatRankAdmin   = 4
+	ChatRankFounder = 5
+)
+
+var (
+	ErrChatChannelNotFound = errors.New("chat: channel not found")
+	ErrChatNotMember       = errors.New("chat: not a member")
+	ErrChatBanned          = errors.New("chat: banned")
+	ErrChatInviteOnly      = errors.New("chat: invite only")
+	ErrChatBadKey          = errors.New("chat: bad channel key")
+	ErrChatModerated       = errors.New("chat: moderated")
+	ErrChatPrivileges      = errors.New("chat: insufficient privileges")
+	ErrChatUserNotFound    = errors.New("chat: user not found")
+)
+
+// ChatChannel is a channel row plus per-viewer stats for the channel list.
+type ChatChannel struct {
+	ID            int64
+	Name          string
+	Topic         string
+	TopicBy       string
+	TopicAt       time.Time
+	CreatedBy     int64
+	CreatedAt     time.Time
+	Moderated     bool
+	TopicLock     bool
+	NoExternal    bool
+	InviteOnly    bool
+	Key           string
+	MemberCount   int
+	UnreadCount   int
+	LastMessageAt time.Time
+}
+
+// ModeString returns the channel's active mode letters, e.g. "+mntk".
+func (c ChatChannel) ModeString() string {
+	var b strings.Builder
+	b.WriteByte('+')
+	if c.Moderated {
+		b.WriteByte('m')
+	}
+	if c.TopicLock {
+		b.WriteByte('t')
+	}
+	if c.NoExternal {
+		b.WriteByte('n')
+	}
+	if c.InviteOnly {
+		b.WriteByte('i')
+	}
+	if c.Key != "" {
+		b.WriteByte('k')
+	}
+	if b.Len() == 1 {
+		return ""
+	}
+	return b.String()
+}
+
+// ChatMember is one user in a channel with their rank.
+type ChatMember struct {
+	UserID   int64
+	Username string
+	Rank     int
+	JoinedAt time.Time
+}
+
+// ChatMessage is one channel message (or system event).
+type ChatMessage struct {
+	ID        int64
+	ChannelID int64
+	UserID    int64
+	Username  string
+	Kind      string // "msg", "me", or "system"
+	Body      string
+	CreatedAt time.Time
+}
+
+// ChatChannelState is the full state of a channel for a member.
+type ChatChannelState struct {
+	Channel  ChatChannel
+	Members  []ChatMember
+	Messages []ChatMessage
+	Bans     []string
+}
+
+// ChatRankPrefix returns the IRC-style prefix for a rank.
+func ChatRankPrefix(rank int) string {
+	switch rank {
+	case ChatRankVoice:
+		return "+"
+	case ChatRankHalfop:
+		return "%"
+	case ChatRankOp:
+		return "@"
+	case ChatRankAdmin:
+		return "&"
+	case ChatRankFounder:
+		return "~"
+	default:
+		return ""
+	}
+}
+
+// ChatRankLabel returns a human label for a rank.
+func ChatRankLabel(rank int) string {
+	switch rank {
+	case ChatRankVoice:
+		return "voice"
+	case ChatRankHalfop:
+		return "halfop"
+	case ChatRankOp:
+		return "op"
+	case ChatRankAdmin:
+		return "admin"
+	case ChatRankFounder:
+		return "founder"
+	default:
+		return "member"
+	}
+}
+
+// NormalizeChatChannelName validates and lowercases a channel name.
+func NormalizeChatChannelName(raw string) (string, error) {
+	name := strings.ToLower(strings.TrimSpace(raw))
+	if name == "" {
+		return "", errors.New("channel name is required")
+	}
+	if !strings.HasPrefix(name, "#") {
+		name = "#" + name
+	}
+	if len(name) < 3 || len(name) > 31 {
+		return "", errors.New("channel names are # followed by 2–30 letters, digits, _ or -")
+	}
+	for i, r := range name[1:] {
+		ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-'
+		if i == 0 && r == '-' {
+			ok = false
+		}
+		if !ok {
+			return "", errors.New("channel names are # followed by 2–30 letters, digits, _ or -")
+		}
+	}
+	return name, nil
+}
+
+const chatChannelColumns = `id, name, topic, topic_by, topic_at, created_by, created_at, moderated, topic_lock, no_external, invite_only, channel_key`
+
+func scanChatChannel(row interface{ Scan(...any) error }) (ChatChannel, error) {
+	var (
+		c                           ChatChannel
+		topicAt, created            int64
+		moderated, topicLock, noExt int
+		inviteOnly                  int
+	)
+	if err := row.Scan(&c.ID, &c.Name, &c.Topic, &c.TopicBy, &topicAt, &c.CreatedBy, &created,
+		&moderated, &topicLock, &noExt, &inviteOnly, &c.Key); err != nil {
+		return ChatChannel{}, err
+	}
+	c.TopicAt = fromUnix(topicAt)
+	c.CreatedAt = fromUnix(created)
+	c.Moderated = moderated != 0
+	c.TopicLock = topicLock != 0
+	c.NoExternal = noExt != 0
+	c.InviteOnly = inviteOnly != 0
+	return c, nil
+}
+
+func chatChannelByName(q dbtx, name string) (ChatChannel, error) {
+	c, err := scanChatChannel(q.QueryRow(`SELECT `+chatChannelColumns+` FROM chat_channels WHERE name = ?`, name))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ChatChannel{}, ErrChatChannelNotFound
+	}
+	if err != nil {
+		return ChatChannel{}, fmt.Errorf("lookup chat channel: %w", err)
+	}
+	return c, nil
+}
+
+func chatUsername(q dbtx, userID int64) (string, error) {
+	var username string
+	err := q.QueryRow(`SELECT username FROM users WHERE id = ?`, userID).Scan(&username)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrChatUserNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("lookup chat user: %w", err)
+	}
+	return username, nil
+}
+
+func chatUserByName(q dbtx, raw string) (int64, string, error) {
+	username := strings.ToLower(strings.TrimSpace(raw))
+	var id int64
+	var name string
+	err := q.QueryRow(`SELECT id, username FROM users WHERE username = ?`, username).Scan(&id, &name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", ErrChatUserNotFound
+	}
+	if err != nil {
+		return 0, "", fmt.Errorf("lookup chat user: %w", err)
+	}
+	return id, name, nil
+}
+
+func chatMemberRank(q dbtx, channelID, userID int64) (int, error) {
+	var rank int
+	err := q.QueryRow(`SELECT rank FROM chat_members WHERE channel_id = ? AND user_id = ?`, channelID, userID).Scan(&rank)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrChatNotMember
+	}
+	if err != nil {
+		return 0, fmt.Errorf("lookup chat member: %w", err)
+	}
+	return rank, nil
+}
+
+func chatIsBanned(q dbtx, channelID int64, username string) (bool, error) {
+	rows, err := q.Query(`SELECT mask FROM chat_bans WHERE channel_id = ?`, channelID)
+	if err != nil {
+		return false, fmt.Errorf("list chat bans: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var mask string
+		if err := rows.Scan(&mask); err != nil {
+			return false, fmt.Errorf("scan chat ban: %w", err)
+		}
+		if chatMaskMatches(mask, username) {
+			return true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("iterate chat bans: %w", err)
+	}
+	return false, nil
+}
+
+func chatMaskMatches(mask, username string) bool {
+	mask = strings.ToLower(strings.TrimSpace(mask))
+	username = strings.ToLower(strings.TrimSpace(username))
+	if mask == "" || username == "" {
+		return false
+	}
+	if !strings.ContainsAny(mask, "*?") {
+		return mask == username
+	}
+	ok, err := path.Match(mask, username)
+	return err == nil && ok
+}
+
+func insertChatSystemMessage(q dbtx, channelID, actorID int64, body string, now time.Time) error {
+	body = strings.TrimSpace(mail.SanitizeHeader(body))
+	if body == "" {
+		return nil
+	}
+	if _, err := q.Exec(
+		`INSERT INTO chat_messages (channel_id, user_id, kind, body, created_at) VALUES (?, ?, 'system', ?, ?)`,
+		channelID, actorID, body, now.Unix(),
+	); err != nil {
+		return fmt.Errorf("insert chat system message: %w", err)
+	}
+	return nil
+}
+
+// JoinChatChannel joins a channel, creating it (with the joiner as founder)
+// when it does not exist. It enforces bans, keys, and invite-only mode.
+func (s *Store) JoinChatChannel(userID int64, rawName, key string, now time.Time) (ChatChannelState, error) {
+	name, err := NormalizeChatChannelName(rawName)
+	if err != nil {
+		return ChatChannelState{}, err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return ChatChannelState{}, fmt.Errorf("begin join chat: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	username, err := chatUsername(tx, userID)
+	if err != nil {
+		return ChatChannelState{}, err
+	}
+	ch, err := chatChannelByName(tx, name)
+	if errors.Is(err, ErrChatChannelNotFound) {
+		res, err := tx.Exec(`INSERT INTO chat_channels (name, created_by, created_at) VALUES (?, ?, ?)`, name, userID, now.Unix())
+		if err != nil {
+			return ChatChannelState{}, fmt.Errorf("create chat channel: %w", err)
+		}
+		chID, err := res.LastInsertId()
+		if err != nil {
+			return ChatChannelState{}, fmt.Errorf("create chat channel: %w", err)
+		}
+		if _, err := tx.Exec(`INSERT INTO chat_members (channel_id, user_id, rank, joined_at) VALUES (?, ?, ?, ?)`, chID, userID, ChatRankFounder, now.Unix()); err != nil {
+			return ChatChannelState{}, fmt.Errorf("insert chat founder: %w", err)
+		}
+		if err := insertChatSystemMessage(tx, chID, userID, "* "+username+" created "+name, now); err != nil {
+			return ChatChannelState{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return ChatChannelState{}, fmt.Errorf("commit join chat: %w", err)
+		}
+		return s.ChatChannelState(userID, name)
+	}
+	if err != nil {
+		return ChatChannelState{}, err
+	}
+
+	banned, err := chatIsBanned(tx, ch.ID, username)
+	if err != nil {
+		return ChatChannelState{}, err
+	}
+	if banned {
+		return ChatChannelState{}, ErrChatBanned
+	}
+	var member int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM chat_members WHERE channel_id = ? AND user_id = ?`, ch.ID, userID).Scan(&member); err != nil {
+		return ChatChannelState{}, fmt.Errorf("check chat membership: %w", err)
+	}
+	if member == 0 {
+		if ch.Key != "" && strings.TrimSpace(key) != ch.Key {
+			return ChatChannelState{}, ErrChatBadKey
+		}
+		if ch.InviteOnly {
+			res, err := tx.Exec(`DELETE FROM chat_invites WHERE channel_id = ? AND user_id = ?`, ch.ID, userID)
+			if err != nil {
+				return ChatChannelState{}, fmt.Errorf("consume chat invite: %w", err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return ChatChannelState{}, fmt.Errorf("consume chat invite: %w", err)
+			}
+			if n == 0 {
+				return ChatChannelState{}, ErrChatInviteOnly
+			}
+		}
+		if _, err := tx.Exec(`INSERT INTO chat_members (channel_id, user_id, rank, joined_at) VALUES (?, ?, 0, ?)`, ch.ID, userID, now.Unix()); err != nil {
+			return ChatChannelState{}, fmt.Errorf("insert chat member: %w", err)
+		}
+		if err := insertChatSystemMessage(tx, ch.ID, userID, "* "+username+" joined "+name, now); err != nil {
+			return ChatChannelState{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return ChatChannelState{}, fmt.Errorf("commit join chat: %w", err)
+	}
+	return s.ChatChannelState(userID, name)
+}
+
+// PartChatChannel leaves a channel; empty channels are removed.
+func (s *Store) PartChatChannel(userID int64, rawName string, now time.Time) error {
+	name, err := NormalizeChatChannelName(rawName)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin part chat: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	ch, err := chatChannelByName(tx, name)
+	if err != nil {
+		return err
+	}
+	rank, err := chatMemberRank(tx, ch.ID, userID)
+	if err != nil {
+		return err
+	}
+	username, err := chatUsername(tx, userID)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM chat_members WHERE channel_id = ? AND user_id = ?`, ch.ID, userID); err != nil {
+		return fmt.Errorf("remove chat member: %w", err)
+	}
+	var remaining int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM chat_members WHERE channel_id = ?`, ch.ID).Scan(&remaining); err != nil {
+		return fmt.Errorf("count chat members: %w", err)
+	}
+	if remaining == 0 {
+		if _, err := tx.Exec(`DELETE FROM chat_channels WHERE id = ?`, ch.ID); err != nil {
+			return fmt.Errorf("delete empty chat channel: %w", err)
+		}
+		return tx.Commit()
+	}
+	if err := insertChatSystemMessage(tx, ch.ID, userID, "* "+username+" left "+name, now); err != nil {
+		return err
+	}
+	if rank == ChatRankFounder {
+		var nextID int64
+		var nextName string
+		err := tx.QueryRow(
+			`SELECT m.user_id, u.username FROM chat_members m JOIN users u ON u.id = m.user_id
+			 WHERE m.channel_id = ? ORDER BY m.rank DESC, m.joined_at ASC, m.user_id ASC LIMIT 1`,
+			ch.ID,
+		).Scan(&nextID, &nextName)
+		if err == nil {
+			if _, err := tx.Exec(`UPDATE chat_members SET rank = ? WHERE channel_id = ? AND user_id = ?`, ChatRankFounder, ch.ID, nextID); err != nil {
+				return fmt.Errorf("promote chat founder: %w", err)
+			}
+			if err := insertChatSystemMessage(tx, ch.ID, nextID, "* "+nextName+" is now founder of "+name, now); err != nil {
+				return err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit part chat: %w", err)
+	}
+	return nil
+}
+
+// ListChatChannels returns the channels userID has joined with member and
+// unread counts.
+func (s *Store) ListChatChannels(userID int64) ([]ChatChannel, error) {
+	rows, err := s.db.Query(
+		`SELECT `+chatChannelColumns+`,
+		        (SELECT COUNT(*) FROM chat_members x WHERE x.channel_id = c.id),
+		        (SELECT COUNT(*) FROM chat_messages m WHERE m.channel_id = c.id AND m.id > cm.last_read_id AND m.user_id <> ?),
+		        COALESCE((SELECT MAX(m.created_at) FROM chat_messages m WHERE m.channel_id = c.id), c.created_at)
+		 FROM chat_channels c JOIN chat_members cm ON cm.channel_id = c.id AND cm.user_id = ?
+		 ORDER BY c.name`,
+		userID, userID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list chat channels: %w", err)
+	}
+	defer rows.Close()
+	var out []ChatChannel
+	for rows.Next() {
+		var (
+			c                           ChatChannel
+			topicAt, created, last      int64
+			moderated, topicLock, noExt int
+			inviteOnly                  int
+			memberCount, unread         int
+		)
+		if err := rows.Scan(&c.ID, &c.Name, &c.Topic, &c.TopicBy, &topicAt, &c.CreatedBy, &created,
+			&moderated, &topicLock, &noExt, &inviteOnly, &c.Key, &memberCount, &unread, &last); err != nil {
+			return nil, fmt.Errorf("scan chat channel: %w", err)
+		}
+		c.TopicAt = fromUnix(topicAt)
+		c.CreatedAt = fromUnix(created)
+		c.LastMessageAt = fromUnix(last)
+		c.Moderated = moderated != 0
+		c.TopicLock = topicLock != 0
+		c.NoExternal = noExt != 0
+		c.InviteOnly = inviteOnly != 0
+		c.MemberCount = memberCount
+		c.UnreadCount = unread
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate chat channels: %w", err)
+	}
+	return out, nil
+}
+
+// ChatChannelState returns a member's view of a channel.
+func (s *Store) ChatChannelState(userID int64, rawName string) (ChatChannelState, error) {
+	name, err := NormalizeChatChannelName(rawName)
+	if err != nil {
+		return ChatChannelState{}, err
+	}
+	ch, err := chatChannelByName(s.db, name)
+	if err != nil {
+		return ChatChannelState{}, err
+	}
+	if _, err := chatMemberRank(s.db, ch.ID, userID); err != nil {
+		return ChatChannelState{}, err
+	}
+	state := ChatChannelState{Channel: ch}
+
+	memberRows, err := s.db.Query(
+		`SELECT m.user_id, u.username, m.rank, m.joined_at
+		 FROM chat_members m JOIN users u ON u.id = m.user_id
+		 WHERE m.channel_id = ? ORDER BY m.rank DESC, u.username`,
+		ch.ID,
+	)
+	if err != nil {
+		return ChatChannelState{}, fmt.Errorf("list chat members: %w", err)
+	}
+	for memberRows.Next() {
+		var (
+			m      ChatMember
+			joined int64
+		)
+		if err := memberRows.Scan(&m.UserID, &m.Username, &m.Rank, &joined); err != nil {
+			_ = memberRows.Close()
+			return ChatChannelState{}, fmt.Errorf("scan chat member: %w", err)
+		}
+		m.JoinedAt = fromUnix(joined)
+		state.Members = append(state.Members, m)
+	}
+	if err := memberRows.Err(); err != nil {
+		_ = memberRows.Close()
+		return ChatChannelState{}, fmt.Errorf("iterate chat members: %w", err)
+	}
+	_ = memberRows.Close()
+	state.Channel.MemberCount = len(state.Members)
+
+	msgRows, err := s.db.Query(
+		`SELECT m.id, m.channel_id, m.user_id, u.username, m.kind, m.body, m.created_at
+		 FROM chat_messages m JOIN users u ON u.id = m.user_id
+		 WHERE m.channel_id = ? ORDER BY m.id DESC LIMIT 100`,
+		ch.ID,
+	)
+	if err != nil {
+		return ChatChannelState{}, fmt.Errorf("list chat messages: %w", err)
+	}
+	for msgRows.Next() {
+		var (
+			m       ChatMessage
+			created int64
+		)
+		if err := msgRows.Scan(&m.ID, &m.ChannelID, &m.UserID, &m.Username, &m.Kind, &m.Body, &created); err != nil {
+			_ = msgRows.Close()
+			return ChatChannelState{}, fmt.Errorf("scan chat message: %w", err)
+		}
+		m.CreatedAt = fromUnix(created)
+		state.Messages = append(state.Messages, m)
+	}
+	if err := msgRows.Err(); err != nil {
+		_ = msgRows.Close()
+		return ChatChannelState{}, fmt.Errorf("iterate chat messages: %w", err)
+	}
+	_ = msgRows.Close()
+	for i, j := 0, len(state.Messages)-1; i < j; i, j = i+1, j-1 {
+		state.Messages[i], state.Messages[j] = state.Messages[j], state.Messages[i]
+	}
+
+	banRows, err := s.db.Query(`SELECT mask FROM chat_bans WHERE channel_id = ? ORDER BY mask`, ch.ID)
+	if err != nil {
+		return ChatChannelState{}, fmt.Errorf("list chat bans: %w", err)
+	}
+	defer banRows.Close()
+	for banRows.Next() {
+		var mask string
+		if err := banRows.Scan(&mask); err != nil {
+			return ChatChannelState{}, fmt.Errorf("scan chat ban: %w", err)
+		}
+		state.Bans = append(state.Bans, mask)
+	}
+	if err := banRows.Err(); err != nil {
+		return ChatChannelState{}, fmt.Errorf("iterate chat bans: %w", err)
+	}
+	return state, nil
+}
+
+// MarkChatRead advances a member's read marker for a channel.
+func (s *Store) MarkChatRead(userID int64, rawName string, lastID int64) error {
+	name, err := NormalizeChatChannelName(rawName)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.Exec(
+		`UPDATE chat_members
+		 SET last_read_id = CASE WHEN ? > last_read_id THEN ? ELSE last_read_id END
+		 WHERE user_id = ? AND channel_id = (SELECT id FROM chat_channels WHERE name = ?)`,
+		lastID, lastID, userID, name,
+	)
+	if err != nil {
+		return fmt.Errorf("mark chat read: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("mark chat read: %w", err)
+	}
+	if n == 0 {
+		return ErrChatNotMember
+	}
+	return nil
+}
+
+// PostChatMessage stores a channel message after enforcing membership and
+// moderated mode (+m).
+func (s *Store) PostChatMessage(userID int64, rawName, kind, body string, now time.Time) (ChatMessage, error) {
+	name, err := NormalizeChatChannelName(rawName)
+	if err != nil {
+		return ChatMessage{}, err
+	}
+	if kind != "me" {
+		kind = "msg"
+	}
+	body = strings.TrimSpace(mail.SanitizeHeader(body))
+	if body == "" {
+		return ChatMessage{}, errors.New("message is empty")
+	}
+	if utf8.RuneCountInString(body) > 1000 {
+		return ChatMessage{}, errors.New("message is too long (max 1000 characters)")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return ChatMessage{}, fmt.Errorf("begin post chat: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	ch, err := chatChannelByName(tx, name)
+	if err != nil {
+		return ChatMessage{}, err
+	}
+	rank, err := chatMemberRank(tx, ch.ID, userID)
+	if err != nil {
+		return ChatMessage{}, err
+	}
+	if ch.Moderated && rank < ChatRankVoice {
+		return ChatMessage{}, ErrChatModerated
+	}
+	username, err := chatUsername(tx, userID)
+	if err != nil {
+		return ChatMessage{}, err
+	}
+	res, err := tx.Exec(
+		`INSERT INTO chat_messages (channel_id, user_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?)`,
+		ch.ID, userID, kind, body, now.Unix(),
+	)
+	if err != nil {
+		return ChatMessage{}, fmt.Errorf("insert chat message: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return ChatMessage{}, fmt.Errorf("insert chat message: %w", err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE chat_members SET last_read_id = CASE WHEN ? > last_read_id THEN ? ELSE last_read_id END
+		 WHERE channel_id = ? AND user_id = ?`,
+		id, id, ch.ID, userID,
+	); err != nil {
+		return ChatMessage{}, fmt.Errorf("update chat read marker: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return ChatMessage{}, fmt.Errorf("commit post chat: %w", err)
+	}
+	return ChatMessage{ID: id, ChannelID: ch.ID, UserID: userID, Username: username, Kind: kind, Body: body, CreatedAt: fromUnix(now.Unix())}, nil
+}
+
+// SetChatTopic changes a channel topic. With +t, halfops and above may set it.
+func (s *Store) SetChatTopic(userID int64, rawName, topic string, now time.Time) error {
+	name, err := NormalizeChatChannelName(rawName)
+	if err != nil {
+		return err
+	}
+	topic = strings.TrimSpace(mail.SanitizeHeader(topic))
+	if utf8.RuneCountInString(topic) > 200 {
+		return errors.New("topic is too long (max 200 characters)")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin set chat topic: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	ch, err := chatChannelByName(tx, name)
+	if err != nil {
+		return err
+	}
+	rank, err := chatMemberRank(tx, ch.ID, userID)
+	if err != nil {
+		return err
+	}
+	if ch.TopicLock && rank < ChatRankHalfop {
+		return ErrChatPrivileges
+	}
+	username, err := chatUsername(tx, userID)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE chat_channels SET topic = ?, topic_by = ?, topic_at = ? WHERE id = ?`, topic, username, now.Unix(), ch.ID); err != nil {
+		return fmt.Errorf("set chat topic: %w", err)
+	}
+	msg := "* " + username + " cleared the topic"
+	if topic != "" {
+		msg = "* " + username + " set topic: " + topic
+	}
+	if err := insertChatSystemMessage(tx, ch.ID, userID, msg, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SetChatFlag toggles +m, +t, +n, or +i. Requires op or above.
+func (s *Store) SetChatFlag(userID int64, rawName, flag string, enabled bool, now time.Time) error {
+	name, err := NormalizeChatChannelName(rawName)
+	if err != nil {
+		return err
+	}
+	flag = strings.ToLower(strings.TrimSpace(flag))
+	var column string
+	switch flag {
+	case "m":
+		column = "moderated"
+	case "t":
+		column = "topic_lock"
+	case "n":
+		column = "no_external"
+	case "i":
+		column = "invite_only"
+	default:
+		return fmt.Errorf("unknown channel mode %q", flag)
+	}
+	val := 0
+	if enabled {
+		val = 1
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin set chat flag: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	ch, err := chatChannelByName(tx, name)
+	if err != nil {
+		return err
+	}
+	rank, err := chatMemberRank(tx, ch.ID, userID)
+	if err != nil {
+		return err
+	}
+	if rank < ChatRankOp {
+		return ErrChatPrivileges
+	}
+	username, err := chatUsername(tx, userID)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE chat_channels SET `+column+` = ? WHERE id = ?`, val, ch.ID); err != nil {
+		return fmt.Errorf("set chat mode: %w", err)
+	}
+	sign := "-"
+	if enabled {
+		sign = "+"
+	}
+	if err := insertChatSystemMessage(tx, ch.ID, userID, "* "+username+" set mode "+sign+flag, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SetChatKey sets or clears a channel key (+k). Requires op or above.
+func (s *Store) SetChatKey(userID int64, rawName, key string, now time.Time) error {
+	name, err := NormalizeChatChannelName(rawName)
+	if err != nil {
+		return err
+	}
+	key = strings.TrimSpace(mail.SanitizeHeader(key))
+	if strings.ContainsAny(key, " \t") {
+		return errors.New("channel key cannot contain spaces")
+	}
+	if len(key) > 32 {
+		return errors.New("channel key is too long (max 32 characters)")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin set chat key: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	ch, err := chatChannelByName(tx, name)
+	if err != nil {
+		return err
+	}
+	rank, err := chatMemberRank(tx, ch.ID, userID)
+	if err != nil {
+		return err
+	}
+	if rank < ChatRankOp {
+		return ErrChatPrivileges
+	}
+	username, err := chatUsername(tx, userID)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE chat_channels SET channel_key = ? WHERE id = ?`, key, ch.ID); err != nil {
+		return fmt.Errorf("set chat key: %w", err)
+	}
+	msg := "* " + username + " removed the channel key"
+	if key != "" {
+		msg = "* " + username + " set a channel key"
+	}
+	if err := insertChatSystemMessage(tx, ch.ID, userID, msg, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SetChatBan adds or removes a username mask ban (+b). Requires op or above.
+func (s *Store) SetChatBan(userID int64, rawName, mask string, banned bool, now time.Time) error {
+	name, err := NormalizeChatChannelName(rawName)
+	if err != nil {
+		return err
+	}
+	mask = strings.ToLower(strings.TrimSpace(mail.SanitizeHeader(mask)))
+	if mask == "" {
+		return errors.New("ban mask is required")
+	}
+	if len(mask) > 64 {
+		return errors.New("ban mask is too long (max 64 characters)")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin set chat ban: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	ch, err := chatChannelByName(tx, name)
+	if err != nil {
+		return err
+	}
+	rank, err := chatMemberRank(tx, ch.ID, userID)
+	if err != nil {
+		return err
+	}
+	if rank < ChatRankOp {
+		return ErrChatPrivileges
+	}
+	username, err := chatUsername(tx, userID)
+	if err != nil {
+		return err
+	}
+	msg := "* " + username + " unbanned " + mask
+	if banned {
+		if _, err := tx.Exec(
+			`INSERT INTO chat_bans (channel_id, mask, set_by, set_at) VALUES (?, ?, ?, ?)
+			 ON CONFLICT(channel_id, mask) DO UPDATE SET set_by = excluded.set_by, set_at = excluded.set_at`,
+			ch.ID, mask, userID, now.Unix(),
+		); err != nil {
+			return fmt.Errorf("set chat ban: %w", err)
+		}
+		msg = "* " + username + " banned " + mask
+	} else {
+		if _, err := tx.Exec(`DELETE FROM chat_bans WHERE channel_id = ? AND mask = ?`, ch.ID, mask); err != nil {
+			return fmt.Errorf("remove chat ban: %w", err)
+		}
+	}
+	if err := insertChatSystemMessage(tx, ch.ID, userID, msg, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SetChatRank grants or revokes a channel rank (+v/+h/+o/+a/+q). Requires op
+// or above, and the actor cannot change ranks above their own.
+func (s *Store) SetChatRank(userID int64, rawName, targetUsername string, newRank int, now time.Time) error {
+	name, err := NormalizeChatChannelName(rawName)
+	if err != nil {
+		return err
+	}
+	if newRank < ChatRankNone || newRank > ChatRankFounder {
+		return errors.New("unknown channel rank")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin set chat rank: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	ch, err := chatChannelByName(tx, name)
+	if err != nil {
+		return err
+	}
+	actorRank, err := chatMemberRank(tx, ch.ID, userID)
+	if err != nil {
+		return err
+	}
+	if actorRank < ChatRankOp {
+		return ErrChatPrivileges
+	}
+	targetID, targetName, err := chatUserByName(tx, targetUsername)
+	if err != nil {
+		return err
+	}
+	targetRank, err := chatMemberRank(tx, ch.ID, targetID)
+	if err != nil {
+		return err
+	}
+	if targetRank > actorRank || newRank > actorRank {
+		return ErrChatPrivileges
+	}
+	if _, err := tx.Exec(`UPDATE chat_members SET rank = ? WHERE channel_id = ? AND user_id = ?`, newRank, ch.ID, targetID); err != nil {
+		return fmt.Errorf("set chat rank: %w", err)
+	}
+	actorName, err := chatUsername(tx, userID)
+	if err != nil {
+		return err
+	}
+	var msg string
+	if newRank == ChatRankNone {
+		msg = "* " + actorName + " removed " + ChatRankLabel(targetRank) + " from " + targetName
+	} else {
+		msg = "* " + actorName + " gave " + ChatRankLabel(newRank) + " to " + targetName
+	}
+	if err := insertChatSystemMessage(tx, ch.ID, userID, msg, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// KickChatMember removes a member. Requires halfop or above and a target at or
+// below the actor's rank.
+func (s *Store) KickChatMember(userID int64, rawName, targetUsername, reason string, now time.Time) error {
+	name, err := NormalizeChatChannelName(rawName)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin kick chat: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	ch, err := chatChannelByName(tx, name)
+	if err != nil {
+		return err
+	}
+	actorRank, err := chatMemberRank(tx, ch.ID, userID)
+	if err != nil {
+		return err
+	}
+	if actorRank < ChatRankHalfop {
+		return ErrChatPrivileges
+	}
+	targetID, targetName, err := chatUserByName(tx, targetUsername)
+	if err != nil {
+		return err
+	}
+	if targetID == userID {
+		return errors.New("you can't kick yourself — use /part")
+	}
+	targetRank, err := chatMemberRank(tx, ch.ID, targetID)
+	if err != nil {
+		return err
+	}
+	if targetRank > actorRank {
+		return ErrChatPrivileges
+	}
+	if _, err := tx.Exec(`DELETE FROM chat_members WHERE channel_id = ? AND user_id = ?`, ch.ID, targetID); err != nil {
+		return fmt.Errorf("kick chat member: %w", err)
+	}
+	actorName, err := chatUsername(tx, userID)
+	if err != nil {
+		return err
+	}
+	reason = strings.TrimSpace(mail.SanitizeHeader(reason))
+	msg := "* " + actorName + " kicked " + targetName
+	if reason != "" {
+		msg += " (" + reason + ")"
+	}
+	if err := insertChatSystemMessage(tx, ch.ID, userID, msg, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// InviteChatUser records an invite for +i channels. Any member may invite.
+func (s *Store) InviteChatUser(userID int64, rawName, targetUsername string, now time.Time) error {
+	name, err := NormalizeChatChannelName(rawName)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin invite chat: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	ch, err := chatChannelByName(tx, name)
+	if err != nil {
+		return err
+	}
+	if _, err := chatMemberRank(tx, ch.ID, userID); err != nil {
+		return err
+	}
+	targetID, targetName, err := chatUserByName(tx, targetUsername)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(
+		`INSERT INTO chat_invites (channel_id, user_id, invited_by, created_at) VALUES (?, ?, ?, ?)
+		 ON CONFLICT(channel_id, user_id) DO UPDATE SET invited_by = excluded.invited_by, created_at = excluded.created_at`,
+		ch.ID, targetID, userID, now.Unix(),
+	); err != nil {
+		return fmt.Errorf("insert chat invite: %w", err)
+	}
+	actorName, err := chatUsername(tx, userID)
+	if err != nil {
+		return err
+	}
+	if err := insertChatSystemMessage(tx, ch.ID, userID, "* "+actorName+" invited "+targetName, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
