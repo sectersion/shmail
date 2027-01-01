@@ -54,3 +54,4 @@ All notable changes to shmail. The project is deployed continuously to Hack Club
 - `docs/attachments-spike.md` records Resend/MIME attachment limits and a future SSH-stream design; attachments UI remains deferred.
 - Local gitignored `design/*.html` mockups remain the visual reference and are never committed.
 - Chat media: `docs/demo-chat.gif` recorded with VHS from `docs/demo-chat.tape`, plus `docs/screenshots/chat.png`; README and Clanker submission packet link both.
+- `docs/guest-demo.md` records a guest/read-only demo proposal (reviewer invites, synthetic `demo@`, guest accounts); no guest code shipped pending a product decision.

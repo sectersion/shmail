@@ -70,7 +70,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 - [x] **`ssh help@`** — 45 min. Interactive/manual-style command reference over SSH.
 - [x] **SSH command-mode chat** — 1.5 h. `chat list/send/log/who` with JSON; shares chat backend.
 - [x] **`ssh finger@`/`whois@`** — 1 h. Public-safe user/channel presence directory with privacy settings.
-- [ ] **Guest/read-only demo access** — 3–4 h + product decision. Needed for Clanker tryability, but must not bypass invite/single-use rules; requires Oliver approval and a documented security model.
+- [ ] **Guest/read-only demo access** — 3–4 h + product decision. Needed for Clanker tryability, but must not bypass invite/single-use rules; requires Oliver approval and a documented security model. Proposal drafted: [docs/guest-demo.md](guest-demo.md) compares reviewer invites, a synthetic read-only `demo@` endpoint, and guest accounts; awaiting Oliver's decision, no code added.
 - [ ] **SSH session sharing/pair mode** — 4+ h. Experimental; likely out of scope unless product decision.
 
 ### Ship / demo / docs
