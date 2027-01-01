@@ -27,7 +27,7 @@ Screenshots from the real Bubble Tea TUI over local demo data (`go run ./cmd/uil
 - **Recovery** — `:recovery` generates eight one-time recovery codes (shown once, stored only as SHA-256 hashes). `ssh recover@shmail.vaultless.dev -p 2222` redeems one to enroll a new key. The owner can mint a one-time code for a locked-out user with `:recover <username>` and inspect accounts with `:users`.
 - **Owner tools** — `:invite` mints a single-use 15-minute invite code; `:recover`, `:users`, `:invite` are owner-only.
 
-The live Nest deployment serves the inbox, sending, inbound webhook, and spam filter; the account-safety commands above are implemented in this repo and awaiting the next deploy.
+The live Nest deployment serves the inbox, sending, inbound webhook, spam filter, and the account-safety, settings, and activity commands above.
 
 ## Account recovery and honest limits
 
