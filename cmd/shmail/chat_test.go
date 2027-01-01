@@ -430,3 +430,34 @@ func TestChatBackendReply(t *testing.T) {
 	}
 	_ = st
 }
+
+func TestChatBackendKick(t *testing.T) {
+	_, st, b := newOutboundBackend(t, nil, "")
+	if _, err := b.ChatJoin("#general", ""); err != nil {
+		t.Fatalf("owner join: %v", err)
+	}
+	now := time.Now()
+	maya, err := st.CreateUser("maya", false, now)
+	if err != nil {
+		t.Fatalf("CreateUser maya: %v", err)
+	}
+	mayaBackend := inboxBackend{st: st, user: maya, cfg: b.cfg}
+	if _, err := mayaBackend.ChatJoin("#general", ""); err != nil {
+		t.Fatalf("maya join: %v", err)
+	}
+	if err := mayaBackend.ChatKick("#general", "oliver", "nope"); err == nil || !strings.Contains(err.Error(), "permission") {
+		t.Fatalf("member kick error = %v", err)
+	}
+	if err := b.ChatKick("#general", "maya", "bye"); err != nil {
+		t.Fatalf("owner kick: %v", err)
+	}
+	members, err := st.ChatChannelMembers("#general")
+	if err != nil {
+		t.Fatalf("ChatChannelMembers: %v", err)
+	}
+	for _, m := range members {
+		if m.Username == "maya" {
+			t.Fatalf("kicked member still present: %+v", members)
+		}
+	}
+}
