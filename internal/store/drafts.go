@@ -64,7 +64,27 @@ func (s *Store) SaveDraft(d Draft, now time.Time) (Draft, error) {
 		d.UpdatedAt = fromUnix(updated)
 		return d, nil
 	}
-	res, err := s.db.Exec(
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Draft{}, fmt.Errorf("update draft: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	existing, err := scanDraft(tx.QueryRow(
+		`SELECT `+draftColumns+` FROM drafts WHERE id = ? AND user_id = ?`, d.ID, d.UserID,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Draft{}, ErrNotFound
+	}
+	if err != nil {
+		return Draft{}, fmt.Errorf("load draft before update: %w", err)
+	}
+	if existing.ThreadID != d.ThreadID || existing.Mode != d.Mode || existing.To != d.To || existing.CC != d.CC ||
+		existing.BCC != d.BCC || existing.Subject != d.Subject || existing.Body != d.Body {
+		if err := snapshotDraft(tx, existing); err != nil {
+			return Draft{}, err
+		}
+	}
+	res, err := tx.Exec(
 		`UPDATE drafts SET thread_id = ?, mode = ?, to_text = ?, cc_text = ?, bcc_text = ?,
 		   subject = ?, body_text = ?, updated_at = ? WHERE id = ? AND user_id = ?`,
 		d.ThreadID, d.Mode, d.To, d.CC, d.BCC, d.Subject, d.Body, updated, d.ID, d.UserID,
@@ -78,6 +98,9 @@ func (s *Store) SaveDraft(d Draft, now time.Time) (Draft, error) {
 	}
 	if n == 0 {
 		return Draft{}, ErrNotFound
+	}
+	if err := tx.Commit(); err != nil {
+		return Draft{}, fmt.Errorf("update draft: %w", err)
 	}
 	d.UpdatedAt = fromUnix(updated)
 	return d, nil

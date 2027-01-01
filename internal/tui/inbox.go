@@ -111,6 +111,28 @@ type SessionStore interface {
 	RevokeSession(id string) error
 }
 
+// DraftHistoryStore exposes previous draft versions and restore/delete
+// actions. Backends without draft history simply omit it.
+type DraftHistoryStore interface {
+	DraftRevisions(draftID string) ([]DraftRevisionInfo, error)
+	RestoreDraftRevision(draftID, revisionID string) (DraftInfo, error)
+	DeleteDraftRevision(draftID, revisionID string) error
+}
+
+// DraftRevisionInfo is one saved snapshot of a draft.
+type DraftRevisionInfo struct {
+	ID       string
+	DraftID  string
+	Mode     string
+	ThreadID string
+	To       string
+	CC       string
+	BCC      string
+	Subject  string
+	Body     string
+	SavedAt  time.Time
+}
+
 // SessionInfo is one live SSH session in the sessions modal.
 type SessionInfo struct {
 	ID          string
@@ -605,6 +627,26 @@ func (m Model) updateDraftsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		d := m.drafts[m.draftSel]
 		m.modal = modalNone
 		return m, m.openComposeDraft(d)
+	case "h":
+		if len(m.drafts) == 0 || !m.liveInbox() {
+			return m, nil
+		}
+		if _, ok := m.draftHistoryStore(); !ok {
+			m.toastNow("Draft history is unavailable", true)
+			return m, m.toastCmd()
+		}
+		m.clampDraftSelection()
+		m.draftHistoryDraftID = m.drafts[m.draftSel].ID
+		m.draftHistory = nil
+		m.draftHistorySel = 0
+		m.draftHistoryErr = ""
+		m.draftHistoryLoaded = false
+		m.modal = modalDraftHistory
+		if cmd := m.loadDraftHistoryCmd(m.draftHistoryDraftID); cmd != nil {
+			return m, cmd
+		}
+		m.draftHistoryLoaded = true
+		return m, nil
 	case "d", "delete":
 		if len(m.drafts) == 0 || !m.liveInbox() {
 			return m, nil

@@ -101,6 +101,13 @@ type fakeInboxBackend struct {
 	sessionsErr        error
 	revokeSessionCalls []string
 	revokeSessionErr   error
+
+	draftRevisions      []DraftRevisionInfo
+	draftHistoryErr     error
+	draftRestoreErr     error
+	draftRevDeleteErr   error
+	restoreCalls        []string
+	draftRevDeleteCalls []string
 }
 
 func (f *fakeInboxBackend) Send(req SendRequest) (SendOutcome, error) {
@@ -223,6 +230,62 @@ func (f *fakeInboxBackend) SpamCount() (int, error) {
 		}
 	}
 	return n, nil
+}
+
+func (f *fakeInboxBackend) DraftRevisions(draftID string) ([]DraftRevisionInfo, error) {
+	if f.draftHistoryErr != nil {
+		return nil, f.draftHistoryErr
+	}
+	var out []DraftRevisionInfo
+	for _, rev := range f.draftRevisions {
+		if rev.DraftID == draftID {
+			out = append(out, rev)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeInboxBackend) RestoreDraftRevision(draftID, revisionID string) (DraftInfo, error) {
+	f.restoreCalls = append(f.restoreCalls, draftID+":"+revisionID)
+	if f.draftRestoreErr != nil {
+		return DraftInfo{}, f.draftRestoreErr
+	}
+	for _, rev := range f.draftRevisions {
+		if rev.DraftID != draftID || rev.ID != revisionID {
+			continue
+		}
+		restored := DraftInfo{
+			ID: draftID, Mode: rev.Mode, ThreadID: rev.ThreadID, To: rev.To, CC: rev.CC, BCC: rev.BCC,
+			Subject: rev.Subject, Body: rev.Body, Updated: time.Now(),
+		}
+		found := false
+		for i := range f.drafts {
+			if f.drafts[i].ID == draftID {
+				f.drafts[i] = restored
+				found = true
+				break
+			}
+		}
+		if !found {
+			f.drafts = append(f.drafts, restored)
+		}
+		return restored, nil
+	}
+	return DraftInfo{}, errors.New("that draft version is already gone")
+}
+
+func (f *fakeInboxBackend) DeleteDraftRevision(draftID, revisionID string) error {
+	f.draftRevDeleteCalls = append(f.draftRevDeleteCalls, draftID+":"+revisionID)
+	if f.draftRevDeleteErr != nil {
+		return f.draftRevDeleteErr
+	}
+	for i, rev := range f.draftRevisions {
+		if rev.DraftID == draftID && rev.ID == revisionID {
+			f.draftRevisions = append(f.draftRevisions[:i], f.draftRevisions[i+1:]...)
+			return nil
+		}
+	}
+	return errors.New("that draft version is already gone")
 }
 
 func (f *fakeInboxBackend) Sessions() ([]SessionInfo, error) {

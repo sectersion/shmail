@@ -1024,7 +1024,7 @@ func (m Model) draftsModalView() string {
 	b.WriteString("\n")
 	hint := "esc close"
 	if m.liveInbox() && len(m.drafts) > 0 {
-		hint = "↑/↓ move · enter resume · d delete · esc close"
+		hint = "↑/↓ move · enter resume · h history · d delete · esc close"
 	}
 	b.WriteString(st.ModalHint.Render(hint))
 	return st.ModalBox.Width(w).Render(b.String())

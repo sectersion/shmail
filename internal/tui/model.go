@@ -50,6 +50,7 @@ const (
 	modalSavedSearches
 	modalTemplates
 	modalSessions
+	modalDraftHistory
 )
 
 type focusKind int
@@ -109,25 +110,31 @@ type Model struct {
 	sessionsLoaded bool
 	sessionsErr    string
 	sessionSel     int
-	cmdInput       textinput.Model
-	cmdHistory     []string
-	cmdHistIdx     int
-	cmdSel         int
-	cmdError       string
-	inviteCode     string
-	inviteExpires  time.Time
-	inviteSeq      int
-	rawText        string
-	contacts       []Contact
-	draftSeq       int
-	drafts         []DraftInfo
-	draftSel       int
-	draftsLoaded   bool
-	draftsErr      string
-	rulesAllowed   []string
-	rulesBlocked   []string
-	rulesLoaded    bool
-	rulesErr       string
+
+	draftHistory        []DraftRevisionInfo
+	draftHistoryDraftID string
+	draftHistorySel     int
+	draftHistoryLoaded  bool
+	draftHistoryErr     string
+	cmdInput            textinput.Model
+	cmdHistory          []string
+	cmdHistIdx          int
+	cmdSel              int
+	cmdError            string
+	inviteCode          string
+	inviteExpires       time.Time
+	inviteSeq           int
+	rawText             string
+	contacts            []Contact
+	draftSeq            int
+	drafts              []DraftInfo
+	draftSel            int
+	draftsLoaded        bool
+	draftsErr           string
+	rulesAllowed        []string
+	rulesBlocked        []string
+	rulesLoaded         bool
+	rulesErr            string
 
 	sshKeys        []SSHKeyInfo
 	keysLoaded     bool
@@ -409,6 +416,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case sessionRevokedMsg:
 		return m.finishSessionRevoked(msg)
+
+	case draftHistoryMsg:
+		return m.finishDraftHistory(msg)
+
+	case draftRestoredMsg:
+		return m.finishDraftRestored(msg)
+
+	case draftRevisionDeletedMsg:
+		return m.finishDraftRevisionDeleted(msg)
 
 	case draftDeletedMsg:
 		return m.finishDraftDeleted(msg)
@@ -743,6 +759,8 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.updateTemplatesKey(msg)
 	case modalSessions:
 		return m.updateSessionsKey(msg)
+	case modalDraftHistory:
+		return m.updateDraftHistoryKey(msg)
 	case modalHelp, modalKeys, modalInvite, modalRaw, modalContacts, modalRules:
 		if k == "esc" || k == "?" || k == "q" || k == "enter" {
 			m.modal = modalNone
@@ -994,6 +1012,8 @@ func (m Model) inboxView() string {
 		base = overlayCenter(base, m.templatesModalView(), m.width, m.height)
 	case modalSessions:
 		base = overlayCenter(base, m.sessionsModalView(), m.width, m.height)
+	case modalDraftHistory:
+		base = overlayCenter(base, m.draftHistoryModalView(), m.width, m.height)
 	case modalDisconnected:
 		base = overlayCenter(base, m.disconnectedView(), m.width, m.height)
 	case modalKeyAdd:

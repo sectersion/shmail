@@ -690,6 +690,75 @@ func (b inboxBackend) SpamCount() (int, error) {
 	return b.st.SpamCount(b.user.ID)
 }
 
+// DraftRevisions lists a draft's previous versions, newest first.
+func (b inboxBackend) DraftRevisions(draftID string) ([]tui.DraftRevisionInfo, error) {
+	id, err := strconv.ParseInt(draftID, 10, 64)
+	if err != nil {
+		return nil, errors.New("that draft is already gone")
+	}
+	if _, err := b.st.GetDraft(b.user.ID, id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, errors.New("that draft is already gone")
+		}
+		return nil, errors.New("couldn't load draft history — try again")
+	}
+	revisions, err := b.st.ListDraftRevisions(b.user.ID, id)
+	if err != nil {
+		return nil, errors.New("couldn't load draft history — try again")
+	}
+	out := make([]tui.DraftRevisionInfo, 0, len(revisions))
+	for _, rev := range revisions {
+		threadID := ""
+		if rev.ThreadID != 0 {
+			threadID = strconv.FormatInt(rev.ThreadID, 10)
+		}
+		out = append(out, tui.DraftRevisionInfo{
+			ID: strconv.FormatInt(rev.ID, 10), DraftID: draftID, Mode: rev.Mode, ThreadID: threadID,
+			To: rev.To, CC: rev.CC, BCC: rev.BCC, Subject: rev.Subject, Body: rev.Body, SavedAt: rev.SavedAt,
+		})
+	}
+	return out, nil
+}
+
+// RestoreDraftRevision restores one previous version into the draft.
+func (b inboxBackend) RestoreDraftRevision(draftID, revisionID string) (tui.DraftInfo, error) {
+	did, err := strconv.ParseInt(draftID, 10, 64)
+	if err != nil {
+		return tui.DraftInfo{}, errors.New("that draft is already gone")
+	}
+	rid, err := strconv.ParseInt(revisionID, 10, 64)
+	if err != nil {
+		return tui.DraftInfo{}, errors.New("that draft version is already gone")
+	}
+	draft, err := b.st.RestoreDraftRevision(b.user.ID, did, rid, time.Now())
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return tui.DraftInfo{}, errors.New("that draft version is already gone")
+		}
+		return tui.DraftInfo{}, errors.New("couldn't restore that draft version — try again")
+	}
+	return draftInfoFromStore(draft), nil
+}
+
+// DeleteDraftRevision removes one previous version of a draft.
+func (b inboxBackend) DeleteDraftRevision(draftID, revisionID string) error {
+	did, err := strconv.ParseInt(draftID, 10, 64)
+	if err != nil {
+		return errors.New("that draft is already gone")
+	}
+	rid, err := strconv.ParseInt(revisionID, 10, 64)
+	if err != nil {
+		return errors.New("that draft version is already gone")
+	}
+	if err := b.st.DeleteDraftRevision(b.user.ID, did, rid); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errors.New("that draft version is already gone")
+		}
+		return errors.New("couldn't delete that draft version — try again")
+	}
+	return nil
+}
+
 // Sessions lists the signed-in account's live SSH sessions, marking this one.
 func (b inboxBackend) Sessions() ([]tui.SessionInfo, error) {
 	if b.presence == nil {
