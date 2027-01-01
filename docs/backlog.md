@@ -58,7 +58,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 - [x] **SSH connection rate limiter** — 1–2 h. Throttle repeated auth failures/connections with Wish ratelimiter or custom middleware; tests.
 - [ ] **Owner audit console** — 1.5–2 h. Global send budget, active sessions, recent account events, suspicious auth failures; read-only modal/command.
 - [x] **Backup/restore tooling** — 2 h. Owner command or documented script for SQLite backup, verify integrity, restore drill; never overwrite backups.
-- [ ] **Fuzz/property tests** — 2–3 h. Fuzz sanitizer, search parser, chat command parser, webhook signature/payload, mbox import; add CI targets if fast.
+- [x] **Fuzz/property tests** — 2–3 h. Fuzz sanitizer, search parser, chat command parser, webhook signature/payload, mbox import; add CI targets if fast. Native Go fuzz targets cover sanitizer/HTML/search parser, mbox parse, spam scoring, webhook verify, and chat channel normalization; seed corpus runs in `go test ./...`, and `bash scripts/fuzz.sh [duration]` (also a short CI job) runs live fuzzing.
 - [ ] **Multi-session integration tests** — 2–3 h. Two SSH clients chat, presence, unread, reconnect, poll convergence; race-safe registry.
 - [x] **Deploy/release script** — 1–2 h. Makefile or script: test, vet, Linux build, backup, deploy, verify migration/listeners/webhook; release artifact.
 - [ ] **Config validation/docs** — 1 h. Every env var documented in `.env.example`/README; startup validation tests.
