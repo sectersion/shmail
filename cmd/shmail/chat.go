@@ -208,6 +208,8 @@ func (b inboxBackend) chatStateFromStore(state store.ChatChannelState) tui.ChatS
 			Kind:      msg.Kind,
 			Body:      msg.Body,
 			CreatedAt: msg.CreatedAt,
+			EditedAt:  msg.EditedAt,
+			DeletedAt: msg.DeletedAt,
 		})
 	}
 	return out
@@ -273,6 +275,15 @@ func (b inboxBackend) chatMemberFromStore(m store.ChatMember) tui.ChatMember {
 	return member
 }
 
+func (b inboxBackend) ChatEdit(messageID int64, body string) error {
+	_, err := b.st.EditChatMessage(b.user.ID, messageID, body, time.Now())
+	return chatFriendlyErr(err)
+}
+
+func (b inboxBackend) ChatDelete(messageID int64) error {
+	return chatFriendlyErr(b.st.DeleteChatMessage(b.user.ID, messageID, time.Now()))
+}
+
 func (b inboxBackend) ChatExport(channel string) (tui.ChatExport, error) {
 	b.TouchPresence()
 	ch, msgs, err := b.st.ExportChatChannel(b.user.ID, channel)
@@ -283,6 +294,7 @@ func (b inboxBackend) ChatExport(channel string) (tui.ChatExport, error) {
 	for _, m := range msgs {
 		out.Messages = append(out.Messages, tui.ChatMessage{
 			ID: m.ID, Username: m.Username, Kind: m.Kind, Body: m.Body, CreatedAt: m.CreatedAt,
+			EditedAt: m.EditedAt, DeletedAt: m.DeletedAt,
 		})
 	}
 	return out, nil
@@ -309,6 +321,8 @@ func chatFriendlyErr(err error) error {
 		return errors.New("you don't have permission to do that")
 	case errors.Is(err, store.ErrChatUserNotFound):
 		return errors.New("that user isn't registered")
+	case errors.Is(err, store.ErrChatMessageNotFound):
+		return errors.New("message not found")
 	default:
 		return err
 	}

@@ -218,3 +218,56 @@ func TestChatBackendDirectMessages(t *testing.T) {
 		t.Fatal("DM topic should fail")
 	}
 }
+
+func TestChatBackendEditDelete(t *testing.T) {
+	_, st, b := newOutboundBackend(t, nil, "")
+	if _, err := b.ChatChannels(); err != nil {
+		t.Fatalf("ChatChannels: %v", err)
+	}
+	if err := b.ChatSend("#general", "msg", "original message"); err != nil {
+		t.Fatalf("ChatSend: %v", err)
+	}
+	state, err := b.ChatState("#general")
+	if err != nil {
+		t.Fatalf("ChatState: %v", err)
+	}
+	var id int64
+	for _, m := range state.Messages {
+		if m.Body == "original message" {
+			id = m.ID
+		}
+	}
+	if id == 0 {
+		t.Fatalf("posted message missing: %+v", state.Messages)
+	}
+	if err := b.ChatEdit(id, "changed message"); err != nil {
+		t.Fatalf("ChatEdit: %v", err)
+	}
+	state, _ = b.ChatState("#general")
+	foundChanged := false
+	for _, m := range state.Messages {
+		if m.ID == id && m.Body == "changed message" && !m.EditedAt.IsZero() {
+			foundChanged = true
+		}
+	}
+	if !foundChanged {
+		t.Fatalf("edited message missing: %+v", state.Messages)
+	}
+	if err := b.ChatDelete(id); err != nil {
+		t.Fatalf("ChatDelete: %v", err)
+	}
+	state, _ = b.ChatState("#general")
+	foundDeleted := false
+	for _, m := range state.Messages {
+		if m.ID == id && m.Body == "[deleted]" && !m.DeletedAt.IsZero() {
+			foundDeleted = true
+		}
+	}
+	if !foundDeleted {
+		t.Fatalf("deleted message missing: %+v", state.Messages)
+	}
+	if err := b.ChatEdit(id, "too late"); err == nil || !strings.Contains(err.Error(), "deleted") {
+		t.Fatalf("edit deleted err = %v", err)
+	}
+	_ = st
+}

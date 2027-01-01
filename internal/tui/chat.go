@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,6 +52,8 @@ type ChatMessage struct {
 	Kind      string // "msg", "me", or "system"
 	Body      string
 	CreatedAt time.Time
+	EditedAt  time.Time
+	DeletedAt time.Time
 }
 
 // ChatDirectoryEntry is one channel in the public channel directory.
@@ -97,9 +100,17 @@ func FormatChatExport(exp ChatExport) string {
 			body := strings.TrimPrefix(strings.TrimSpace(msg.Body), "* ")
 			b.WriteString(ts + " * " + body + "\n")
 		case "me":
-			b.WriteString(ts + " * " + msg.Username + " " + msg.Body + "\n")
+			line := ts + " * " + msg.Username + " " + msg.Body
+			if !msg.EditedAt.IsZero() {
+				line += " (edited)"
+			}
+			b.WriteString(line + "\n")
 		default:
-			b.WriteString(ts + " <" + msg.Username + "> " + msg.Body + "\n")
+			line := ts + " <" + msg.Username + "> " + msg.Body
+			if !msg.EditedAt.IsZero() {
+				line += " (edited)"
+			}
+			b.WriteString(line + "\n")
 		}
 	}
 	return b.String()
@@ -142,6 +153,8 @@ type ChatBackend interface {
 	ChatWho(channel string) ([]ChatMember, error)
 	ChatWhois(username string) (ChatUserInfo, error)
 	ChatExport(channel string) (ChatExport, error)
+	ChatEdit(messageID int64, body string) error
+	ChatDelete(messageID int64) error
 }
 
 type chatState struct {
@@ -810,7 +823,7 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 		return m, m.closeChat()
 	}
 	if cmd == "/help" {
-		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /who [#channel] · /whois <nick> · /query <nick> · /msg <nick> <text> · /info · /search <query> · /export [#channel] · /quit")
+		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /who [#channel] · /whois <nick> · /query <nick> · /msg <nick> <text> · /edit <id> <text> · /delete <id> · /info · /search <query> · /export [#channel] · /quit")
 		return m, nil
 	}
 	if cmd == "/search" {
@@ -898,6 +911,25 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 	switch cmd {
 	case "/part":
 		return m, m.chatPartCmd(m.chat.active)
+	case "/edit", "/delete":
+		if len(fields) < 2 {
+			m.chat.err = "usage: " + cmd + " <message-id>"
+			return m, nil
+		}
+		id, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil {
+			m.chat.err = "usage: " + cmd + " <message-id>"
+			return m, nil
+		}
+		if cmd == "/delete" {
+			return m, m.chatActionCmd(m.chat.active, func(b ChatBackend) error { return b.ChatDelete(id) })
+		}
+		text := strings.TrimSpace(strings.Join(fields[2:], " "))
+		if text == "" {
+			m.chat.err = "usage: /edit <message-id> <text>"
+			return m, nil
+		}
+		return m, m.chatActionCmd(m.chat.active, func(b ChatBackend) error { return b.ChatEdit(id, text) })
 	case "/info", "/members":
 		m.chat.infoOpen = true
 		return m, m.chatStateCmd(m.chat.active)
@@ -1075,11 +1107,27 @@ func (m Model) chatMessagesView(width int) string {
 			body := strings.TrimPrefix(strings.TrimSpace(msg.Body), "* ")
 			lines = append(lines, st.Faint.Width(width).Render("* "+body))
 		case "me":
+			if !msg.DeletedAt.IsZero() {
+				line := st.FuchsiaText.Render("* "+msg.Username+" ") + st.Faint.Render("[message deleted]")
+				lines = append(lines, lipgloss.NewStyle().Width(width).Render(line))
+				continue
+			}
 			line := st.FuchsiaText.Render("* "+msg.Username+" ") + m.chatBodyView(msg.Body)
+			if !msg.EditedAt.IsZero() {
+				line += st.Dim.Render(" (edited)")
+			}
 			lines = append(lines, lipgloss.NewStyle().Width(width).Render(line))
 		default:
 			nick := chatRankPrefix(ranks[msg.Username]) + msg.Username
+			if !msg.DeletedAt.IsZero() {
+				line := st.IndigoText.Bold(true).Render("<"+nick+"> ") + st.Faint.Render("[message deleted]")
+				lines = append(lines, lipgloss.NewStyle().Width(width).Render(line))
+				continue
+			}
 			line := st.IndigoText.Bold(true).Render("<"+nick+"> ") + m.chatBodyView(msg.Body)
+			if !msg.EditedAt.IsZero() {
+				line += st.Dim.Render(" (edited)")
+			}
 			lines = append(lines, lipgloss.NewStyle().Width(width).Render(line))
 		}
 	}

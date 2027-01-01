@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +137,34 @@ func (f *fakeChatBackend) ChatExport(channel string) (ChatExport, error) {
 		return ChatExport{}, f.err
 	}
 	return f.export, nil
+}
+
+func (f *fakeChatBackend) ChatEdit(messageID int64, body string) error {
+	f.note(fmt.Sprintf("edit %d %s", messageID, body))
+	if f.err != nil {
+		return f.err
+	}
+	for i := range f.state.Messages {
+		if f.state.Messages[i].ID == messageID {
+			f.state.Messages[i].Body = body
+			f.state.Messages[i].EditedAt = time.Now()
+		}
+	}
+	return nil
+}
+
+func (f *fakeChatBackend) ChatDelete(messageID int64) error {
+	f.note(fmt.Sprintf("delete %d", messageID))
+	if f.err != nil {
+		return f.err
+	}
+	for i := range f.state.Messages {
+		if f.state.Messages[i].ID == messageID {
+			f.state.Messages[i].Body = "[deleted]"
+			f.state.Messages[i].DeletedAt = time.Now()
+		}
+	}
+	return nil
 }
 
 func newChatTestModel(t *testing.T) (Model, *fakeChatBackend) {
@@ -528,5 +557,33 @@ func TestChatDirectMessageCommands(t *testing.T) {
 	m = settleCmd(t, m, cmd)
 	if m.chat.active != "@arjun" || !containsCall(fake.calls, "join @arjun ") {
 		t.Fatalf("query active=%q calls=%v", m.chat.active, fake.calls)
+	}
+}
+
+func TestChatEditDeleteCommands(t *testing.T) {
+	m, fake := newChatTestModel(t)
+	m, cmd := press(t, m, ":", "i", "r", "c", "enter")
+	m = settleCmd(t, m, cmd)
+
+	m.chat.input.SetValue("/edit 2 updated text")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "edit 2 updated text") {
+		t.Fatalf("calls = %v", fake.calls)
+	}
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "updated text") || !strings.Contains(view, "(edited)") {
+		t.Fatalf("edited message missing:\n%s", view)
+	}
+
+	m.chat.input.SetValue("/delete 2")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "delete 2") {
+		t.Fatalf("calls = %v", fake.calls)
+	}
+	view = ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "[message deleted]") || strings.Contains(view, "updated text") {
+		t.Fatalf("deleted message view:\n%s", view)
 	}
 }

@@ -32,6 +32,7 @@ var (
 	ErrChatModerated       = errors.New("chat: moderated")
 	ErrChatPrivileges      = errors.New("chat: insufficient privileges")
 	ErrChatUserNotFound    = errors.New("chat: user not found")
+	ErrChatMessageNotFound = errors.New("chat: message not found")
 )
 
 // ChatChannel is a channel row plus per-viewer stats for the channel list.
@@ -99,6 +100,8 @@ type ChatMessage struct {
 	Kind      string // "msg", "me", or "system"
 	Body      string
 	CreatedAt time.Time
+	EditedAt  time.Time
+	DeletedAt time.Time
 }
 
 // ChatChannelState is the full state of a channel for a member.
@@ -664,7 +667,7 @@ func (s *Store) ChatChannelState(userID int64, rawName string) (ChatChannelState
 	state.Channel.MemberCount = len(state.Members)
 
 	msgRows, err := s.db.Query(
-		`SELECT m.id, m.channel_id, m.user_id, u.username, m.kind, m.body, m.created_at
+		`SELECT m.id, m.channel_id, m.user_id, u.username, m.kind, m.body, m.created_at, m.edited_at, m.deleted_at
 		 FROM chat_messages m JOIN users u ON u.id = m.user_id
 		 WHERE m.channel_id = ? ORDER BY m.id DESC LIMIT 100`,
 		ch.ID,
@@ -674,14 +677,21 @@ func (s *Store) ChatChannelState(userID int64, rawName string) (ChatChannelState
 	}
 	for msgRows.Next() {
 		var (
-			m       ChatMessage
-			created int64
+			m               ChatMessage
+			created, edited int64
+			deleted         int64
 		)
-		if err := msgRows.Scan(&m.ID, &m.ChannelID, &m.UserID, &m.Username, &m.Kind, &m.Body, &created); err != nil {
+		if err := msgRows.Scan(&m.ID, &m.ChannelID, &m.UserID, &m.Username, &m.Kind, &m.Body, &created, &edited, &deleted); err != nil {
 			_ = msgRows.Close()
 			return ChatChannelState{}, fmt.Errorf("scan chat message: %w", err)
 		}
 		m.CreatedAt = fromUnix(created)
+		if edited > 0 {
+			m.EditedAt = fromUnix(edited)
+		}
+		if deleted > 0 {
+			m.DeletedAt = fromUnix(deleted)
+		}
 		state.Messages = append(state.Messages, m)
 	}
 	if err := msgRows.Err(); err != nil {
@@ -1423,7 +1433,7 @@ func (s *Store) ExportChatChannel(userID int64, rawName string) (ChatChannel, []
 		return ChatChannel{}, nil, err
 	}
 	rows, err := s.db.Query(
-		`SELECT m.id, m.channel_id, m.user_id, u.username, m.kind, m.body, m.created_at
+		`SELECT m.id, m.channel_id, m.user_id, u.username, m.kind, m.body, m.created_at, m.edited_at, m.deleted_at
 		 FROM chat_messages m JOIN users u ON u.id = m.user_id
 		 WHERE m.channel_id = ? ORDER BY m.id ASC`,
 		ch.ID,
@@ -1435,17 +1445,217 @@ func (s *Store) ExportChatChannel(userID int64, rawName string) (ChatChannel, []
 	var out []ChatMessage
 	for rows.Next() {
 		var (
-			m       ChatMessage
-			created int64
+			m               ChatMessage
+			created, edited int64
+			deleted         int64
 		)
-		if err := rows.Scan(&m.ID, &m.ChannelID, &m.UserID, &m.Username, &m.Kind, &m.Body, &created); err != nil {
+		if err := rows.Scan(&m.ID, &m.ChannelID, &m.UserID, &m.Username, &m.Kind, &m.Body, &created, &edited, &deleted); err != nil {
 			return ChatChannel{}, nil, fmt.Errorf("scan chat export message: %w", err)
 		}
 		m.CreatedAt = fromUnix(created)
+		if edited > 0 {
+			m.EditedAt = fromUnix(edited)
+		}
+		if deleted > 0 {
+			m.DeletedAt = fromUnix(deleted)
+		}
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
 		return ChatChannel{}, nil, fmt.Errorf("iterate chat export messages: %w", err)
 	}
 	return ch, out, nil
+}
+
+// ChatAuditEntry is one recorded edit or delete of a chat message.
+type ChatAuditEntry struct {
+	ID        int64
+	MessageID int64
+	ChannelID int64
+	ActorID   int64
+	Actor     string
+	Action    string
+	OldBody   string
+	NewBody   string
+	CreatedAt time.Time
+}
+
+func chatMessageForModeration(tx *sql.Tx, userID, messageID int64) (ChatMessage, string, string, int, error) {
+	var (
+		m                    ChatMessage
+		chKind, chName       string
+		created, edited, del int64
+	)
+	err := tx.QueryRow(
+		`SELECT m.id, m.channel_id, m.user_id, u.username, m.kind, m.body, m.created_at, m.edited_at, m.deleted_at, c.kind, c.name
+		 FROM chat_messages m JOIN users u ON u.id = m.user_id JOIN chat_channels c ON c.id = m.channel_id
+		 WHERE m.id = ?`,
+		messageID,
+	).Scan(&m.ID, &m.ChannelID, &m.UserID, &m.Username, &m.Kind, &m.Body, &created, &edited, &del, &chKind, &chName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ChatMessage{}, "", "", 0, ErrChatMessageNotFound
+	}
+	if err != nil {
+		return ChatMessage{}, "", "", 0, fmt.Errorf("lookup chat message: %w", err)
+	}
+	m.CreatedAt = fromUnix(created)
+	if edited > 0 {
+		m.EditedAt = fromUnix(edited)
+	}
+	if del > 0 {
+		m.DeletedAt = fromUnix(del)
+	}
+	rank, err := chatMemberRank(tx, m.ChannelID, userID)
+	if err != nil {
+		return ChatMessage{}, "", "", 0, err
+	}
+	return m, chKind, chName, rank, nil
+}
+
+func chatCanModerateMessage(userID int64, m ChatMessage, chKind string, rank int) bool {
+	if userID == m.UserID {
+		return true
+	}
+	return chKind != "dm" && rank >= ChatRankOp
+}
+
+func insertChatAudit(tx *sql.Tx, m ChatMessage, actorID int64, action, oldBody, newBody string, now time.Time) error {
+	_, err := tx.Exec(
+		`INSERT INTO chat_message_audit (message_id, channel_id, actor_id, action, old_body, new_body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.ChannelID, actorID, action, oldBody, newBody, now.Unix(),
+	)
+	if err != nil {
+		return fmt.Errorf("insert chat audit: %w", err)
+	}
+	return nil
+}
+
+// EditChatMessage edits a message as its author or a channel op+ and records
+// the old and new bodies in the audit log.
+func (s *Store) EditChatMessage(userID, messageID int64, newBody string, now time.Time) (ChatMessage, error) {
+	newBody = strings.TrimSpace(mail.SanitizeHeader(newBody))
+	if newBody == "" {
+		return ChatMessage{}, errors.New("message is empty")
+	}
+	if utf8.RuneCountInString(newBody) > 1000 {
+		return ChatMessage{}, errors.New("message is too long (max 1000 characters)")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return ChatMessage{}, fmt.Errorf("begin edit chat message: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	m, chKind, _, rank, err := chatMessageForModeration(tx, userID, messageID)
+	if err != nil {
+		return ChatMessage{}, err
+	}
+	if m.Kind == "system" {
+		return ChatMessage{}, errors.New("system messages can't be edited")
+	}
+	if !m.DeletedAt.IsZero() {
+		return ChatMessage{}, errors.New("message was deleted")
+	}
+	if !chatCanModerateMessage(userID, m, chKind, rank) {
+		return ChatMessage{}, ErrChatPrivileges
+	}
+	if m.Body == newBody {
+		return m, nil
+	}
+	actor, err := chatUsername(tx, userID)
+	if err != nil {
+		return ChatMessage{}, err
+	}
+	if err := insertChatAudit(tx, m, userID, "edit", m.Body, newBody, now); err != nil {
+		return ChatMessage{}, err
+	}
+	if _, err := tx.Exec(`UPDATE chat_messages SET body = ?, edited_at = ? WHERE id = ?`, newBody, now.Unix(), m.ID); err != nil {
+		return ChatMessage{}, fmt.Errorf("update chat message: %w", err)
+	}
+	event := "* " + actor + " edited a message"
+	if actor != m.Username {
+		event = "* " + actor + " edited " + m.Username + "'s message"
+	}
+	if err := insertChatSystemMessage(tx, m.ChannelID, userID, event, now); err != nil {
+		return ChatMessage{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ChatMessage{}, fmt.Errorf("commit edit chat message: %w", err)
+	}
+	m.Body = newBody
+	m.EditedAt = fromUnix(now.Unix())
+	return m, nil
+}
+
+// DeleteChatMessage redacts a message as its author or a channel op+, keeping
+// the original body in the audit log.
+func (s *Store) DeleteChatMessage(userID, messageID int64, now time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin delete chat message: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	m, chKind, _, rank, err := chatMessageForModeration(tx, userID, messageID)
+	if err != nil {
+		return err
+	}
+	if m.Kind == "system" {
+		return errors.New("system messages can't be deleted")
+	}
+	if !m.DeletedAt.IsZero() {
+		return errors.New("message was already deleted")
+	}
+	if !chatCanModerateMessage(userID, m, chKind, rank) {
+		return ErrChatPrivileges
+	}
+	actor, err := chatUsername(tx, userID)
+	if err != nil {
+		return err
+	}
+	if err := insertChatAudit(tx, m, userID, "delete", m.Body, "", now); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE chat_messages SET body = ?, deleted_at = ? WHERE id = ?`, "[deleted]", now.Unix(), m.ID); err != nil {
+		return fmt.Errorf("delete chat message: %w", err)
+	}
+	event := "* " + actor + " deleted a message"
+	if actor != m.Username {
+		event = "* " + actor + " deleted a message from " + m.Username
+	}
+	if err := insertChatSystemMessage(tx, m.ChannelID, userID, event, now); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete chat message: %w", err)
+	}
+	return nil
+}
+
+// ChatMessageAudit returns the edit/delete audit trail for a message.
+func (s *Store) ChatMessageAudit(messageID int64) ([]ChatAuditEntry, error) {
+	rows, err := s.db.Query(
+		`SELECT a.id, a.message_id, a.channel_id, a.actor_id, u.username, a.action, a.old_body, a.new_body, a.created_at
+		 FROM chat_message_audit a JOIN users u ON u.id = a.actor_id
+		 WHERE a.message_id = ? ORDER BY a.id`,
+		messageID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list chat audit: %w", err)
+	}
+	defer rows.Close()
+	var out []ChatAuditEntry
+	for rows.Next() {
+		var (
+			e       ChatAuditEntry
+			created int64
+		)
+		if err := rows.Scan(&e.ID, &e.MessageID, &e.ChannelID, &e.ActorID, &e.Actor, &e.Action, &e.OldBody, &e.NewBody, &created); err != nil {
+			return nil, fmt.Errorf("scan chat audit: %w", err)
+		}
+		e.CreatedAt = fromUnix(created)
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate chat audit: %w", err)
+	}
+	return out, nil
 }

@@ -225,3 +225,36 @@ func (b *labChatBackend) ChatExport(channel string) (ChatExport, error) {
 }
 
 func (b *labChatBackend) ChatSetActive(string) {}
+
+func (b *labChatBackend) ChatEdit(messageID int64, body string) error {
+	for name, st := range b.states {
+		for i := range st.Messages {
+			if st.Messages[i].ID != messageID {
+				continue
+			}
+			if !st.Messages[i].DeletedAt.IsZero() {
+				return errors.New("message was deleted")
+			}
+			st.Messages[i].Body = body
+			st.Messages[i].EditedAt = time.Date(2027, 1, 1, 7, 5, 0, 0, time.UTC)
+			b.states[name] = st
+			return nil
+		}
+	}
+	return errors.New("message not found")
+}
+
+func (b *labChatBackend) ChatDelete(messageID int64) error {
+	for name, st := range b.states {
+		for i := range st.Messages {
+			if st.Messages[i].ID != messageID {
+				continue
+			}
+			st.Messages[i].Body = "[deleted]"
+			st.Messages[i].DeletedAt = time.Date(2027, 1, 1, 7, 6, 0, 0, time.UTC)
+			b.states[name] = st
+			return nil
+		}
+	}
+	return errors.New("message not found")
+}

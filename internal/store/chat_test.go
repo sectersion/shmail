@@ -438,3 +438,94 @@ func TestChatDirectMessagesPrivacyAndHistory(t *testing.T) {
 		t.Fatalf("DM export = %+v, %+v, %v", ch, msgs, err)
 	}
 }
+
+func TestChatMessageEditDeleteAuditAndPermissions(t *testing.T) {
+	s := openTestStore(t)
+	now := time.Unix(1700000000, 0).UTC()
+	oliver := insertUser(t, s.DB(), "oliver", true)
+	maya := insertUser(t, s.DB(), "maya", false)
+	arjun := insertUser(t, s.DB(), "arjun", false)
+
+	if _, err := s.JoinChatChannel(oliver, "#general", "", now); err != nil {
+		t.Fatalf("oliver join: %v", err)
+	}
+	if _, err := s.JoinChatChannel(maya, "#general", "", now); err != nil {
+		t.Fatalf("maya join: %v", err)
+	}
+	if _, err := s.JoinChatChannel(arjun, "#general", "", now); err != nil {
+		t.Fatalf("arjun join: %v", err)
+	}
+	msg, err := s.PostChatMessage(maya, "#general", "msg", "original phrase", now.Add(time.Second))
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+
+	if _, err := s.EditChatMessage(arjun, msg.ID, "hijack", now.Add(2*time.Second)); !errors.Is(err, ErrChatPrivileges) {
+		t.Fatalf("arjun edit err = %v, want ErrChatPrivileges", err)
+	}
+	edited, err := s.EditChatMessage(maya, msg.ID, "updated unique", now.Add(3*time.Second))
+	if err != nil || edited.Body != "updated unique" || edited.EditedAt.IsZero() {
+		t.Fatalf("author edit = %+v, %v", edited, err)
+	}
+	audit, err := s.ChatMessageAudit(msg.ID)
+	if err != nil || len(audit) != 1 || audit[0].Action != "edit" || audit[0].OldBody != "original phrase" || audit[0].NewBody != "updated unique" || audit[0].Actor != "maya" {
+		t.Fatalf("audit after edit = %+v, %v", audit, err)
+	}
+	if hits, err := s.SearchChatMessages(oliver, "original"); err != nil || len(hits) != 0 {
+		t.Fatalf("old body search = %+v, %v", hits, err)
+	}
+	if hits, err := s.SearchChatMessages(oliver, "updated"); err != nil || len(hits) != 1 {
+		t.Fatalf("new body search = %+v, %v", hits, err)
+	}
+
+	if _, err := s.EditChatMessage(oliver, msg.ID, "op cleanup", now.Add(4*time.Second)); err != nil {
+		t.Fatalf("op edit: %v", err)
+	}
+	if err := s.DeleteChatMessage(arjun, msg.ID, now.Add(5*time.Second)); !errors.Is(err, ErrChatPrivileges) {
+		t.Fatalf("arjun delete err = %v, want ErrChatPrivileges", err)
+	}
+	if err := s.DeleteChatMessage(maya, msg.ID, now.Add(6*time.Second)); err != nil {
+		t.Fatalf("author delete: %v", err)
+	}
+	state, err := s.ChatChannelState(oliver, "#general")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	foundDeleted := false
+	for _, m := range state.Messages {
+		if m.ID == msg.ID {
+			foundDeleted = true
+			if m.Body != "[deleted]" || m.DeletedAt.IsZero() {
+				t.Fatalf("deleted message = %+v", m)
+			}
+		}
+	}
+	if !foundDeleted {
+		t.Fatal("deleted message missing from state")
+	}
+	if hits, err := s.SearchChatMessages(oliver, "cleanup"); err != nil || len(hits) != 0 {
+		t.Fatalf("deleted body still searchable = %+v, %v", hits, err)
+	}
+	audit, err = s.ChatMessageAudit(msg.ID)
+	if err != nil || len(audit) != 3 || audit[1].Action != "edit" || audit[1].Actor != "oliver" || audit[2].Action != "delete" || audit[2].OldBody != "op cleanup" {
+		t.Fatalf("audit after delete = %+v, %v", audit, err)
+	}
+	if err := s.DeleteChatMessage(maya, msg.ID, now.Add(7*time.Second)); err == nil || !strings.Contains(err.Error(), "already deleted") {
+		t.Fatalf("second delete err = %v", err)
+	}
+	if _, err := s.EditChatMessage(maya, msg.ID, "too late", now.Add(8*time.Second)); err == nil || !strings.Contains(err.Error(), "deleted") {
+		t.Fatalf("edit deleted err = %v", err)
+	}
+
+	// In a DM only the author can edit; there are no channel ops.
+	dm, err := s.PostChatMessage(maya, "@oliver", "msg", "dm secret", now.Add(9*time.Second))
+	if err != nil {
+		t.Fatalf("DM post: %v", err)
+	}
+	if _, err := s.EditChatMessage(oliver, dm.ID, "changed by peer", now.Add(10*time.Second)); !errors.Is(err, ErrChatPrivileges) {
+		t.Fatalf("peer DM edit err = %v, want ErrChatPrivileges", err)
+	}
+	if _, err := s.EditChatMessage(maya, dm.ID, "changed by author", now.Add(11*time.Second)); err != nil {
+		t.Fatalf("author DM edit: %v", err)
+	}
+}
