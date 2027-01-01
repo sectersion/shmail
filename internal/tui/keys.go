@@ -26,6 +26,8 @@ type KeyMap struct {
 	Retry      key.Binding
 	Invite     key.Binding
 	Quotes     key.Binding
+	PrevMsg    key.Binding
+	NextMsg    key.Binding
 }
 
 // DefaultKeyMap returns the vim-flavored bindings used across the inbox.
@@ -52,6 +54,8 @@ func DefaultKeyMap() KeyMap {
 		Retry:      key.NewBinding(key.WithKeys(":retry"), key.WithHelp(":retry", "resend failed mail")),
 		Invite:     key.NewBinding(key.WithKeys(":invite"), key.WithHelp(":invite", "mint a 15-minute invite code")),
 		Quotes:     key.NewBinding(key.WithKeys("z"), key.WithHelp("z", "expand/collapse quoted text")),
+		PrevMsg:    key.NewBinding(key.WithKeys("["), key.WithHelp("[", "previous message")),
+		NextMsg:    key.NewBinding(key.WithKeys("]"), key.WithHelp("]", "next message")),
 	}
 }
 
@@ -65,13 +69,13 @@ func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.Top, k.Bottom, k.Open, k.Back},
 		{k.Compose, k.Reply, k.ReplyAll, k.Forward, k.NextUnread, k.ToggleRead, k.Search, k.Command, k.Help, k.Quit},
-		{k.Refresh, k.Retry, k.Keys, k.Invite, k.Quotes},
+		{k.Refresh, k.Retry, k.Keys, k.Invite, k.Quotes, k.PrevMsg, k.NextMsg},
 	}
 }
 
 // PreviewHelp is the short help shown while the reading pane has focus.
 func (k KeyMap) PreviewHelp() []key.Binding {
-	return []key.Binding{k.Up, k.Down, k.Reply, k.Back, k.Help}
+	return []key.Binding{k.Up, k.Down, k.PrevMsg, k.NextMsg, k.Reply, k.Back, k.Help}
 }
 
 type command struct {

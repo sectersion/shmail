@@ -417,6 +417,57 @@ func TestThemeOverrideIgnoresBackground(t *testing.T) {
 	}
 }
 
+func TestPreviewLongThreadJump(t *testing.T) {
+	m := newTestLab(80, 16)
+	long := strings.Repeat("line of body text\n", 18)
+	m.threads = []Thread{{
+		ID: "long", FromName: "Maya Chen", FromEmail: "maya@chen.dev",
+		Subject: "long thread", Time: "now",
+		Messages: []Message{
+			{FromName: "Maya Chen", FromEmail: "maya@chen.dev", To: "oliver@shmail.test", Date: "now", Body: long + "first message"},
+			{FromName: "Oliver", FromEmail: "oliver@shmail.test", To: "maya@chen.dev", Date: "now", Body: long + "second message"},
+			{FromName: "Maya Chen", FromEmail: "maya@chen.dev", To: "oliver@shmail.test", Date: "now", Body: long + "third message"},
+		},
+	}}
+	m.selected = 0
+	m.focus = focusPreview
+	m.refreshPreview()
+	if len(m.previewMsgLines) != 3 {
+		t.Fatalf("message lines = %v", m.previewMsgLines)
+	}
+	nm, _ := m.Update(Key("]"))
+	m = nm.(Model)
+	if m.viewport.YOffset() != m.previewMsgLines[1] {
+		t.Fatalf("next message offset = %d, want %d", m.viewport.YOffset(), m.previewMsgLines[1])
+	}
+	nm, _ = m.Update(Key("]"))
+	m = nm.(Model)
+	if m.viewport.YOffset() != m.previewMsgLines[2] {
+		t.Fatalf("second next offset = %d, want %d", m.viewport.YOffset(), m.previewMsgLines[2])
+	}
+	nm, _ = m.Update(Key("["))
+	m = nm.(Model)
+	if m.viewport.YOffset() != m.previewMsgLines[1] {
+		t.Fatalf("previous offset = %d, want %d", m.viewport.YOffset(), m.previewMsgLines[1])
+	}
+}
+
+func TestPreviewStylesLinks(t *testing.T) {
+	m := newTestLab(80, 24)
+	link := m.styles.PreviewLink.Render("https://example.com/path")
+	got := m.renderBodyParagraph("read https://example.com/path, then reply", 80)
+	if !strings.Contains(got, link) {
+		t.Fatalf("link not styled:\n%q", got)
+	}
+	if strings.Contains(got, m.styles.PreviewLink.Render("https://example.com/path,")) {
+		t.Fatalf("trailing punctuation should not be part of the link:\n%q", got)
+	}
+	plain := m.renderBodyParagraph("no links here", 80)
+	if strings.Contains(plain, m.styles.PreviewLink.Render("no links here")) {
+		t.Fatal("plain text should not be styled as a link")
+	}
+}
+
 func TestPreviewCollapsesQuotedText(t *testing.T) {
 	m := newTestLab(120, 34)
 	content := ansi.Strip(m.previewContent(m.threads[0], 60))

@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"image/color"
+	"regexp"
 	"strings"
 	"time"
 
@@ -79,8 +80,9 @@ type Model struct {
 
 	modal modalKind
 
-	viewport   viewport.Model
-	previewFor string
+	viewport        viewport.Model
+	previewFor      string
+	previewMsgLines []int
 
 	searching     bool
 	searchInput   textinput.Model
@@ -627,6 +629,16 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch {
+	case key.Matches(msg, m.keys.PrevMsg):
+		if m.focus == focusPreview {
+			cmd := m.jumpMessage(-1)
+			return m, cmd
+		}
+	case key.Matches(msg, m.keys.NextMsg):
+		if m.focus == focusPreview {
+			cmd := m.jumpMessage(1)
+			return m, cmd
+		}
 	case key.Matches(msg, m.keys.Quotes):
 		m.showQuotes = !m.showQuotes
 		m.refreshPreview()
@@ -1145,19 +1157,54 @@ func (m *Model) refreshPreview() {
 	if i < 0 {
 		m.viewport.SetContent(m.styles.Dim.Render("No conversation selected"))
 		m.previewFor = ""
+		m.previewMsgLines = nil
 		return
 	}
 	t := m.threads[i]
-	m.viewport.SetContent(m.previewContent(t, innerW))
+	content, msgLines := m.previewContentLines(t, innerW)
+	m.viewport.SetContent(content)
+	m.previewMsgLines = msgLines
 	if m.previewFor != t.ID {
 		m.viewport.GotoTop()
 		m.previewFor = t.ID
 	}
 }
 
+func (m *Model) jumpMessage(delta int) tea.Cmd {
+	if len(m.previewMsgLines) == 0 {
+		return nil
+	}
+	cur := 0
+	for i, line := range m.previewMsgLines {
+		if line <= m.viewport.YOffset() {
+			cur = i
+		} else {
+			break
+		}
+	}
+	next := cur + delta
+	if next < 0 {
+		m.toastNow("Already at first message", false)
+		return m.toastCmd()
+	}
+	if next >= len(m.previewMsgLines) {
+		m.toastNow("Already at last message", false)
+		return m.toastCmd()
+	}
+	m.viewport.SetYOffset(m.previewMsgLines[next])
+	m.toastNow(fmt.Sprintf("Message %d of %d", next+1, len(m.previewMsgLines)), false)
+	return m.toastCmd()
+}
+
 func (m Model) previewContent(t Thread, width int) string {
+	content, _ := m.previewContentLines(t, width)
+	return content
+}
+
+func (m Model) previewContentLines(t Thread, width int) (string, []int) {
 	st := m.styles
 	var b strings.Builder
+	var msgLines []int
 
 	b.WriteString(st.PreviewSubject.Width(width).Render(t.Subject))
 	b.WriteString("\n\n")
@@ -1168,6 +1215,7 @@ func (m Model) previewContent(t Thread, width int) string {
 			b.WriteString(st.Separator.Render(centerIn(sep, width)))
 			b.WriteString("\n\n")
 		}
+		msgLines = append(msgLines, strings.Count(b.String(), "\n"))
 		initial := "?"
 		name := msg.FromName
 		if name == "" {
@@ -1273,7 +1321,7 @@ func (m Model) previewContent(t Thread, width int) string {
 					continue
 				}
 				quote := "> " + strings.Join(parts, " ")
-				b.WriteString(st.PreviewQuote.Width(width).Render(quote))
+				b.WriteString(m.renderQuoteParagraph(quote, width))
 				b.WriteString("\n")
 				continue
 			}
@@ -1286,12 +1334,52 @@ func (m Model) previewContent(t Thread, width int) string {
 				parts = append(parts, t)
 				i++
 			}
-			b.WriteString(st.PreviewBody.Width(width).Render(strings.Join(parts, " ")))
+			b.WriteString(m.renderBodyParagraph(strings.Join(parts, " "), width))
 			b.WriteString("\n")
 		}
 		b.WriteString("\n")
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return strings.TrimRight(b.String(), "\n"), msgLines
+}
+
+var previewLinkRE = regexp.MustCompile(`(?i)\b(?:https?://|www\.)[^\s<>"']+`)
+
+func (m Model) renderBodyParagraph(text string, width int) string {
+	return renderLinkedParagraph(text, width, m.styles.PreviewBody, m.styles.PreviewLink)
+}
+
+func (m Model) renderQuoteParagraph(text string, width int) string {
+	return renderLinkedParagraph(text, width, m.styles.PreviewQuote, m.styles.PreviewLink)
+}
+
+func renderLinkedParagraph(text string, width int, base, link lipgloss.Style) string {
+	if !previewLinkRE.MatchString(text) {
+		return base.Width(width).Render(text)
+	}
+	var b strings.Builder
+	last := 0
+	for _, loc := range previewLinkRE.FindAllStringIndex(text, -1) {
+		if loc[0] > last {
+			b.WriteString(base.Render(text[last:loc[0]]))
+		}
+		url := text[loc[0]:loc[1]]
+		trailing := ""
+		for len(url) > 0 && strings.ContainsRune(".,;:!?)", rune(url[len(url)-1])) {
+			trailing = url[len(url)-1:] + trailing
+			url = url[:len(url)-1]
+		}
+		if url != "" {
+			b.WriteString(link.Render(url))
+		}
+		if trailing != "" {
+			b.WriteString(base.Render(trailing))
+		}
+		last = loc[1]
+	}
+	if last < len(text) {
+		b.WriteString(base.Render(text[last:]))
+	}
+	return lipgloss.NewStyle().Width(width).Render(b.String())
 }
 
 // paintOnSelection rewrites a rendered row so every cell sits on the
