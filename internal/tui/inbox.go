@@ -74,6 +74,22 @@ type InboxBackend interface {
 	Rules() (allowed, blocked []string, err error)
 }
 
+// SearchStore persists recent search queries and named saved searches for an
+// account. Backends that don't support saved searches simply omit it.
+type SearchStore interface {
+	SearchHistory() ([]string, error)
+	RecordSearch(query string) error
+	SavedSearches() ([]SavedSearchInfo, error)
+	SaveSearch(name, query string) error
+	DeleteSavedSearch(name string) error
+}
+
+// SavedSearchInfo is a named search query shown in the saved searches modal.
+type SavedSearchInfo struct {
+	Name  string
+	Query string
+}
+
 // DraftInfo is a saved compose draft.
 type DraftInfo struct {
 	ID       string

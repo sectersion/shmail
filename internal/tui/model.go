@@ -47,6 +47,7 @@ const (
 	modalSettings
 	modalActivity
 	modalDeleteAccount
+	modalSavedSearches
 )
 
 type focusKind int
@@ -89,6 +90,11 @@ type Model struct {
 	searchInput   textinput.Model
 	searchHistory []string
 	searchHistIdx int
+	savedSearches []SavedSearchInfo
+	savedHistory  []string
+	savedLoaded   bool
+	savedErr      string
+	savedSel      int
 	cmdInput      textinput.Model
 	cmdHistory    []string
 	cmdHistIdx    int
@@ -359,6 +365,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case draftsLoadedMsg:
 		return m.finishDraftsLoaded(msg)
+
+	case searchHistoryMsg:
+		return m.finishSearchHistory(msg)
+
+	case searchRecordedMsg:
+		return m.finishSearchRecorded(msg)
+
+	case savedSearchesMsg:
+		return m.finishSavedSearches(msg)
+
+	case searchSavedMsg:
+		return m.finishSearchSaved(msg)
+
+	case savedSearchDeletedMsg:
+		return m.finishSavedSearchDeleted(msg)
 
 	case draftDeletedMsg:
 		return m.finishDraftDeleted(msg)
@@ -687,6 +708,8 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case modalDeleteAccount:
 		return m.updateDeleteAccountKey(msg)
+	case modalSavedSearches:
+		return m.updateSavedSearchesKey(msg)
 	case modalHelp, modalKeys, modalInvite, modalRaw, modalContacts, modalRules:
 		if k == "esc" || k == "?" || k == "q" || k == "enter" {
 			m.modal = modalNone
@@ -712,10 +735,11 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "enter":
-			m.rememberSearch(m.searchInput.Value())
+			q := strings.TrimSpace(m.searchInput.Value())
+			m.rememberSearch(q)
 			m.searching = false
 			m.searchInput.Blur()
-			return m, nil
+			return m, m.recordSearchCmd(q)
 		case "up":
 			if m.searchHistoryStep(-1) {
 				if m.liveInbox() {
@@ -777,6 +801,9 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.query = ""
 		m.selected = 0
 		m.refreshPreview()
+		if cmd := m.loadSearchHistoryCmd(); cmd != nil {
+			return m, tea.Batch(m.searchInput.Focus(), cmd)
+		}
 		return m, m.searchInput.Focus()
 	case key.Matches(msg, m.keys.Compose):
 		cmd := m.openCompose("new")
@@ -928,6 +955,8 @@ func (m Model) inboxView() string {
 		base = overlayCenter(base, m.draftsModalView(), m.width, m.height)
 	case modalRules:
 		base = overlayCenter(base, m.rulesModalView(), m.width, m.height)
+	case modalSavedSearches:
+		base = overlayCenter(base, m.savedSearchesModalView(), m.width, m.height)
 	case modalDisconnected:
 		base = overlayCenter(base, m.disconnectedView(), m.width, m.height)
 	case modalKeyAdd:

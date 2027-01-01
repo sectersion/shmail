@@ -81,6 +81,14 @@ type fakeInboxBackend struct {
 	rulesAllow []string
 	rulesBlock []string
 	rulesErr   error
+
+	searchHistory    []string
+	savedSearches    []SavedSearchInfo
+	recordedSearches []string
+	savedCalls       []SavedSearchInfo
+	savedDeleteCalls []string
+	searchErr        error
+	savedErr         error
 }
 
 func (f *fakeInboxBackend) Send(req SendRequest) (SendOutcome, error) {
@@ -203,6 +211,61 @@ func (f *fakeInboxBackend) SpamCount() (int, error) {
 		}
 	}
 	return n, nil
+}
+
+func (f *fakeInboxBackend) SearchHistory() ([]string, error) {
+	if f.searchErr != nil {
+		return nil, f.searchErr
+	}
+	return append([]string(nil), f.searchHistory...), nil
+}
+
+func (f *fakeInboxBackend) RecordSearch(query string) error {
+	if f.searchErr != nil {
+		return f.searchErr
+	}
+	f.recordedSearches = append(f.recordedSearches, query)
+	for i, q := range f.searchHistory {
+		if q == query {
+			f.searchHistory = append(f.searchHistory[:i], f.searchHistory[i+1:]...)
+			break
+		}
+	}
+	f.searchHistory = append([]string{query}, f.searchHistory...)
+	return nil
+}
+
+func (f *fakeInboxBackend) SavedSearches() ([]SavedSearchInfo, error) {
+	if f.savedErr != nil {
+		return nil, f.savedErr
+	}
+	return append([]SavedSearchInfo(nil), f.savedSearches...), nil
+}
+
+func (f *fakeInboxBackend) SaveSearch(name, query string) error {
+	if f.savedErr != nil {
+		return f.savedErr
+	}
+	if name == "" || query == "" {
+		return errors.New("search name and query are required")
+	}
+	f.savedCalls = append(f.savedCalls, SavedSearchInfo{Name: name, Query: query})
+	f.savedSearches = upsertSavedSearch(f.savedSearches, SavedSearchInfo{Name: name, Query: query})
+	return nil
+}
+
+func (f *fakeInboxBackend) DeleteSavedSearch(name string) error {
+	if f.savedErr != nil {
+		return f.savedErr
+	}
+	f.savedDeleteCalls = append(f.savedDeleteCalls, name)
+	for i, ss := range f.savedSearches {
+		if ss.Name == name {
+			f.savedSearches = append(f.savedSearches[:i], f.savedSearches[i+1:]...)
+			return nil
+		}
+	}
+	return errors.New("that saved search is already gone")
 }
 
 func (f *fakeInboxBackend) Rules() ([]string, []string, error) {

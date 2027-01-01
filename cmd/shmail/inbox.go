@@ -690,6 +690,72 @@ func (b inboxBackend) SpamCount() (int, error) {
 	return b.st.SpamCount(b.user.ID)
 }
 
+// SearchHistory returns the account's recent search queries, newest first.
+func (b inboxBackend) SearchHistory() ([]string, error) {
+	history, err := b.st.SearchHistory(b.user.ID, store.MaxSearchHistory)
+	if err != nil {
+		return nil, errors.New("couldn't load search history — try again")
+	}
+	return history, nil
+}
+
+// RecordSearch remembers a submitted query for the account.
+func (b inboxBackend) RecordSearch(query string) error {
+	if err := b.st.RecordSearch(b.user.ID, query, time.Now()); err != nil {
+		return errors.New("couldn't save search history — try again")
+	}
+	return nil
+}
+
+// SavedSearches returns the account's named search queries.
+func (b inboxBackend) SavedSearches() ([]tui.SavedSearchInfo, error) {
+	saved, err := b.st.ListSavedSearches(b.user.ID)
+	if err != nil {
+		return nil, errors.New("couldn't load saved searches — try again")
+	}
+	out := make([]tui.SavedSearchInfo, 0, len(saved))
+	for _, ss := range saved {
+		out = append(out, tui.SavedSearchInfo{Name: ss.Name, Query: ss.Query})
+	}
+	return out, nil
+}
+
+// SaveSearch stores or replaces a named search query for the account.
+func (b inboxBackend) SaveSearch(name, query string) error {
+	name = strings.TrimSpace(name)
+	query = strings.TrimSpace(query)
+	if name == "" {
+		return errors.New("give the saved search a name")
+	}
+	if len(name) > 40 {
+		return errors.New("search name is too long (max 40 characters)")
+	}
+	if query == "" {
+		return errors.New("search for something first, then :save-search <name>")
+	}
+	if err := b.st.SaveSearch(b.user.ID, name, query, time.Now()); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errors.New("account not found — reconnect and try again")
+		}
+		if strings.Contains(err.Error(), "too long") || strings.Contains(err.Error(), "required") {
+			return err
+		}
+		return errors.New("couldn't save that search — try again")
+	}
+	return nil
+}
+
+// DeleteSavedSearch removes a named search query from the account.
+func (b inboxBackend) DeleteSavedSearch(name string) error {
+	if err := b.st.DeleteSavedSearch(b.user.ID, name); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errors.New("that saved search is already gone")
+		}
+		return errors.New("couldn't delete that saved search — try again")
+	}
+	return nil
+}
+
 // Rules returns the account's allowlist and blocklist entries.
 func (b inboxBackend) Rules() ([]string, []string, error) {
 	allowed, err := b.st.ListAllowedSenders(b.user.ID)

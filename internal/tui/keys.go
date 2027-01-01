@@ -109,6 +109,8 @@ var commands = []command{
 	{"raw", "show headers and raw text"},
 	{"read-all", "mark everything read"},
 	{"contacts", "people you've mailed"},
+	{"saved", "open saved searches and recent history"},
+	{"save-search", "save the current search by name"},
 	{"drafts", "open saved drafts"},
 	{"help", "open the help menu"},
 	{"q", "close this SSH session"},

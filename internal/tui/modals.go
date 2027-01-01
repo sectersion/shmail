@@ -549,6 +549,48 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 		m.draftsLoaded = true
 		m.drafts = nil
 		return m, nil
+	case "saved", "searches":
+		m.modal = modalSavedSearches
+		m.savedSel = 0
+		m.savedErr = ""
+		m.savedLoaded = false
+		if m.liveInbox() {
+			if cmd := m.loadSavedSearchesCmd(); cmd != nil {
+				return m, cmd
+			}
+		}
+		m.savedLoaded = true
+		m.savedSearches = nil
+		m.savedHistory = reverseStrings(m.searchHistory)
+		return m, nil
+	case "save-search":
+		name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), fields[0]))
+		if name == "" {
+			m.cmdError = "usage: :save-search <name>"
+			m.modal = modalCommand
+			return m, m.cmdInput.Focus()
+		}
+		if len(name) > 40 {
+			m.cmdError = "search name is too long (max 40 characters)"
+			m.modal = modalCommand
+			return m, m.cmdInput.Focus()
+		}
+		if strings.TrimSpace(m.query) == "" {
+			m.cmdError = "search for something first, then :save-search <name>"
+			m.modal = modalCommand
+			return m, m.cmdInput.Focus()
+		}
+		m.modal = modalNone
+		m.cmdError = ""
+		if !m.liveInbox() {
+			m.toastNow("Saved searches are stored in live sessions", true)
+			return m, m.toastCmd()
+		}
+		if _, ok := m.searchStore(); !ok {
+			m.toastNow("Saved searches are unavailable", true)
+			return m, m.toastCmd()
+		}
+		return m, m.saveSearchCmd(name, m.query)
 	case "retry":
 		m.modal = modalNone
 		return m.retrySelectedFailed()
