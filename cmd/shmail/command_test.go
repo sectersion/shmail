@@ -272,3 +272,75 @@ func TestSSHCommandChatExport(t *testing.T) {
 		t.Fatalf("missing channel export exit=%d err=%q", code, errOut)
 	}
 }
+
+func TestSSHCommandChatListSendLogWho(t *testing.T) {
+	cfg, st, addr := newTestServer(t)
+	now := time.Now()
+	signer, fp := newClientKey(t)
+	owner, err := st.RegisterOwner(cfg.Owner, cfg.Owner, testKeyInput(fp), now)
+	if err != nil {
+		t.Fatalf("RegisterOwner: %v", err)
+	}
+	if _, err := st.JoinChatChannel(owner.ID, "#general", "", now); err != nil {
+		t.Fatalf("JoinChatChannel: %v", err)
+	}
+
+	out, errOut, code := runSSHCommand(t, addr, cfg.Owner, signer, "chat list", "")
+	if code != 0 || errOut != "" || !strings.Contains(out, "#general") {
+		t.Fatalf("chat list exit=%d stderr=%q out=%q", code, errOut, out)
+	}
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "chat list --json", "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("chat list json exit=%d stderr=%q", code, errOut)
+	}
+	var list []map[string]any
+	if err := json.Unmarshal([]byte(out), &list); err != nil || len(list) == 0 || list[0]["name"] != "#general" {
+		t.Fatalf("chat list json = %+v, %v\n%s", list, err, out)
+	}
+
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "chat send #general hello from command", "")
+	if code != 0 || errOut != "" || !strings.Contains(out, "sent to #general") {
+		t.Fatalf("chat send exit=%d stderr=%q out=%q", code, errOut, out)
+	}
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "chat send #general json send --json", "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("chat send json exit=%d stderr=%q", code, errOut)
+	}
+	var sent map[string]any
+	if err := json.Unmarshal([]byte(out), &sent); err != nil || sent["sent"] != true {
+		t.Fatalf("chat send json = %+v, %v\n%s", sent, err, out)
+	}
+
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "chat log #general", "")
+	if code != 0 || errOut != "" || !strings.Contains(out, "hello from command") {
+		t.Fatalf("chat log exit=%d stderr=%q out=%q", code, errOut, out)
+	}
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "chat log #general --json", "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("chat log json exit=%d stderr=%q", code, errOut)
+	}
+	var logJSON map[string]any
+	if err := json.Unmarshal([]byte(out), &logJSON); err != nil || logJSON["channel"] != "#general" {
+		t.Fatalf("chat log json = %+v, %v\n%s", logJSON, err, out)
+	}
+
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "chat who #general", "")
+	if code != 0 || errOut != "" || !strings.Contains(out, cfg.Owner) || !strings.Contains(out, "~") {
+		t.Fatalf("chat who exit=%d stderr=%q out=%q", code, errOut, out)
+	}
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "chat who #general --json", "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("chat who json exit=%d stderr=%q", code, errOut)
+	}
+	var who []map[string]any
+	if err := json.Unmarshal([]byte(out), &who); err != nil || len(who) != 1 || who[0]["username"] != cfg.Owner {
+		t.Fatalf("chat who json = %+v, %v\n%s", who, err, out)
+	}
+
+	if _, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "chat send #general", ""); code != 1 || !strings.Contains(errOut, "usage: chat send") {
+		t.Fatalf("chat send usage exit=%d err=%q", code, errOut)
+	}
+	if _, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "chat nope", ""); code != 1 || !strings.Contains(errOut, "unknown chat subcommand") {
+		t.Fatalf("chat unknown exit=%d err=%q", code, errOut)
+	}
+}

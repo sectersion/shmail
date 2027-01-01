@@ -32,7 +32,7 @@ usage:
   ssh <user>@shmail.vaultless.dev -p 2222 "contacts [--json]"
   ssh <user>@shmail.vaultless.dev -p 2222 "rules [--json]"
   ssh <user>@shmail.vaultless.dev -p 2222 "retry <message-id>"
-  ssh <user>@shmail.vaultless.dev -p 2222 "chat export [#channel] [--json]"
+  ssh <user>@shmail.vaultless.dev -p 2222 "chat list|send|log|who|export ... [--json]"
 
 search   list matching threads with their ids
 read     print one thread's messages
@@ -43,7 +43,7 @@ status   show account, mailbox, and send-limit status
 contacts people you've mailed with
 rules    show allowlist and blocklist entries
 retry    resend a failed outbound message
-chat     export a joined chat channel (chat export [#channel] [--json])
+chat     list/send/log/who/export chat channels and DMs (see chat help)
 who      list who is online right now (also: ssh who@shmail.vaultless.dev -p 2222)
 `
 
@@ -550,47 +550,146 @@ func runRetryCommand(w io.Writer, b inboxBackend, args []string) error {
 	return err
 }
 
+type jsonChatMessage struct {
+	ID        int64  `json:"id"`
+	Username  string `json:"username"`
+	Kind      string `json:"kind"`
+	Body      string `json:"body"`
+	CreatedAt string `json:"created_at"`
+}
+
+func jsonChatMessages(msgs []tui.ChatMessage) []jsonChatMessage {
+	out := make([]jsonChatMessage, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, jsonChatMessage{
+			ID: m.ID, Username: m.Username, Kind: m.Kind, Body: m.Body,
+			CreatedAt: m.CreatedAt.UTC().Format(time.RFC3339),
+		})
+	}
+	return out
+}
+
 func runChatCommand(w io.Writer, b inboxBackend, args []string) error {
 	jsonOut, args := takeJSONFlag(args)
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		_, err := io.WriteString(w, "usage: chat export [#channel] [--json]\n")
+		_, err := io.WriteString(w, "usage: chat list|send <channel> <text>|log [channel]|who [channel]|export [channel] [--json]\n")
 		return err
 	}
-	if args[0] != "export" {
-		return fmt.Errorf("unknown chat subcommand %q — try 'chat export [#channel]'", args[0])
-	}
-	channel := "#general"
-	if len(args) > 1 {
-		channel = args[1]
-	}
-	exp, err := b.ChatExport(channel)
-	if err != nil {
-		return fmt.Errorf("chat export: %w", err)
-	}
-	if jsonOut {
-		type jsonChatMessage struct {
-			ID        int64  `json:"id"`
-			Username  string `json:"username"`
-			Kind      string `json:"kind"`
-			Body      string `json:"body"`
-			CreatedAt string `json:"created_at"`
+	sub := args[0]
+	switch sub {
+	case "list":
+		channels, err := b.ChatChannels()
+		if err != nil {
+			return fmt.Errorf("chat list: %w", err)
 		}
-		msgs := make([]jsonChatMessage, 0, len(exp.Messages))
-		for _, m := range exp.Messages {
-			msgs = append(msgs, jsonChatMessage{
-				ID: m.ID, Username: m.Username, Kind: m.Kind, Body: m.Body,
-				CreatedAt: m.CreatedAt.UTC().Format(time.RFC3339),
-			})
+		if jsonOut {
+			type jsonChatChannel struct {
+				Name         string `json:"name"`
+				Kind         string `json:"kind"`
+				Topic        string `json:"topic,omitempty"`
+				Modes        string `json:"modes,omitempty"`
+				MemberCount  int    `json:"member_count"`
+				UnreadCount  int    `json:"unread_count"`
+				MentionCount int    `json:"mention_count"`
+			}
+			out := make([]jsonChatChannel, 0, len(channels))
+			for _, ch := range channels {
+				out = append(out, jsonChatChannel{
+					Name: ch.Name, Kind: ch.Kind, Topic: ch.Topic, Modes: ch.Modes,
+					MemberCount: ch.MemberCount, UnreadCount: ch.UnreadCount, MentionCount: ch.MentionCount,
+				})
+			}
+			return writeJSON(w, out)
 		}
-		return writeJSON(w, struct {
-			Channel  string            `json:"channel"`
-			Topic    string            `json:"topic"`
-			Modes    string            `json:"modes"`
-			Messages []jsonChatMessage `json:"messages"`
-		}{Channel: exp.Channel, Topic: exp.Topic, Modes: exp.Modes, Messages: msgs})
+		for _, ch := range channels {
+			if _, err := fmt.Fprintf(w, "%s\t%s\t%d members\t%d unread\t%d mentions\t%s\n",
+				ch.Name, ch.Kind, ch.MemberCount, ch.UnreadCount, ch.MentionCount, ch.Topic); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "send":
+		if len(args) < 3 {
+			return errors.New("usage: chat send <channel> <text>")
+		}
+		channel := args[1]
+		body := strings.TrimSpace(strings.Join(args[2:], " "))
+		if body == "" {
+			return errors.New("usage: chat send <channel> <text>")
+		}
+		if err := b.ChatSend(channel, "msg", body); err != nil {
+			return fmt.Errorf("chat send: %w", err)
+		}
+		if jsonOut {
+			return writeJSON(w, struct {
+				Channel string `json:"channel"`
+				Body    string `json:"body"`
+				Sent    bool   `json:"sent"`
+			}{Channel: channel, Body: body, Sent: true})
+		}
+		_, err := fmt.Fprintf(w, "sent to %s\n", channel)
+		return err
+	case "log", "export":
+		channel := "#general"
+		if len(args) > 1 {
+			channel = args[1]
+		}
+		exp, err := b.ChatExport(channel)
+		if err != nil {
+			return fmt.Errorf("chat %s: %w", sub, err)
+		}
+		if jsonOut {
+			return writeJSON(w, struct {
+				Channel  string            `json:"channel"`
+				Topic    string            `json:"topic"`
+				Modes    string            `json:"modes"`
+				Messages []jsonChatMessage `json:"messages"`
+			}{Channel: exp.Channel, Topic: exp.Topic, Modes: exp.Modes, Messages: jsonChatMessages(exp.Messages)})
+		}
+		_, err = io.WriteString(w, tui.FormatChatExport(exp))
+		return err
+	case "who":
+		channel := "#general"
+		if len(args) > 1 {
+			channel = args[1]
+		}
+		members, err := b.ChatWho(channel)
+		if err != nil {
+			return fmt.Errorf("chat who: %w", err)
+		}
+		if jsonOut {
+			type jsonChatWho struct {
+				Username string `json:"username"`
+				Rank     int    `json:"rank"`
+				Online   bool   `json:"online"`
+				Idle     bool   `json:"idle"`
+				Away     string `json:"away,omitempty"`
+			}
+			out := make([]jsonChatWho, 0, len(members))
+			for _, m := range members {
+				out = append(out, jsonChatWho{Username: m.Username, Rank: m.Rank, Online: m.Online, Idle: m.Idle, Away: m.Away})
+			}
+			return writeJSON(w, out)
+		}
+		for _, m := range members {
+			status := "offline"
+			switch {
+			case m.Online && m.Idle:
+				status = "idle"
+			case m.Online:
+				status = "online"
+			}
+			if m.Away != "" {
+				status += " (away: " + m.Away + ")"
+			}
+			if _, err := fmt.Fprintf(w, "%s\t%s\t%s\n", m.Username, store.ChatRankPrefix(m.Rank), status); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown chat subcommand %q — try 'chat list', 'chat send', 'chat log', 'chat who', or 'chat export'", sub)
 	}
-	_, err = io.WriteString(w, tui.FormatChatExport(exp))
-	return err
 }
 
 func writeReadableMessage(w io.Writer, m store.Message, loc *time.Location) error {
