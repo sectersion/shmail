@@ -969,16 +969,16 @@ func (s *Store) SetChatFlag(userID int64, rawName, flag string, enabled bool, no
 		return err
 	}
 	flag = strings.ToLower(strings.TrimSpace(flag))
-	var column string
+	var query string
 	switch flag {
 	case "m":
-		column = "moderated"
+		query = `UPDATE chat_channels SET moderated = ? WHERE id = ?`
 	case "t":
-		column = "topic_lock"
+		query = `UPDATE chat_channels SET topic_lock = ? WHERE id = ?`
 	case "n":
-		column = "no_external"
+		query = `UPDATE chat_channels SET no_external = ? WHERE id = ?`
 	case "i":
-		column = "invite_only"
+		query = `UPDATE chat_channels SET invite_only = ? WHERE id = ?`
 	default:
 		return fmt.Errorf("unknown channel mode %q", flag)
 	}
@@ -1006,7 +1006,7 @@ func (s *Store) SetChatFlag(userID int64, rawName, flag string, enabled bool, no
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE chat_channels SET `+column+` = ? WHERE id = ?`, val, ch.ID); err != nil {
+	if _, err := tx.Exec(query, val, ch.ID); err != nil {
 		return fmt.Errorf("set chat mode: %w", err)
 	}
 	sign := "-"

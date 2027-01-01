@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -104,7 +105,7 @@ func newSessionID(n uint64) string {
 	if _, err := rand.Read(b[:]); err == nil {
 		return hex.EncodeToString(b[:])
 	}
-	return time.Now().Format("20060102150405") + "-" + strings.TrimSpace(time.Duration(n).String())
+	return time.Now().Format("20060102150405") + "-" + strconv.FormatUint(n, 10)
 }
 
 // Remove drops a session. Removing an unknown ID is a no-op.

@@ -102,7 +102,7 @@ python3 -c "import sqlite3; c=sqlite3.connect('$TMP/backup.db'); print(c.execute
 
 ## Vulnerability scan
 
-After dependency or Go toolchain changes, run `go run golang.org/x/vuln/cmd/govulncheck@latest ./...` and confirm it reports `No vulnerabilities found`. `go.mod` pins Go 1.26.12 so the deployed binary includes the current standard-library security fixes.
+After dependency or Go toolchain changes, run `go run golang.org/x/vuln/cmd/govulncheck@latest ./...` and confirm it reports `No vulnerabilities found`. `go.mod` pins Go 1.26.12 so the deployed binary includes the current standard-library security fixes. Also run `go run github.com/securego/gosec/v2/cmd/gosec@latest -quiet ./...`; the current tree reports no issues (the chat mode update uses explicit whitelisted SQL statements, and session fallback IDs use decimal formatting).
 
 ## Troubleshooting
 
