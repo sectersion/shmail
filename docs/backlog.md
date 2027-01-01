@@ -77,8 +77,8 @@ If the run has more time, continue with the **Deep projects** below in priority 
 
 - [ ] **Chat screenshots + GIF** — 1 h. Use `cmd/uilab` or live demo data; add chat states to uilab.
 - [x] **README + Clanker packet refresh** — 1 h. Document chat, command mode, FTS search, mbox export, demo links, invite caveat.
-- [ ] **CHANGELOG/release notes** — 45 min. Human-readable per-commit/release summary.
-- [ ] **Accessibility/theme contrast pass** — 1 h. Check dark/light palette, small terminals, color-only signals.
+- [x] **CHANGELOG/release notes** — 45 min. Human-readable per-commit/release summary. Shipped: [CHANGELOG.md](../CHANGELOG.md) covering mail, chat, accounts, endpoints, operations, and docs.
+- [x] **Accessibility/theme contrast pass** — 1 h. Check dark/light palette, small terminals, color-only signals. Shipped: refined dark/light palette to WCAG AA, contrast tests for text/selected/borders/code/logo, `!` prefixes on all error lines, chat/audit layout tests across 60×20–140×40, and non-color cue tests.
 - [x] **Demo seed expansion** — 1 h. `SHMAIL_SEED_DEMO` seeds mail + chat channels/messages/users for screenshots/tests.
 - [x] **Architecture docs refresh** — 1 h. Update `docs/plan.md`/`AGENTS.md`/repo layout for chat, FTS, command mode, mbox, migrations.
 

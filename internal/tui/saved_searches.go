@@ -317,7 +317,7 @@ func (m Model) savedSearchesModalView() string {
 	case !m.savedLoaded && m.savedErr == "":
 		b.WriteString(st.Dim.Render("loading saved searches…"))
 	case m.savedErr != "":
-		b.WriteString(st.ErrorText.Render(m.savedErr))
+		b.WriteString(st.ErrorText.Render("! " + m.savedErr))
 	case len(rows) == 0:
 		b.WriteString(st.Dim.Render("No saved searches yet — search for something, then :save-search <name>."))
 	default:

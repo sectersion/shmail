@@ -140,7 +140,7 @@ func (m Model) keysModalView() string {
 		case !m.keysLoaded && m.keysErr == "":
 			b.WriteString(st.Dim.Render("loading keys…"))
 		case m.keysErr != "":
-			b.WriteString(st.ErrorText.Render(m.keysErr))
+			b.WriteString(st.ErrorText.Render("! " + m.keysErr))
 		case len(m.sshKeys) == 0:
 			b.WriteString(st.Dim.Render("No keys on this account yet."))
 		default:
@@ -363,7 +363,7 @@ func (m Model) commandModalView() string {
 	b.WriteString("\n")
 
 	if m.cmdError != "" {
-		b.WriteString(st.ErrorText.Render(m.cmdError))
+		b.WriteString(st.ErrorText.Render("! " + m.cmdError))
 		b.WriteString("\n")
 	} else {
 		matches := matchingCommands(m.cmdInput.Value())
@@ -1139,7 +1139,7 @@ func (m Model) draftsModalView() string {
 	case !m.draftsLoaded && m.draftsErr == "":
 		b.WriteString(st.Dim.Render("loading drafts…"))
 	case m.draftsErr != "":
-		b.WriteString(st.ErrorText.Render(m.draftsErr))
+		b.WriteString(st.ErrorText.Render("! " + m.draftsErr))
 	case len(m.drafts) == 0:
 		b.WriteString(st.Dim.Render("No drafts yet — close a compose with esc and it's saved here."))
 	default:
@@ -1304,7 +1304,7 @@ func (m Model) rulesModalView() string {
 	} else if !m.rulesLoaded && m.rulesErr == "" {
 		b.WriteString(st.Dim.Render("loading rules…"))
 	} else if m.rulesErr != "" {
-		b.WriteString(st.ErrorText.Render(m.rulesErr))
+		b.WriteString(st.ErrorText.Render("! " + m.rulesErr))
 	} else {
 		m.clampRulesSelection()
 		idx := 0
@@ -1345,7 +1345,7 @@ func (m Model) rulesModalView() string {
 		b.WriteString(st.FieldLabelOn.Render(label) + "\n")
 		b.WriteString("  " + m.rulesInput.View() + "\n")
 		if m.rulesAddErr != "" {
-			b.WriteString(st.ErrorText.Render(m.rulesAddErr) + "\n")
+			b.WriteString(st.ErrorText.Render("! "+m.rulesAddErr) + "\n")
 		}
 		b.WriteString(st.ModalHint.Render("enter save · esc cancel"))
 	} else {

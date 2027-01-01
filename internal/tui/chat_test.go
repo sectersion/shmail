@@ -586,6 +586,37 @@ func TestChatModerationModalAndUninvite(t *testing.T) {
 	}
 }
 
+func TestChatLayoutFitsAllSizes(t *testing.T) {
+	sizes := [][2]int{{140, 40}, {120, 34}, {100, 30}, {80, 24}, {68, 22}, {60, 20}}
+	for _, sz := range sizes {
+		m, fake := newChatTestModel(t)
+		nm, _ := m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		m = nm.(Model)
+		m, cmd := press(t, m, ":", "i", "r", "c", "enter")
+		m = settleCmd(t, m, cmd)
+		check := func(label string) {
+			t.Helper()
+			view := m.View().Content
+			lines := strings.Split(view, "\n")
+			if len(lines) > sz[1] {
+				t.Errorf("%s at %dx%d: %d lines, want <= %d", label, sz[0], sz[1], len(lines), sz[1])
+			}
+			for i, line := range lines {
+				if w := ansi.StringWidth(line); w > sz[0] {
+					t.Errorf("%s at %dx%d: line %d width %d > %d: %q", label, sz[0], sz[1], i+1, w, sz[0], ansi.Strip(line))
+				}
+			}
+		}
+		check("chat")
+		fake.state.Bans = []string{"bad*"}
+		fake.state.Invites = []string{"arjun"}
+		m.chat.input.SetValue("/info")
+		m, cmd = press(t, m, "enter")
+		m = settleCmd(t, m, cmd)
+		check("chat-info")
+	}
+}
+
 func TestChatExportView(t *testing.T) {
 	m, fake := newChatTestModel(t)
 	fake.export = ChatExport{

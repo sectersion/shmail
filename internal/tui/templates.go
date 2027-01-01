@@ -243,7 +243,7 @@ func (m Model) templatesModalView() string {
 	case !m.templatesLoaded && m.templatesErr == "":
 		b.WriteString(st.Dim.Render("loading templates…"))
 	case m.templatesErr != "":
-		b.WriteString(st.ErrorText.Render(m.templatesErr))
+		b.WriteString(st.ErrorText.Render("! " + m.templatesErr))
 	case len(m.templates) == 0:
 		b.WriteString(st.Dim.Render("No templates yet — :template add <name> <body>"))
 	default:

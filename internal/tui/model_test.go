@@ -566,7 +566,7 @@ func TestLayoutFitsAllStates(t *testing.T) {
 	names := []string{
 		"inbox", "preview", "help", "keys", "keys-add", "recovery", "users", "settings", "activity", "delete",
 		"invite", "command", "compose", "reply", "search", "disconnected",
-		"raw", "contacts", "drafts", "rules", "templates", "sessions", "register", "register-user",
+		"raw", "contacts", "drafts", "rules", "templates", "sessions", "audit", "register", "register-user",
 		"register-done", "toast",
 	}
 	for _, sz := range sizes {
@@ -827,6 +827,8 @@ func buildState(t *testing.T, m Model, name string) Model {
 		m, _ = press(t, m, ":", "t", "e", "m", "p", "l", "a", "t", "e", "s", "enter")
 	case "sessions":
 		m, _ = press(t, m, ":", "s", "e", "s", "s", "i", "o", "n", "s", "enter")
+	case "audit":
+		m, _ = press(t, m, ":", "a", "u", "d", "i", "t", "enter")
 	case "invite":
 		m, _ = press(t, m, ":", "i", "n", "v", "i", "t", "e", "enter")
 	case "command":

@@ -1640,7 +1640,7 @@ func (m Model) chatInfoModalView() string {
 		}
 	}
 	if m.chat.err != "" {
-		b.WriteString("\n" + st.ErrorText.Render(ansi.Truncate(m.chat.err, inner, "…")))
+		b.WriteString("\n" + st.ErrorText.Render("! "+ansi.Truncate(m.chat.err, inner-2, "…")))
 	}
 	b.WriteString("\n")
 	b.WriteString(st.ModalHint.Render("j/k select · x unban/revoke · esc close"))
@@ -1653,7 +1653,7 @@ func (m Model) chatBottomView() string {
 	left := st.Faint.Render("tab channel · ctrl+t time · enter send · /help commands · esc mail")
 	right := ""
 	if m.chat.err != "" {
-		right = st.ErrorText.Render(ansi.Truncate(m.chat.err, m.width/2, "…"))
+		right = st.ErrorText.Render("! " + ansi.Truncate(m.chat.err, m.width/2-2, "…"))
 	}
 	inner := m.width - 2
 	if inner < 1 {

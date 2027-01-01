@@ -90,6 +90,7 @@ Mail search parses structured operators (`from:`, `to:`, `subject:`, `is:unread`
 - Terminal notifications ring the bell and update the window title for new unread mail and new chat mentions; `:settings` stores an opt-out in `users.notifications`.
 - `internal/presence` tracks per-session last activity (idle after 2 minutes), away messages, and current chat channel. `who@`, `finger@`, `whois@`, and chat members read it; `:sessions` lists the account's own sessions. `finger@`/`whois@` list only directory-visible accounts and public `#channels`.
 - TUI link rendering underlines URLs everywhere and emits OSC 8 hyperlinks for live sessions. The UI lab keeps plain underlined links so golden/dump output stays stable.
+- Accessibility: `internal/tui/contrast_test.go` asserts WCAG AA contrast (4.5:1 for text roles on dark/light and selected backgrounds, 3:1 for borders/separators), non-color cues for selection/unread/errors/toasts, and layout tests cover inbox, chat, modals, and wizards down to 60×20.
 
 ## Testing and verification
 

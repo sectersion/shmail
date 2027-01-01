@@ -192,7 +192,7 @@ func (m Model) sessionsModalView() string {
 	case !m.sessionsLoaded && m.sessionsErr == "":
 		b.WriteString(st.Dim.Render("loading sessions…"))
 	case m.sessionsErr != "":
-		b.WriteString(st.ErrorText.Render(m.sessionsErr))
+		b.WriteString(st.ErrorText.Render("! " + m.sessionsErr))
 	default:
 		b.WriteString(st.FieldLabelOn.Render(fmt.Sprintf("Active sessions (%d)", len(m.sessions))) + "\n")
 		if len(m.sessions) == 0 {

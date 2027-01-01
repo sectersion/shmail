@@ -1,0 +1,53 @@
+# Changelog
+
+All notable changes to shmail. The project is deployed continuously to Hack Club Nest; the dates are UTC.
+
+## 2027-01-01 — ship build (migrations 1–25)
+
+### Mail and delivery
+- Email over SSH with public-key auth, owner-minted single-use 15-minute invites, and the register/recover wizards.
+- One inbox timeline threaded by `In-Reply-To`/`References` with subject fallback; quoted text collapses with `z`, long threads jump with `[`/`]`, and links are underlined with OSC 8 hyperlinks in live sessions.
+- Compose, reply, reply-all, forward, CC/BCC, saved drafts with revision history, reusable templates (`ctrl+t`), and recipient autocomplete from mail history.
+- Resend outbound delivery with queued/sent/failed states, delivery events, `:retry`, and a persistent background queue that retries transient failures with exponential backoff and stable `Idempotency-Key` headers.
+- Scheduled sends (`ctrl+g` in compose, `:scheduled`, `send --at`, `schedule list|cancel|reschedule`) with UTC scheduling and rate-limit reservations for the target window.
+- Inbound mail through the Svix-verified, idempotent Resend `email.received` webhook; HTML is converted to sanitized text and threaded automatically.
+- SQLite FTS5 search with BM25 ranking, highlighted matches, structured operators, persisted query history, and saved searches (`:saved`, `:save-search`).
+- Spam heuristics, auth signals, per-user Bayesian learner, allow/block lists, interactive `:rules`, and a quarantine `:spam-view` review queue.
+- mbox export (`export`/`mbox`) and import (`import`) with From escaping, sanitization, threading, and Message-ID dedupe.
+- Per-message unread markers with consistent thread counts: `u` toggles the current incoming message in preview, `N`/`:first-unread` jumps to the first unread conversation and message.
+- Scrollable pretty/raw message view (`:raw`) with wrapped lines.
+
+### Chat
+- Self-contained IRC-style chat workspace (`:irc`) with `#channels`, DMs, persisted history, live polling, and no external IRC server.
+- Replies with quoted snippets, edit/delete with an append-only audit trail, pagination, rate limiting, and duplicate suppression.
+- IRC ranks (`~ & @ % +`), channel modes (`+m +t +n +i +k +b`), bans, invites, and an interactive `/info` moderation modal (`j`/`k` select, `x` unban/revoke) plus `/uninvite <nick>`.
+- Mentions and unread badges, FTS5 search with snippets, channel directory, `/who`/`/whois`/`/info`, `/export`, `/away`, `/timestamps`, inline code spans, and clickable links.
+- Chat over SSH command mode (`chat list|send|log|who|export`, `--json`) and demo chat seeding in `SHMAIL_SEED_DEMO`.
+
+### Accounts, presence, and safety
+- Multiple SSH keys with fingerprints, labels, last-used dates, and safe removal; hashed one-time recovery codes with `:recovery` and `recover@`.
+- Owner tools: `:invite`, `:recover <username>`, `:users`, and the read-only `:audit` / `audit [--json]` console (global send budget, live sessions, suspicious auth incidents, recent account events).
+- Per-account settings (`:settings`) for display name, mail signature, IANA timezone, theme, terminal notifications, and public-directory opt-out.
+- Filterable account activity log (`:activity`), live session listing/revocation (`:sessions`), and non-owner account deletion (`:delete`).
+- Outbound rate limits (10/day and 3/min per user, global 60/day `SHMAIL_DAILY_SEND_BUDGET`), per-IP SSH connection limit (30/min), and a temporary 10-minute block after repeated failed auth attempts.
+- Live presence registry for `who@`, chat online/idle/away markers, and session revocation.
+
+### Public endpoints and command mode
+- Public read-only SSH endpoints `who@`, `finger@`, `whois@`, `status@`, and `help@`; directory endpoints respect the account opt-out.
+- Non-interactive command mode: `search`, `read`, `send` (including `--at`), `export`/`mbox`, `import`, `raw`, `status`, `contacts`, `rules`, `retry`, `schedule list|cancel|reschedule`, `chat list|send|log|who|export`, `audit` (owner only), and `who`, with `--json` output where useful.
+
+### Operations and quality
+- Environment-only configuration validated at startup (domain, owner, DB path, listen addresses, send budget, Resend key/webhook secret prefixes, demo seed) with a documented `.env.example` and README table.
+- Static Linux binary under systemd on Hack Club Nest, private HTTP listener for the Resend webhook, and Nest-managed domain proxy.
+- `scripts/deploy.sh` (gofmt, vet, tests, build, fresh timestamped backup, upload with retry, sha256 verification, restart, migration/listener/webhook checks), `scripts/backup-remote.sh`, `scripts/restore-remote.sh`, and `docs/runbook.md`.
+- GitHub Actions CI runs gofmt, vet, tests, Linux build, and a short native fuzz smoke; `scripts/fuzz.sh` runs sanitizer, search parser, mbox parser, spam scoring, webhook verification, and chat normalization fuzz targets locally.
+- Store, mail, mbox, spam, Resend, webhook, presence, SSH, config, TUI, command-mode, public-endpoint, chat-permission, and feature-flow tests against temp SQLite databases and `httptest` servers.
+
+### Accessibility
+- Dark and light palettes tuned to WCAG AA contrast (4.5:1 text roles on normal and selected backgrounds, 3:1 borders/separators), with automated contrast tests.
+- State is never color-only: selected rows use `›`, unread uses `●` plus bold, toasts use `✓`/`!`, and all error lines carry a `!` prefix.
+- Inbox, chat, modal, audit, and wizard layouts are tested from 60×20 up to 140×40.
+
+### Documentation
+- `docs/plan.md`, `docs/architecture.md`, `docs/roadmap.md`, `docs/backlog.md`, `docs/runbook.md`, `docs/clanker-submission.md`, and the README are kept in sync with shipped behavior and migration count (25).
+- Local gitignored `design/*.html` mockups remain the visual reference and are never committed.

@@ -187,7 +187,7 @@ func (m Model) draftHistoryModalView() string {
 	case !m.draftHistoryLoaded && m.draftHistoryErr == "":
 		b.WriteString(st.Dim.Render("loading draft history…"))
 	case m.draftHistoryErr != "":
-		b.WriteString(st.ErrorText.Render(m.draftHistoryErr))
+		b.WriteString(st.ErrorText.Render("! " + m.draftHistoryErr))
 	case len(m.draftHistory) == 0:
 		b.WriteString(st.Dim.Render("No previous versions yet — edits are snapshotted as you save."))
 	default:
