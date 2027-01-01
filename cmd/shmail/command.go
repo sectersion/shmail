@@ -28,6 +28,7 @@ usage:
   ssh <user>@shmail.vaultless.dev -p 2222 "read [--json] <thread-id>"
   ssh <user>@shmail.vaultless.dev -p 2222 "send --to <addr> [--cc <addr>] [--bcc <addr>] --subject <subject>" < message.txt
   ssh <user>@shmail.vaultless.dev -p 2222 "export [--json] [query]" > inbox.mbox
+  ssh <user>@shmail.vaultless.dev -p 2222 "import [--json]" < inbox.mbox
   ssh <user>@shmail.vaultless.dev -p 2222 "raw <thread-id>"
   ssh <user>@shmail.vaultless.dev -p 2222 "status [--json]"
   ssh <user>@shmail.vaultless.dev -p 2222 "contacts [--json]"
@@ -41,6 +42,7 @@ search   list matching threads with their ids
 read     print one thread's messages
 send     send a new message; the body is read from stdin
 export   write matching threads as an mbox stream (alias: mbox)
+import   read an mbox stream from stdin and import it (dedupes by Message-ID)
 raw      print one thread's stored messages with full headers
 status   show account, mailbox, and send-limit status
 contacts people you've mailed with
@@ -125,6 +127,8 @@ func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 		err = runSendCommand(s, backend, args[1:])
 	case "export", "mbox":
 		err = runExportCommand(s, backend, args[1:])
+	case "import":
+		err = runImportCommand(s, backend, args[1:], s)
 	case "raw":
 		err = runRawCommand(s, backend, args[1:])
 	case "status":
@@ -770,7 +774,7 @@ func writeMboxMessage(w io.Writer, m store.Message, loc *time.Location) error {
 	body = strings.TrimRight(body, "\n")
 	if body != "" {
 		for _, line := range strings.Split(body, "\n") {
-			if strings.HasPrefix(line, "From ") {
+			if mboxFromLine(line) {
 				line = ">" + line
 			}
 			if _, err := fmt.Fprintln(w, line); err != nil {
@@ -780,6 +784,16 @@ func writeMboxMessage(w io.Writer, m store.Message, loc *time.Location) error {
 	}
 	_, err := fmt.Fprintln(w)
 	return err
+}
+
+// mboxFromLine reports whether a body line needs mboxrd quoting before it is
+// written to an mbox stream.
+func mboxFromLine(line string) bool {
+	trimmed := line
+	for strings.HasPrefix(trimmed, ">") {
+		trimmed = trimmed[1:]
+	}
+	return strings.HasPrefix(trimmed, "From ")
 }
 
 func writeHeaders(w io.Writer, headers [][2]string) error {

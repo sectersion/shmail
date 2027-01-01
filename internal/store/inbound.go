@@ -45,6 +45,21 @@ func (s *Store) HasResendID(resendID string) (bool, error) {
 	return n > 0, nil
 }
 
+// HasMessageID reports whether userID already has a message with this
+// Message-ID header. Imports use it to dedupe against both webhook mail and
+// earlier imports.
+func (s *Store) HasMessageID(userID int64, header string) (bool, error) {
+	id := normalizeMessageID(header)
+	if id == "" {
+		return false, nil
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE user_id = ? AND message_id_header = ?`, userID, id).Scan(&n); err != nil {
+		return false, fmt.Errorf("check message id: %w", err)
+	}
+	return n > 0, nil
+}
+
 // normalizeMessageID wraps an RFC Message-ID in angle brackets when needed.
 func normalizeMessageID(id string) string {
 	id = strings.TrimSpace(id)
