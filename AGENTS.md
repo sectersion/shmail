@@ -27,11 +27,11 @@ Decided in [docs/plan.md](docs/plan.md) § Stack; keep this list in sync when it
 - **Recovery codes:** hashed (SHA-256) at rest, one-time, shown once in the TUI. `:recovery` replaces the user's unused codes; owner `:recover <username>` mints an extra one-time code.
 - **One timeline:** incoming threads show `from:`, outgoing threads show `to:`; spam is hidden behind `:spam-view`, with no folders or labels.
 - **Never trust client-supplied sender data:** outbound `From` is always the authenticated user's address.
-- **Rate limit** outbound mail per user: 10/day, 3/min, plus a global 60/day send budget (`SHMAIL_DAILY_SEND_BUDGET`) — leaves headroom under Resend's 100/day free quota, which inbound mail also draws from.
+- **Rate limit** outbound mail per user: 10 recipients/day and 3 messages/min, plus a global 60 recipients/day send budget (`SHMAIL_DAILY_SEND_BUDGET`), with at most 10 recipients per message — leaves headroom under Resend's 100/day free quota, which inbound mail also draws from.
 - **Webhook must be idempotent:** dedupe on Resend `email_id` before storing a received message.
 - **Sanitize inbound mail** (strip ANSI/control characters) before rendering in the TUI; imported mbox bodies and chat message bodies are sanitized too.
 - **Store only public keys + SHA-256 fingerprints**, never private keys. Store recovery codes only as SHA-256 hashes, never plaintext.
-- **Public endpoints are read-only:** `who@`, `finger@`, `whois@`, `status@`, and `help@` accept any SSH key and never change mail or account state. `finger@`/`whois@`/`who@` respect the account's public-directory opt-out.
+- **Public endpoints are read-only:** `who@`, `finger@`, `whois@`, `status@`, and `help@` accept any SSH key and never change mail or account state. `finger@`/`whois@`/`who@` respect the account's public-directory opt-out, and `whois@` hides invite-only/keyed channels and directory-hidden members.
 - **Deferred — do not build now:** linking Gmail/IMAP, self-hosted SMTP/MX, folders/labels, multiple inboxes, attachments UI, vanity `shmail.sh`, IMAP/SMTP access, mail↔chat cross-posting.
 
 ## Repo layout

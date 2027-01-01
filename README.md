@@ -70,7 +70,7 @@ For package layout, schema, and security boundaries, see [docs/architecture.md](
 - **No web UI, no passwords, no password reset** — recovery uses one-time codes at `recover@` and backup keys.
 - **Registration is invite-only** — invite codes are single-use and expire after 15 minutes; public endpoints work without an account.
 - **IPv6 and port `2222`** — required to reach the Nest container; there is no port 22 listener.
-- **Resend free tier** — sending and receiving share the free quota, with local rate limits and a global send budget.
+- **Resend free tier** — sending and receiving share the free quota, with local rate limits (10 recipients/day and 3 messages/min per user, 60 recipients/day global, max 10 recipients per message).
 - **Not built** — attachments UI, Gmail/IMAP linking, self-hosted SMTP/MX, folders/labels, and a guest/read-only demo are intentionally deferred. Deleting a conversation removes the shmail copy; it does not recall mail already delivered elsewhere.
 
 ## Docs

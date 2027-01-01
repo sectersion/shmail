@@ -38,7 +38,7 @@ Repo: https://github.com/sectersion/shmail
 
 ## How it was built
 
-Go + Charm v2 (`wish/v2`, `ssh`, `bubbletea/v2`, `bubbles/v2`, `lipgloss/v2`), pure-Go SQLite with 25 embedded migrations, Resend for outbound and inbound mail, deployed as a static Linux binary under systemd on Hack Club Nest. The only HTTP surface is the Resend webhook; everything users touch is SSH. Security: public keys only, SHA-256 fingerprints, hashed recovery codes, Svix-verified idempotent webhook, sanitized inbound mail, per-IP SSH limits, and a Go 1.26.12 toolchain with `govulncheck` and `gosec` clean.
+Go + Charm v2 (`wish/v2`, `ssh`, `bubbletea/v2`, `bubbles/v2`, `lipgloss/v2`), pure-Go SQLite with 25 embedded migrations, Resend for outbound and inbound mail, deployed as a static Linux binary under systemd on Hack Club Nest. The only HTTP surface is the Resend webhook; everything users touch is SSH. Security: public keys only, SHA-256 fingerprints, hashed recovery codes, Svix-verified idempotent webhook with timestamp bounds and delivery replay protection, sanitized inbound/chat/away/outbound text, verified-session auth accounting, live-session revocation on key removal/recovery, recipient-capped send budgets, directory/private-channel filtering, per-IP SSH limits, and a Go 1.26.12 toolchain with `govulncheck` and `gosec` clean.
 
 ## Screenshot / demo
 

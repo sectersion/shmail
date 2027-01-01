@@ -37,6 +37,14 @@ All notable changes to shmail. The project is deployed continuously to Hack Club
 - Public read-only SSH endpoints `who@`, `finger@`, `whois@`, `status@`, and `help@`; directory endpoints respect the account opt-out and `who`/`who@` support `--json`.
 - Non-interactive command mode: `search`, `read`, `send` (including `--at`), `export`/`mbox`, `import`, `raw`, `status`, `contacts`, `rules`, `retry`, `schedule list|cancel|reschedule`, `chat list|send|log|who|export`, `audit` (owner only), and `who`, with `--json` output where useful.
 
+### Security hardening (shipping audit)
+- Away messages are sanitized at write and render time so ANSI/OSC/control sequences cannot leak into other users' TUIs or public `who@`/`finger@`/`whois@` output.
+- Outbound mail caps total To/Cc/Bcc recipients at 10 per message; daily and global send budgets count recipient fan-out, while the per-minute limit counts messages. Outbound subjects, display names, and bodies are sanitized before storage/sending.
+- `whois@` hides invite-only/keyed channels and directory-hidden members; `finger@`/`whois@` list only public channels; private-channel member lists require membership; `SharedChatChannels` excludes DMs; banning removes matching memberships and blocks posting/rejoining.
+- SSH auth-success accounting and key last-used timestamps now run only in verified-session middleware, so unsigned public-key queries cannot reset the failure limiter or spoof timestamps.
+- Session revocation now closes command-mode sessions, key removal revokes sessions using that fingerprint, and recovery/account deletion revoke affected sessions. First-owner bootstrap is limited to loopback; `recover@` no longer reveals whether a username exists; reserved system names include `shmail` and role addresses; the store validates usernames too.
+- Svix timestamp checks use overflow-safe Unix comparisons; delivery events use an in-memory `svix-id` replay guard and cap detail/reference processing. SQLite files and host keys are tightened to `0600`/`0700`; backup/restore/deploy scripts use `umask 077` and tighten `.env`.
+
 ### Operations and quality
 - Environment-only configuration validated at startup (domain, owner, DB path, listen addresses, send budget, Resend key/webhook secret prefixes, demo seed) with a documented `.env.example` and README table.
 - Self-hosted deployments show the configured SSH port and domain in command help, public-endpoint usage, registration/recovery screens, invite modal, recovery modal, and the welcome message.

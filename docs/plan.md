@@ -86,8 +86,8 @@ Resend's free plan (verified Dec 2026): **3,000 emails/month, 100/day**, 3 verif
 
 How shmail stays comfortably inside it:
 - **Invite-only + owner-minted 15-minute codes** keeps the user count tiny.
-- **Per-user send limit: 10/day and 3/min** (down from 30 — a single user can no longer drain the shared 100).
-- **Global daily send budget: 60/day** (`SHMAIL_DAILY_SEND_BUDGET`, default 60), enforced app-side before calling Resend, leaving ~40 emails/day of headroom for inbound mail. Once the budget is spent, compose returns a clear "Resend daily limit reached — try again after 00:00 UTC" error instead of a 429.
+- **Per-user send limit: 10 recipients/day and 3 messages/min**, with at most 10 recipients per message (down from 30 — a single user can no longer drain the shared 100).
+- **Global daily send budget: 60 recipients/day** (`SHMAIL_DAILY_SEND_BUDGET`, default 60), enforced app-side before calling Resend, leaving ~40 emails/day of headroom for inbound mail. Once the budget is spent, compose returns a clear "Resend daily limit reached — try again after 00:00 UTC" error instead of a 429.
 - **Inbound counts too:** ~1 test round trip = 2 emails. A 10-person demo day of 3 sends + 3 replies each = 60 emails, inside the cap.
 - **Idempotent webhook:** dedupe on Resend `email_id` so webhook retries never double-store or double-count.
 - **30-day retention doesn't matter:** Resend is transport, our SQLite is the source of truth (we fetch the received body immediately, not lazily).
@@ -166,7 +166,7 @@ func teaHandler(s ssh.Session) (tea.Model, []tea.ProgramOption) {
 
 - **Consequences**: no password reset and no email verification — if you lose every key on an account, you lose the account (v2: add/remove keys from an authenticated session via `:keys`). The SSH client may offer several keys from its agent; the server accepts whichever one matches, so `IdentitiesOnly`/`-i ~/.ssh/id_ed25519` is the troubleshooting tip if a client offers the wrong key first.
 - Never trust a `From` from the client: outbound mail is always sent from the authenticated user's address.
-- Rate limit: 10 outbound/day and 3/min per user, plus a global 60/day send budget (`SHMAIL_DAILY_SEND_BUDGET`) — keeps us inside Resend's free 100/day quota that inbound mail also draws from. 429s from Resend surface as a clear TUI error.
+- Rate limit: 10 outbound recipients/day and 3 messages/min per user (max 10 recipients per message), plus a global 60 recipients/day send budget (`SHMAIL_DAILY_SEND_BUDGET`) — keeps us inside Resend's free 100/day quota that inbound mail also draws from. 429s from Resend surface as a clear TUI error.
 
 ### Account recovery
 
@@ -207,7 +207,7 @@ Two interactive mockups live under `design/` (gitignored, local reference only):
 ## 5. Risks & mitigations
 
 - **Resend receiving/DNS misconfig** → verify MX with `dig` and send a real Gmail test on day 1 of M3, not at the end.
-- **Resend free quota shared by sent + received** → per-user 10/day, global 60/day send budget, 429 handled gracefully, webhook deduped by `email_id`.
+- **Resend free quota shared by sent + received** → per-user 10 recipients/day and 3 messages/min (max 10 recipients per message), global 60 recipients/day send budget, 429 handled gracefully, webhook deduped by `email_id`.
 - **Nest can't serve port 22** → SSH on port 2222, documented as `ssh register@shmail.vaultless.dev -p 2222` plus an optional `~/.ssh/config` alias (`Host shmail`, `User register`, `Port 2222`). Bare port 22 is only possible on a dedicated VPS.
 - **SSH is IPv6-only on Nest** → verified working from an external IPv6 host; document the requirement in the README. Most home Wi-Fi and mobile networks have IPv6; IPv4-only networks can't reach it without a VPS relay.
 - **Port blocked on some networks** → README notes the exact `-p 2222` command; users on restrictive networks can try another connection (phone hotspot).

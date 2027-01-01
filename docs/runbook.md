@@ -4,7 +4,7 @@ Day-to-day deploy, backup, restore, and migration-drill procedures for the Nest 
 
 ## Deploy
 
-Prerequisites: a green CI run on the commit being deployed, local `go`, `gofmt`, `bash`, `ssh`/`scp` access to the Nest container, and a key at `~/.ssh/id_ed25519` (override with `SHMAIL_SSH_KEY`, `SHMAIL_HOST`, or `SHMAIL_SSH_PORT`).
+Prerequisites: a green CI run on the commit being deployed, local `go`, `gofmt`, `bash`, `ssh`/`scp` access to the Nest container, and a key at `~/.ssh/id_ed25519` (override with `SHMAIL_SSH_KEY`, `SHMAIL_HOST`, or `SHMAIL_SSH_PORT`). Keep `/root/shmail/.env` at mode `0600`; `scripts/deploy.sh` tightens it during activation.
 
 ```bash
 git status --short          # know what you are shipping
@@ -35,7 +35,7 @@ On Windows, use an SSH `ProxyCommand` through the Nest container to reach `127.0
 
 ## Backup
 
-`scripts/backup-remote.sh` creates a fresh directory `/root/shmail/backups/<UTC timestamp>/` on Nest containing:
+`scripts/backup-remote.sh` creates a fresh `0700` directory `/root/shmail/backups/<UTC timestamp>/` (files `0600`, via `umask 077`) on Nest containing:
 
 - `shmail.db` — a consistent SQLite backup made with Python's `sqlite3.Connection.backup` and checked with `PRAGMA integrity_check`.
 - `shmail` — the currently deployed binary, for matching rollback.
@@ -106,8 +106,9 @@ After dependency or Go toolchain changes, run `go run golang.org/x/vuln/cmd/govu
 
 ## Troubleshooting
 
-- **Service won't start:** `journalctl -u shmail -n 100 --no-pager`. Check that `/root/shmail/.env` exists and has the expected keys without printing values. Config validation fails fast on bad env values.
+- **Service won't start:** `journalctl -u shmail -n 100 --no-pager`. Check that `/root/shmail/.env` exists, is mode `0600`, and has the expected keys without printing values. Config validation fails fast on bad env values. SQLite files and `data/host_key` should be `0600` in a `0700` data directory; the server repairs permissions on startup.
 - **Webhook errors:** check Nest domain proxy status and `curl -s -o /dev/null -w '%{http_code}\n' http://10.60.5.8:8789/webhooks/resend` (GET should be 405; unsigned POST 401). The HTTP listener binds only the container's private IPv4 `10.60.5.8`, not loopback or public IPv6.
 - **SSH unreachable:** confirm DNS AAAA `shmail.vaultless.dev` is DNS-only and points at the container IPv6, and that `ss -ltnp | grep :2222` shows `*:2222`.
+- **Empty database / owner bootstrap:** first-owner registration with a blank invite code is only accepted from a loopback connection. Register the owner from the container itself (or pre-seed the owner) before exposing `register@` remotely; a normal database with the owner already present is unaffected.
 - **Backup timestamp collision:** scripts use UTC second timestamps and refuse to overwrite; wait a second or pick the existing backup explicitly. Never reuse a backup directory name.
 - **After restore:** migrations run at startup; verify the remote migration count matches the deployed binary's embedded migrations, and check FTS integrity.

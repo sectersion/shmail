@@ -7,8 +7,8 @@ How shmail is built, run locally, configured, tested, and deployed.
 - **Go + Charm v2**: `charm.land/wish/v2`, `charm.land/ssh`, `charm.land/bubbletea/v2`, `charm.land/bubbles/v2`, `charm.land/lipgloss/v2`.
 - **SQLite**, pure Go (no CGO), embedded SQL migrations applied at startup (currently 25 migrations covering mail, chat, search history, templates, draft revisions, notification settings, directory visibility, outbound queue state, scheduled sends, and per-message read markers).
 - **Resend** for outbound send and inbound receiving (`email.received` webhook). HTTP exists only for that webhook; it is Svix-verified, deduped on Resend `email_id`, and sanitizes inbound text before storing/rendering.
-- **Outbound rate limits**: 10/day and 3/minute per user, plus a global 60/day budget (`SHMAIL_DAILY_SEND_BUDGET`), leaving headroom under Resend's free 100/day quota that inbound mail also draws from.
-- **SSH abuse protection**: per-IP connection rate limit (30/minute) and a temporary 10-minute block after 8 failed authentication attempts within 5 minutes; limiter state is in memory.
+- **Outbound rate limits**: 10 recipients/day and 3 messages/minute per user, plus a global 60 recipients/day budget (`SHMAIL_DAILY_SEND_BUDGET`), with at most 10 recipients per message, leaving headroom under Resend's free 100/day quota that inbound mail also draws from.
+- **SSH abuse protection**: per-IP connection rate limit (30/minute) and a temporary 10-minute block after 8 failed authentication attempts within 5 minutes; limiter state is in memory. First-owner bootstrap is loopback-only. SQLite files and the SSH host key are created 0600 in a 0700 directory.
 - **From is never client-supplied**: outbound mail always uses the authenticated user's address; `:settings` only controls the display name and signature.
 
 For package layout, data flow, schema, and security boundaries, see [architecture.md](architecture.md).
