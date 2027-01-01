@@ -54,8 +54,8 @@ func TestOpenAppliesMigrations(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&applied); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if applied != 10 {
-		t.Fatalf("applied migrations = %d, want 10", applied)
+	if applied != 11 {
+		t.Fatalf("applied migrations = %d, want 11", applied)
 	}
 
 	var fk, journal string
@@ -94,8 +94,8 @@ func TestOpenReusesExistingDatabase(t *testing.T) {
 	if err := s2.DB().QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if count != 10 {
-		t.Errorf("migrations after reopen = %d, want 10", count)
+	if count != 11 {
+		t.Errorf("migrations after reopen = %d, want 11", count)
 	}
 	var username string
 	if err := s2.DB().QueryRow(`SELECT username FROM users WHERE id = ?`, uid).Scan(&username); err != nil {

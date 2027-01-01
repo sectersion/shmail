@@ -245,7 +245,7 @@ func TestLiveInboxRecoveryAndAdminCommands(t *testing.T) {
 func TestLiveInboxSettings(t *testing.T) {
 	backend := &fakeInboxBackend{
 		threads:  liveThreads(),
-		settings: SettingsInfo{DisplayName: "Oliver", Signature: "old sig", Timezone: "America/Chicago"},
+		settings: SettingsInfo{DisplayName: "Oliver", Signature: "old sig", Timezone: "America/Chicago", Theme: "auto"},
 	}
 	m := newLiveInbox(t, backend, liveAccount(true))
 
@@ -254,11 +254,11 @@ func TestLiveInboxSettings(t *testing.T) {
 	if m.modal != modalSettings || backend.settingsCalls != 1 {
 		t.Fatalf("modal=%v settingsCalls=%d", m.modal, backend.settingsCalls)
 	}
-	if m.settingsName.Value() != "Oliver" || m.settingsSig.Value() != "old sig" || m.settingsTZ.Value() != "America/Chicago" {
-		t.Fatalf("loaded fields = %q / %q / %q", m.settingsName.Value(), m.settingsSig.Value(), m.settingsTZ.Value())
+	if m.settingsName.Value() != "Oliver" || m.settingsSig.Value() != "old sig" || m.settingsTZ.Value() != "America/Chicago" || m.settingsTheme.Value() != "auto" {
+		t.Fatalf("loaded fields = %q / %q / %q / %q", m.settingsName.Value(), m.settingsSig.Value(), m.settingsTZ.Value(), m.settingsTheme.Value())
 	}
 	view := ansi.Strip(m.View().Content)
-	for _, want := range []string{"Account settings", "from preview", "Oliver <oliver@shmail.test>", "old sig", "timezone"} {
+	for _, want := range []string{"Account settings", "from: ", "Oliver <oliver@shmail.test>", "old sig", "timezone", "theme"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("settings modal missing %q:\n%s", want, view)
 		}
@@ -267,6 +267,7 @@ func TestLiveInboxSettings(t *testing.T) {
 	m.settingsName.SetValue("")
 	m.settingsSig.SetValue("")
 	m.settingsTZ.SetValue("")
+	m.settingsTheme.SetValue("")
 	nm, _ := m.Update(tea.PasteMsg{Content: "Oliver\nBigbee"})
 	m = nm.(Model)
 	if got := m.settingsName.Value(); got != "Oliver Bigbee" {
@@ -282,6 +283,11 @@ func TestLiveInboxSettings(t *testing.T) {
 		t.Fatalf("tab focus = %d, want timezone", m.settingsFocus)
 	}
 	m = typeText(t, m, "America/New_York")
+	m, _ = press(t, m, "tab")
+	if m.settingsFocus != 3 {
+		t.Fatalf("tab focus = %d, want theme", m.settingsFocus)
+	}
+	m = typeText(t, m, "light")
 	m, cmd = press(t, m, "enter")
 	if !m.settingsBusy {
 		t.Fatal("saving settings should mark busy")
@@ -290,12 +296,12 @@ func TestLiveInboxSettings(t *testing.T) {
 	if len(backend.saveSettingsCalls) != 1 {
 		t.Fatalf("SaveSettings calls = %+v", backend.saveSettingsCalls)
 	}
-	want := SettingsInfo{DisplayName: "Oliver Bigbee", Signature: "Sent from shmail", Timezone: "America/New_York"}
+	want := SettingsInfo{DisplayName: "Oliver Bigbee", Signature: "Sent from shmail", Timezone: "America/New_York", Theme: "light"}
 	if backend.saveSettingsCalls[0] != want || backend.settings != want {
 		t.Fatalf("saved settings = %+v / backend %+v", backend.saveSettingsCalls[0], backend.settings)
 	}
-	if m.account.Timezone != "America/New_York" {
-		t.Fatalf("account timezone = %q", m.account.Timezone)
+	if m.account.Timezone != "America/New_York" || m.account.Theme != "light" || m.dark {
+		t.Fatalf("account timezone=%q theme=%q dark=%v", m.account.Timezone, m.account.Theme, m.dark)
 	}
 	if m.modal != modalNone || m.settingsBusy || !strings.Contains(m.toast, "Settings saved") {
 		t.Fatalf("modal=%v busy=%v toast=%q err=%q", m.modal, m.settingsBusy, m.toast, m.settingsErr)

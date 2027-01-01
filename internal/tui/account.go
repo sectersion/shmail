@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
@@ -112,8 +113,10 @@ func (m Model) handlePaste(msg tea.PasteMsg) (tea.Model, tea.Cmd) {
 			m.settingsName, cmd = m.settingsName.Update(tea.PasteMsg{Content: pasted})
 		case 1:
 			m.settingsSig, cmd = m.settingsSig.Update(tea.PasteMsg{Content: pasted})
-		default:
+		case 2:
 			m.settingsTZ, cmd = m.settingsTZ.Update(tea.PasteMsg{Content: pasted})
+		default:
+			m.settingsTheme, cmd = m.settingsTheme.Update(tea.PasteMsg{Content: pasted})
 		}
 		m.settingsErr = ""
 		return m, cmd
@@ -457,13 +460,16 @@ func (m *Model) setSettingsFocus(focus int) tea.Cmd {
 	m.settingsName.Blur()
 	m.settingsSig.Blur()
 	m.settingsTZ.Blur()
+	m.settingsTheme.Blur()
 	switch focus {
 	case 0:
 		return m.settingsName.Focus()
 	case 1:
 		return m.settingsSig.Focus()
-	default:
+	case 2:
 		return m.settingsTZ.Focus()
+	default:
+		return m.settingsTheme.Focus()
 	}
 }
 
@@ -474,6 +480,7 @@ func (m Model) openSettings() (tea.Model, tea.Cmd) {
 	m.settingsName.SetValue("")
 	m.settingsSig.SetValue("")
 	m.settingsTZ.SetValue("")
+	m.settingsTheme.SetValue("")
 	focusCmd := m.setSettingsFocus(0)
 	if m.liveInbox() {
 		return m, tea.Batch(focusCmd, m.loadSettingsCmd())
@@ -481,6 +488,7 @@ func (m Model) openSettings() (tea.Model, tea.Cmd) {
 	m.settingsName.SetValue("Oliver Bigbee")
 	m.settingsSig.SetValue("Sent from shmail — ssh shmail.vaultless.dev")
 	m.settingsTZ.SetValue("America/Chicago")
+	m.settingsTheme.SetValue("auto")
 	return m, focusCmd
 }
 
@@ -494,12 +502,13 @@ func (m Model) updateSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.settingsName.Blur()
 		m.settingsSig.Blur()
 		m.settingsTZ.Blur()
+		m.settingsTheme.Blur()
 		m.settingsErr = ""
 		return m, nil
 	case "tab":
-		return m, m.setSettingsFocus((m.settingsFocus + 1) % 3)
+		return m, m.setSettingsFocus((m.settingsFocus + 1) % 4)
 	case "shift+tab":
-		return m, m.setSettingsFocus((m.settingsFocus + 2) % 3)
+		return m, m.setSettingsFocus((m.settingsFocus + 3) % 4)
 	case "enter":
 		return m.submitSettings()
 	}
@@ -509,8 +518,10 @@ func (m Model) updateSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.settingsName, cmd = m.settingsName.Update(msg)
 	case 1:
 		m.settingsSig, cmd = m.settingsSig.Update(msg)
-	default:
+	case 2:
 		m.settingsTZ, cmd = m.settingsTZ.Update(msg)
+	default:
+		m.settingsTheme, cmd = m.settingsTheme.Update(msg)
 	}
 	m.settingsErr = ""
 	return m, cmd
@@ -521,14 +532,26 @@ func (m Model) submitSettings() (tea.Model, tea.Cmd) {
 		DisplayName: strings.TrimSpace(m.settingsName.Value()),
 		Signature:   strings.TrimSpace(m.settingsSig.Value()),
 		Timezone:    strings.TrimSpace(m.settingsTZ.Value()),
+		Theme:       strings.ToLower(strings.TrimSpace(m.settingsTheme.Value())),
+	}
+	if info.Theme == "" {
+		info.Theme = "auto"
 	}
 	if !m.liveInbox() {
 		m.modal = modalNone
 		m.settingsName.Blur()
 		m.settingsSig.Blur()
 		m.settingsTZ.Blur()
+		m.settingsTheme.Blur()
 		m.settingsErr = ""
 		m.account.Timezone = info.Timezone
+		m.account.Theme = info.Theme
+		switch info.Theme {
+		case "light":
+			m.applyPalette(false)
+		case "dark":
+			m.applyPalette(true)
+		}
 		m.toastNow("Settings saved", false)
 		return m, m.toastCmd()
 	}
@@ -569,6 +592,7 @@ func (m Model) finishSettingsLoaded(msg settingsLoadedMsg) (tea.Model, tea.Cmd) 
 		m.settingsName.SetValue(msg.settings.DisplayName)
 		m.settingsSig.SetValue(msg.settings.Signature)
 		m.settingsTZ.SetValue(msg.settings.Timezone)
+		m.settingsTheme.SetValue(msg.settings.Theme)
 		m.settingsErr = ""
 	}
 	return m, nil
@@ -584,10 +608,21 @@ func (m Model) finishSettingsSaved(msg settingsSavedMsg) (tea.Model, tea.Cmd) {
 	m.settingsName.Blur()
 	m.settingsSig.Blur()
 	m.settingsTZ.Blur()
+	m.settingsTheme.Blur()
 	m.settingsErr = ""
 	m.account.Timezone = msg.settings.Timezone
+	m.account.Theme = msg.settings.Theme
+	cmd := m.toastCmd()
+	switch strings.ToLower(strings.TrimSpace(msg.settings.Theme)) {
+	case "light":
+		m.applyPalette(false)
+	case "dark":
+		m.applyPalette(true)
+	default:
+		cmd = tea.Batch(cmd, tea.RequestBackgroundColor)
+	}
 	m.toastNow("Settings saved", false)
-	return m, m.toastCmd()
+	return m, cmd
 }
 
 func (m Model) settingsModalView() string {
@@ -610,26 +645,20 @@ func (m Model) settingsModalView() string {
 	var b strings.Builder
 	b.WriteString(st.ModalTitle.Render("Account settings"))
 	b.WriteString("  " + st.Dim.Render("· "+m.account.Email) + "\n\n")
-	b.WriteString(st.Dim.Render("Signature follows a -- separator. Timezone uses an IANA name, e.g. America/Chicago.") + "\n\n")
-	b.WriteString(st.FieldLabel.Render("from preview") + "\n")
-	b.WriteString("  " + st.Dim.Render(ansi.Truncate(preview, inner-2, "…")) + "\n\n")
+	b.WriteString(st.Dim.Render("Signature follows --; timezone is IANA; theme is auto, dark, or light.") + "\n")
+	b.WriteString(st.Dim.Render("from: ") + st.Dim.Render(ansi.Truncate(preview, inner-8, "…")) + "\n\n")
 
-	label := st.FieldLabel
-	if m.settingsFocus == 0 {
-		label = st.FieldLabelOn
+	field := func(label string, focus int, input textinput.Model) {
+		style := st.FieldLabel
+		if m.settingsFocus == focus {
+			style = st.FieldLabelOn
+		}
+		b.WriteString(style.Render(label) + "\n")
+		input.SetWidth(inner)
+		b.WriteString(input.View() + "\n")
 	}
-	b.WriteString(label.Render("display name") + "\n")
-	m.settingsName.SetWidth(inner)
-	b.WriteString(m.settingsName.View() + "\n\n")
-
-	label = st.FieldLabel
-	if m.settingsFocus == 1 {
-		label = st.FieldLabelOn
-	}
-	b.WriteString(label.Render("signature") + "\n")
-	m.settingsSig.SetWidth(inner)
-	b.WriteString(m.settingsSig.View() + "\n\n")
-
+	field("display name", 0, m.settingsName)
+	field("signature", 1, m.settingsSig)
 	tzLabel := "timezone (IANA, optional)"
 	if tz := strings.TrimSpace(m.settingsTZ.Value()); tz != "" {
 		if loc, err := time.LoadLocation(tz); err == nil {
@@ -638,13 +667,8 @@ func (m Model) settingsModalView() string {
 			tzLabel = "timezone · unknown name"
 		}
 	}
-	label = st.FieldLabel
-	if m.settingsFocus == 2 {
-		label = st.FieldLabelOn
-	}
-	b.WriteString(label.Render(tzLabel) + "\n")
-	m.settingsTZ.SetWidth(inner)
-	b.WriteString(m.settingsTZ.View() + "\n")
+	field(tzLabel, 2, m.settingsTZ)
+	field("theme (auto, dark, light)", 3, m.settingsTheme)
 	switch {
 	case m.settingsBusy:
 		b.WriteString(st.Dim.Render("saving…") + "\n")

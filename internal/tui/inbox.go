@@ -137,6 +137,7 @@ type SettingsInfo struct {
 	DisplayName string
 	Signature   string
 	Timezone    string
+	Theme       string
 }
 
 // ActivityInfo is one account security/activity log entry.
@@ -303,6 +304,12 @@ func NewInboxSession(account Account, backend InboxBackend) Model {
 	m := NewLab()
 	m.threads = nil
 	m.account = account
+	switch strings.ToLower(strings.TrimSpace(account.Theme)) {
+	case "light":
+		m.applyPalette(false)
+	case "dark":
+		m.applyPalette(true)
+	}
 	m.inboxBackend = backend
 	m.selected = 0
 	m.query = ""

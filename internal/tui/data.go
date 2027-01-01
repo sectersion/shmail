@@ -18,6 +18,7 @@ type Account struct {
 	KeyType  string
 	KeyFP    string
 	Timezone string
+	Theme    string
 }
 
 // Message is one email inside a thread. Status is empty for received/lab

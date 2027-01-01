@@ -15,11 +15,11 @@ func TestUserSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetUserSettings default: %v", err)
 	}
-	if got.DisplayName != "" || got.Signature != "" || got.Timezone != "" {
+	if got.DisplayName != "" || got.Signature != "" || got.Timezone != "" || got.Theme != "" {
 		t.Fatalf("default settings = %+v, want empty", got)
 	}
 
-	want := UserSettings{DisplayName: "Oliver Bigbee", Signature: "Sent from shmail", Timezone: "America/Chicago"}
+	want := UserSettings{DisplayName: "Oliver Bigbee", Signature: "Sent from shmail", Timezone: "America/Chicago", Theme: "dark"}
 	if err := s.UpdateUserSettings(oliver, want); err != nil {
 		t.Fatalf("UpdateUserSettings: %v", err)
 	}

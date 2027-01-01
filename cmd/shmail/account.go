@@ -250,7 +250,7 @@ func (b inboxBackend) Settings() (tui.SettingsInfo, error) {
 	if err != nil {
 		return tui.SettingsInfo{}, errors.New("couldn't load account settings right now — try again")
 	}
-	return tui.SettingsInfo{DisplayName: s.DisplayName, Signature: s.Signature, Timezone: s.Timezone}, nil
+	return tui.SettingsInfo{DisplayName: s.DisplayName, Signature: s.Signature, Timezone: s.Timezone, Theme: s.Theme}, nil
 }
 
 func (b inboxBackend) SaveSettings(info tui.SettingsInfo) error {
@@ -271,10 +271,19 @@ func (b inboxBackend) SaveSettings(info tui.SettingsInfo) error {
 			return errors.New("unknown timezone — use an IANA name like America/Chicago")
 		}
 	}
-	if err := b.st.UpdateUserSettings(b.user.ID, store.UserSettings{DisplayName: name, Signature: sig, Timezone: tz}); err != nil {
+	theme := strings.ToLower(strings.TrimSpace(info.Theme))
+	if theme == "" {
+		theme = "auto"
+	}
+	switch theme {
+	case "auto", "dark", "light":
+	default:
+		return errors.New("theme must be auto, dark, or light")
+	}
+	if err := b.st.UpdateUserSettings(b.user.ID, store.UserSettings{DisplayName: name, Signature: sig, Timezone: tz, Theme: theme}); err != nil {
 		return errors.New("couldn't save account settings right now — try again")
 	}
-	b.logEvent("settings_changed", "updated display name, signature, and timezone")
+	b.logEvent("settings_changed", "updated display name, signature, timezone, and theme")
 	return nil
 }
 

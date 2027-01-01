@@ -8,6 +8,7 @@ import (
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -391,6 +392,28 @@ func TestDisconnectedAnyKeyReconnects(t *testing.T) {
 	m, _ = press(t, m, "x")
 	if m.modal != modalNone {
 		t.Fatalf("any key should reconnect, modal = %v", m.modal)
+	}
+}
+
+func TestThemeOverrideIgnoresBackground(t *testing.T) {
+	m := newTestLab(120, 34)
+	m.account.Theme = "light"
+	nm, _ := m.Update(tea.BackgroundColorMsg{Color: lipgloss.Color("#000000")})
+	m = nm.(Model)
+	if m.dark {
+		t.Fatal("explicit light theme should ignore a dark terminal background")
+	}
+	m.account.Theme = "dark"
+	nm, _ = m.Update(tea.BackgroundColorMsg{Color: lipgloss.Color("#ffffff")})
+	m = nm.(Model)
+	if !m.dark {
+		t.Fatal("explicit dark theme should ignore a light terminal background")
+	}
+	m.account.Theme = "auto"
+	nm, _ = m.Update(tea.BackgroundColorMsg{Color: lipgloss.Color("#ffffff")})
+	m = nm.(Model)
+	if m.dark {
+		t.Fatal("auto theme should follow a light terminal background")
 	}
 }
 

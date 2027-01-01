@@ -58,6 +58,7 @@ const (
 // fake data in the UI lab or by a live InboxBackend in a signed-in session.
 type Model struct {
 	styles Styles
+	dark   bool
 	keys   KeyMap
 	help   help.Model
 
@@ -116,6 +117,7 @@ type Model struct {
 	settingsName   textinput.Model
 	settingsSig    textinput.Model
 	settingsTZ     textinput.Model
+	settingsTheme  textinput.Model
 	settingsFocus  int
 	settingsBusy   bool
 	settingsErr    string
@@ -158,23 +160,25 @@ func NewLab() Model {
 	sp.Style = st.Spinner
 
 	m := Model{
-		styles:       st,
-		keys:         km,
-		help:         h,
-		screen:       screenInbox,
-		focus:        focusList,
-		account:      SeedAccount(),
-		threads:      SeedThreads(),
-		viewport:     viewport.New(viewport.WithWidth(60), viewport.WithHeight(20)),
-		searchInput:  newSearchInput(st),
-		cmdInput:     newInput(st, "type a command…", 40),
-		keyInput:     newInput(st, "ssh-ed25519 AAAA… comment", 4096),
-		settingsName: newInput(st, "e.g. Oliver Bigbee", 80),
-		settingsSig:  newInput(st, "e.g. sent from shmail", 500),
-		settingsTZ:   newInput(st, "e.g. America/Chicago", 64),
-		deleteInput:  newInput(st, "type your username to confirm", 30),
-		spinner:      sp,
-		uid:          100,
+		styles:        st,
+		dark:          true,
+		keys:          km,
+		help:          h,
+		screen:        screenInbox,
+		focus:         focusList,
+		account:       SeedAccount(),
+		threads:       SeedThreads(),
+		viewport:      viewport.New(viewport.WithWidth(60), viewport.WithHeight(20)),
+		searchInput:   newSearchInput(st),
+		cmdInput:      newInput(st, "type a command…", 40),
+		keyInput:      newInput(st, "ssh-ed25519 AAAA… comment", 4096),
+		settingsName:  newInput(st, "e.g. Oliver Bigbee", 80),
+		settingsSig:   newInput(st, "e.g. sent from shmail", 500),
+		settingsTZ:    newInput(st, "e.g. America/Chicago", 64),
+		settingsTheme: newInput(st, "auto, dark, or light", 16),
+		deleteInput:   newInput(st, "type your username to confirm", 30),
+		spinner:       sp,
+		uid:           100,
 	}
 	return m
 }
@@ -210,11 +214,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.BackgroundColorMsg:
-		m.styles = NewStyles(msg.IsDark())
-		m.help.Styles = m.styles.Help
-		m.spinner.Style = m.styles.Spinner
-		m.applyStylesToInputs()
-		m.layout()
+		switch strings.ToLower(strings.TrimSpace(m.account.Theme)) {
+		case "dark":
+			m.applyPalette(true)
+		case "light":
+			m.applyPalette(false)
+		default:
+			m.applyPalette(msg.IsDark())
+		}
 		return m, nil
 
 	case tea.ColorProfileMsg:
@@ -374,6 +381,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) applyPalette(dark bool) {
+	m.dark = dark
+	m.styles = NewStyles(dark)
+	m.help.Styles = m.styles.Help
+	m.spinner.Style = m.styles.Spinner
+	m.applyStylesToInputs()
+	if m.ready {
+		m.layout()
+	}
+}
+
 func (m *Model) applyStylesToInputs() {
 	st := m.styles
 	m.searchInput.SetStyles(st.Input)
@@ -389,6 +407,7 @@ func (m *Model) applyStylesToInputs() {
 	m.settingsName.SetStyles(st.Input)
 	m.settingsSig.SetStyles(st.Input)
 	m.settingsTZ.SetStyles(st.Input)
+	m.settingsTheme.SetStyles(st.Input)
 	m.deleteInput.SetStyles(st.Input)
 	m.recover.username.SetStyles(st.Input)
 	m.recover.code.SetStyles(st.Input)

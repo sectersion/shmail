@@ -12,12 +12,14 @@ type UserSettings struct {
 	DisplayName string
 	Signature   string
 	Timezone    string
+	Theme       string
 }
 
-// GetUserSettings returns the user's display name, signature, and timezone.
+// GetUserSettings returns the user's display name, signature, timezone, and
+// theme preference.
 func (s *Store) GetUserSettings(userID int64) (UserSettings, error) {
 	var out UserSettings
-	err := s.db.QueryRow(`SELECT display_name, signature, timezone FROM users WHERE id = ?`, userID).Scan(&out.DisplayName, &out.Signature, &out.Timezone)
+	err := s.db.QueryRow(`SELECT display_name, signature, timezone, theme FROM users WHERE id = ?`, userID).Scan(&out.DisplayName, &out.Signature, &out.Timezone, &out.Theme)
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserSettings{}, ErrNotFound
 	}
@@ -27,11 +29,12 @@ func (s *Store) GetUserSettings(userID int64) (UserSettings, error) {
 	return out, nil
 }
 
-// UpdateUserSettings stores the user's display name, signature, and timezone.
+// UpdateUserSettings stores the user's display name, signature, timezone, and
+// theme preference.
 func (s *Store) UpdateUserSettings(userID int64, settings UserSettings) error {
 	res, err := s.db.Exec(
-		`UPDATE users SET display_name = ?, signature = ?, timezone = ? WHERE id = ?`,
-		settings.DisplayName, settings.Signature, settings.Timezone, userID,
+		`UPDATE users SET display_name = ?, signature = ?, timezone = ?, theme = ? WHERE id = ?`,
+		settings.DisplayName, settings.Signature, settings.Timezone, settings.Theme, userID,
 	)
 	if err != nil {
 		return fmt.Errorf("update user settings: %w", err)

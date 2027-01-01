@@ -86,7 +86,7 @@ var commands = []command{
 	{"recovery", "generate one-time recovery codes"},
 	{"recover", "mint a recovery code for a user (owner)"},
 	{"users", "list accounts and keys (owner)"},
-	{"settings", "edit display name and mail signature"},
+	{"settings", "edit display name, signature, timezone, and theme"},
 	{"activity", "show account security activity"},
 	{"delete", "permanently delete your account"},
 	{"retry", "resend the failed message in this thread"},

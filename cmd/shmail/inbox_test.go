@@ -220,6 +220,7 @@ func TestSettingsApplyToOutboundMail(t *testing.T) {
 		DisplayName: "  Oliver\r\nBigbee\x1b[31m ",
 		Signature:   "Sent from\tshmail\x1b[0m",
 		Timezone:    " America/Chicago ",
+		Theme:       " LIGHT ",
 	}); err != nil {
 		t.Fatalf("SaveSettings: %v", err)
 	}
@@ -227,7 +228,7 @@ func TestSettingsApplyToOutboundMail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Settings: %v", err)
 	}
-	if got.DisplayName != "Oliver Bigbee" || got.Signature != "Sent from shmail" || got.Timezone != "America/Chicago" {
+	if got.DisplayName != "Oliver Bigbee" || got.Signature != "Sent from shmail" || got.Timezone != "America/Chicago" || got.Theme != "light" {
 		t.Fatalf("sanitized settings = %+v", got)
 	}
 	if err := b.SaveSettings(tui.SettingsInfo{DisplayName: strings.Repeat("a", maxDisplayNameRunes+1)}); err == nil || !strings.Contains(err.Error(), "display name") {
@@ -241,6 +242,9 @@ func TestSettingsApplyToOutboundMail(t *testing.T) {
 	}
 	if err := b.SaveSettings(tui.SettingsInfo{Timezone: strings.Repeat("a", maxTimezoneRunes+1)}); err == nil || !strings.Contains(err.Error(), "timezone name") {
 		t.Fatalf("long timezone error = %v", err)
+	}
+	if err := b.SaveSettings(tui.SettingsInfo{Theme: "neon"}); err == nil || !strings.Contains(err.Error(), "theme must be") {
+		t.Fatalf("invalid theme error = %v", err)
 	}
 
 	if _, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hello", Body: "hi from ssh"}); err != nil {

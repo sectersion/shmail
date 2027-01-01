@@ -178,6 +178,7 @@ func sessionHandler(s ssh.Session, st *store.Store, cfg config.Config) (tea.Mode
 		KeyType:  keyType,
 		KeyFP:    shortFingerprint(fp),
 		Timezone: settings.Timezone,
+		Theme:    settings.Theme,
 	}
 	backend := inboxBackend{
 		st:        st,
