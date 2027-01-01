@@ -110,6 +110,7 @@ Configuration is environment-only: `SHMAIL_DOMAIN`, `SHMAIL_OWNER`, `SHMAIL_DB`,
 
 - [docs/plan.md](docs/plan.md) — product plan: scope, non-goals, architecture, data model, auth, recovery, TUI, milestones, risks, testing
 - [docs/roadmap.md](docs/roadmap.md) — build log and remaining ship checklist
+- [docs/clanker-submission.md](docs/clanker-submission.md) — ready-to-paste Clanker submission copy and checklist
 - [AGENTS.md](AGENTS.md) — repo guide for coding agents and contributors
 
 Built for [Hack Club Clanker](https://clanker.hackclub.com/).
