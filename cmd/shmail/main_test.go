@@ -44,7 +44,7 @@ func newTestServer(t *testing.T) (config.Config, *store.Store, string) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv, err := sshserver.New(cfg, st, logger, sessionHandler)
+	srv, err := sshserver.New(cfg, st, logger, sessionHandler, runCommand)
 	if err != nil {
 		t.Fatalf("new ssh server: %v", err)
 	}

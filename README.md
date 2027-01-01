@@ -68,6 +68,19 @@ Type `:` in the inbox to open the command palette, or press `?` for the key map.
 
 Keys: `j`/`k` or arrows move, `enter` opens, `esc` goes back, `c` compose, `r` reply, `a` reply-all, `f` forward, `u` toggle read, `n` next unread, `z` toggle quoted text, `[`/`]` previous/next message in a thread, `/` search, `:` command palette, `?` help, `q` quit. Bracketed paste works in wizards and inputs (invite codes, recovery codes, usernames, public keys, compose, search).
 
+## Command mode over SSH
+
+The same SSH key auth also exposes non-interactive commands — no HTTP API, just `ssh`:
+
+```bash
+ssh oliver@shmail.vaultless.dev -p 2222 "search maya"
+ssh oliver@shmail.vaultless.dev -p 2222 "read 1"
+ssh oliver@shmail.vaultless.dev -p 2222 "send --to maya@chen.dev --subject hello" < message.txt
+ssh oliver@shmail.vaultless.dev -p 2222 "export" > inbox.mbox
+```
+
+`search` prints matching threads with ids and matching snippets; `read` prints one thread's messages; `send` reads the body from stdin and uses the same outbound validation, signature, rate limits, and `From` rules as the TUI; `export` (alias `mbox`) writes matching messages as an mbox stream, escaping `From ` lines in bodies. Use `help` for usage. Commands are available to registered accounts after key auth; `register@` and `recover@` remain interactive wizards.
+
 ## How it works
 
 - **Go + Charm v2**: `charm.land/wish/v2`, `charm.land/ssh`, `charm.land/bubbletea/v2`, `charm.land/bubbles/v2`, `charm.land/lipgloss/v2`.

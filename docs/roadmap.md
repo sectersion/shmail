@@ -124,6 +124,8 @@ padding needed.
 - **Send queue**: optimistic pending → sent → failed with `:retry`.
 - **Search operators**: [x] `from:`, `to:`, `subject:`, `is:unread`, `before:`, `after:`, match count, and SQLite FTS5 full-text indexing with matching snippets.
 - **Reading pane**: [x] long-thread jump (`[`/`]` move between messages), [x] quote collapsing (`z` toggles quoted blocks), [x] link detection (underlined URLs in bodies and quotes).
+- **SSH command mode**: [x] non-interactive `search`, `read`, `send`, and `export`/`mbox` over SSH with the same public-key auth, validation, signatures, and send limits.
+- **Mbox export**: [x] `ssh ... "export [query]"` streams matching messages in mbox format with `From ` body escaping.
 - **Resilience tests**: fake Resend server (`httptest`), fixture-based Svix verify, rate-limit and invite-expiry tables.
 - **CI + release**: Actions for build/vet/test/gofmt, release binary artifact.
 

@@ -53,7 +53,7 @@ func main() {
 		seedDemoMail(st, cfg, logger)
 	}
 
-	srv, err := sshserver.New(cfg, st, logger, sessionHandler)
+	srv, err := sshserver.New(cfg, st, logger, sessionHandler, runCommand)
 	if err != nil {
 		logger.Error("create ssh server", "err", err)
 		os.Exit(1)

@@ -37,12 +37,17 @@ const RecoverUser = "recover"
 // s.PublicKey() is the key that completed the SSH handshake.
 type SessionHandler func(s ssh.Session, st *store.Store, cfg config.Config) (tea.Model, []tea.ProgramOption)
 
+// CommandHandler serves non-interactive SSH commands such as
+// `ssh user@host -p 2222 "search maya"`. It runs after key authentication and
+// owns the session response.
+type CommandHandler func(s ssh.Session, st *store.Store, cfg config.Config)
+
 // New builds the Wish server with shmail's auth rules:
 //
 //   - register@ and recover@ accept any key (the handshake still proves the client owns it)
 //   - every other username must present a key fingerprint enrolled on that account
 //   - password and keyboard-interactive auth are always refused
-func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler SessionHandler) (*ssh.Server, error) {
+func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler SessionHandler, commands CommandHandler) (*ssh.Server, error) {
 	hostKey := cfg.HostKeyPath()
 	if err := os.MkdirAll(filepath.Dir(hostKey), 0o700); err != nil {
 		return nil, fmt.Errorf("create host key directory: %w", err)
@@ -73,32 +78,52 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 		}),
 		wish.WithPasswordAuth(func(ssh.Context, string) bool { return false }),
 		wish.WithKeyboardInteractiveAuth(func(ssh.Context, gossh.KeyboardInteractiveChallenge) bool { return false }),
-		wish.WithMiddleware(wishbtea.MiddlewareWithProgramHandler(func(s ssh.Session) *tea.Program {
-			m, opts := handler(s, st, cfg)
-			if m == nil {
-				return nil
-			}
-			envs := s.Environ()
-			if pty, _, ok := s.Pty(); ok {
-				envs = append(envs, "TERM="+pty.Term)
-			}
-			all := make([]tea.ProgramOption, 0, len(opts)+7)
-			all = append(all, opts...)
-			all = append(all, wishbtea.MakeOptions(s)...)
-			// The SSH session is not an *os.File, so Bubble Tea's default
-			// detection sees no TTY and strips all color. Derive the profile
-			// from the client's environment instead.
-			all = append(all, tea.WithColorProfile(sessionColorProfile(envs)))
-			if runtime.GOOS == "windows" {
-				all = append(all, tea.WithOutput(newlineWriter{s}))
-			}
-			return tea.NewProgram(m, all...)
-		})),
+		wish.WithMiddleware(
+			wishbtea.MiddlewareWithProgramHandler(func(s ssh.Session) *tea.Program {
+				m, opts := handler(s, st, cfg)
+				if m == nil {
+					return nil
+				}
+				envs := s.Environ()
+				if pty, _, ok := s.Pty(); ok {
+					envs = append(envs, "TERM="+pty.Term)
+				}
+				all := make([]tea.ProgramOption, 0, len(opts)+7)
+				all = append(all, opts...)
+				all = append(all, wishbtea.MakeOptions(s)...)
+				// The SSH session is not an *os.File, so Bubble Tea's default
+				// detection sees no TTY and strips all color. Derive the profile
+				// from the client's environment instead.
+				all = append(all, tea.WithColorProfile(sessionColorProfile(envs)))
+				if runtime.GOOS == "windows" {
+					all = append(all, tea.WithOutput(newlineWriter{s}))
+				}
+				return tea.NewProgram(m, all...)
+			}),
+			commandMiddleware(st, cfg, commands),
+		),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create ssh server: %w", err)
 	}
 	return srv, nil
+}
+
+func commandMiddleware(st *store.Store, cfg config.Config, handler CommandHandler) wish.Middleware {
+	return func(next ssh.Handler) ssh.Handler {
+		return func(s ssh.Session) {
+			if len(s.Command()) == 0 {
+				next(s)
+				return
+			}
+			if handler == nil {
+				_, _ = fmt.Fprintln(s.Stderr(), "command mode is not configured")
+				_ = s.Exit(1)
+				return
+			}
+			handler(s, st, cfg)
+		}
+	}
 }
 
 // sessionColorProfile picks the renderer color profile from the SSH client's
