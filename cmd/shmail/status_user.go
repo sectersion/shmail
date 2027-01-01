@@ -153,8 +153,8 @@ public:
   ssh who@%s -p %s             who is online right now (add "who --json" for JSON)
   ssh status@%s -p %s          read-only service status and send budget
   ssh status@%s -p %s "status --json"   same status as JSON
-  ssh finger@%s -p %s          public user directory and presence
-  ssh whois@%s -p %s           public channel directory and lookups
+  ssh finger@%s -p %s          public user directory and presence (add "finger --json")
+  ssh whois@%s -p %s           public channel directory and lookups (add "whois #channel")
   ssh help@%s -p %s            this help
 
 command mode (no TUI):
