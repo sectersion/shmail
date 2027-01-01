@@ -8,7 +8,7 @@ shmail is email over SSH: `ssh register@shmail.vaultless.dev -p 2222` with any S
 
 ## Current status
 
-M0–M4 are implemented and deployed to Nest: `ssh oliver@shmail.vaultless.dev -p 2222` serves the live inbox and `register@` serves the invite wizard; outbound mail goes through Resend with rate limits, queued/sent/failed states, and `:retry`; inbound mail arrives through the Resend `email.received` webhook (Svix-verified, deduped, threaded) at `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`; a 15 s poll refreshes the inbox. Remaining: S6 polish, CI/README, backup keys, screenshots, Clanker submission — see [docs/roadmap.md](docs/roadmap.md). The `design/*.html` files are local, gitignored interactive mockups (inbox TUI and register wizard) — use them as the visual and behavioral reference, never commit them.
+M0–M4 are implemented and deployed to Nest: `ssh oliver@shmail.vaultless.dev -p 2222` serves the live inbox and `register@` serves the invite wizard; outbound mail goes through Resend with rate limits, queued/sent/failed states, and `:retry`; inbound mail arrives through the Resend `email.received` webhook (Svix-verified, deduped, threaded) at `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`; a 15 s poll refreshes the inbox. The spam filter, compose/drafts/search/blocking features, and account safety are implemented locally (account safety not yet deployed): `:keys add`/`:keys remove`/`:keys label` with last-used tracking, paste handling across wizards and modals, hashed one-time recovery codes (`:recovery`), the `recover@` recovery wizard, owner `:recover <username>` minting, owner `:users`, `:settings` for display name and mail signature, and `:activity` for the per-account security log. Remaining: S6 polish and Clanker submission — see [docs/roadmap.md](docs/roadmap.md). The `design/*.html` files are local, gitignored interactive mockups (inbox TUI and register wizard) — use them as the visual and behavioral reference, never commit them.
 
 ## Stack
 
@@ -22,15 +22,16 @@ Decided in [docs/plan.md](docs/plan.md) § Stack; keep this list in sync when it
 ## Non-negotiable product rules
 
 - **SSH only.** Do not add a web UI, landing page, webmail, or browser terminal.
-- **Public keys only.** No passwords, keyboard-interactive auth, or email-based recovery.
+- **Public keys only.** No passwords, keyboard-interactive auth, or email-based recovery. Recovery uses one-time codes at `recover@` that enroll a new public key.
 - **Invite codes:** owner-minted from the TUI with `:invite`, single-use, 15-minute TTL. No admin CLI.
-- **One timeline in the MVP:** no folders, labels, or spam actions. Incoming threads show `from:`, outgoing threads show `to:`.
+- **Recovery codes:** hashed (SHA-256) at rest, one-time, shown once in the TUI. `:recovery` replaces the user's unused codes; owner `:recover <username>` mints an extra one-time code.
+- **One timeline:** incoming threads show `from:`, outgoing threads show `to:`; spam is hidden behind `:spam-view`, with no folders or labels.
 - **Never trust client-supplied sender data:** outbound `From` is always the authenticated user's address.
 - **Rate limit** outbound mail per user: 10/day, 3/min, plus a global 60/day send budget (`SHMAIL_DAILY_SEND_BUDGET`) — leaves headroom under Resend's 100/day free quota, which inbound mail also draws from.
 - **Webhook must be idempotent:** dedupe on Resend `email_id` before storing a received message.
 - **Sanitize inbound mail** (strip ANSI/control characters) before rendering in the TUI.
-- **Store only public keys + SHA-256 fingerprints**, never private keys.
-- **Deferred — do not build now:** linking Gmail/IMAP, self-hosted SMTP/MX, folders/labels, multiple inboxes, attachments UI, recovery codes/`recover@`, vanity `shmail.sh`, IMAP/SMTP access.
+- **Store only public keys + SHA-256 fingerprints**, never private keys. Store recovery codes only as SHA-256 hashes, never plaintext.
+- **Deferred — do not build now:** linking Gmail/IMAP, self-hosted SMTP/MX, folders/labels, multiple inboxes, attachments UI, vanity `shmail.sh`, IMAP/SMTP access.
 
 ## Repo layout
 
@@ -38,8 +39,8 @@ Decided in [docs/plan.md](docs/plan.md) § Stack; keep this list in sync when it
 cmd/shmail/main.go      # env config + wiring: ssh server + webhook server
 internal/config/        # env parsing/validation
 internal/store/         # sqlite schema, migrations, queries
-internal/ssh/           # wish server, pubkey auth, register vs user session routing
-internal/tui/           # bubbletea: inbox, compose, help, keys, invite, register
+internal/ssh/           # wish server, pubkey auth, register/recover vs user session routing
+internal/tui/           # bubbletea: inbox, compose, help, keys, invite, register, recover
 internal/mail/          # message model, threading, sanitize, address validation
 internal/resend/        # send + fetch received + webhook verify
 internal/webhook/       # HTTP handler for Resend email.received (the only HTTP surface)

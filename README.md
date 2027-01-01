@@ -1,10 +1,113 @@
 # shmail
 
-**Email over SSH.** `ssh register@shmail.vaultless.dev -p 2222` with your SSH key to claim a username; `ssh oliver@shmail.vaultless.dev -p 2222` to read and send real email from a Bubble Tea TUI. No passwords, no browser, no app install — and no web UI at all. Hosted on Hack Club Nest, so the command uses port 2222 and needs an IPv6-capable connection (published here once deployed).
+**Email over SSH.** No passwords, no browser, no app install — and no web UI at all. Connect with your SSH key, read and send real email from a Bubble Tea TUI.
 
-**Status:** in planning — the app isn't built yet.
+```bash
+ssh register@shmail.vaultless.dev -p 2222   # claim a username with an invite code
+ssh <username>@shmail.vaultless.dev -p 2222 # open your inbox
+```
 
-- [docs/plan.md](docs/plan.md) — product plan: MVP scope, non-goals, architecture, key auth, recovery, TUI, milestones, risks, testing
+shmail runs on [Hack Club Nest](https://hackclub.com/nest/), so SSH uses port `2222` and an IPv6-capable connection. Mail is sent and received through Resend.
+
+![shmail demo — inbox, reply, recovery codes, settings, compose](docs/demo.gif)
+
+Screenshots from the real Bubble Tea TUI over local demo data (`go run ./cmd/uilab`): [inbox](docs/screenshots/inbox.png) · [reply](docs/screenshots/reply.png) · [recovery codes](docs/screenshots/recovery.png) · [settings](docs/screenshots/settings.png) · [compose](docs/screenshots/compose.png).
+
+## What you can do
+
+- **Register over SSH** — `register@` accepts any SSH key; enter a single-use invite code minted by the owner (15-minute TTL), pick a username, and the key is enrolled as your credential.
+- **Read and send mail** — one timeline for incoming (`from:`) and outgoing (`to:`) threads, threaded by `In-Reply-To`/`References` with subject fallback.
+- **Compose** — new mail, reply, reply-all, forward, CC/BCC, multiple recipients, and saved drafts (`:drafts`) that survive a dropped session.
+- **Delivery visibility** — queued/sent/failed states with `:retry`, plus Resend delivery events (delivered, bounced, complained, delayed, failed).
+- **Search** — free text plus `from:`, `to:`, `subject:`, `is:unread`, `is:read`, `is:spam`, `before:`, and `after:`.
+- **Spam filtering** — local heuristics, SPF/DKIM/DMARC signals, sender burst detection, a per-user Bayesian learner, allowlist/blocklist (`:allow`, `:unallow`, `:block`, `:unblock`, `:rules`), hidden spam threads, and `:spam`/`:not-spam`/`:spam-view`.
+- **Account safety** — `:keys` lists keys with fingerprints, labels, added and last-used dates; `:keys add` enrolls a pasted public key; `:keys remove <n>` revokes one (never the last key); `:keys label <n> <name>` renames.
+- **Profile** — `:settings` edits your display name and mail signature; the display name is shown on outbound `From` while the address always stays your authenticated account address.
+- **Account activity** — `:activity` shows recent logins, SSH key changes, recovery-code actions, and settings updates for your account.
+- **Recovery** — `:recovery` generates eight one-time recovery codes (shown once, stored only as SHA-256 hashes). `ssh recover@shmail.vaultless.dev -p 2222` redeems one to enroll a new key. The owner can mint a one-time code for a locked-out user with `:recover <username>` and inspect accounts with `:users`.
+- **Owner tools** — `:invite` mints a single-use 15-minute invite code; `:recover`, `:users`, `:invite` are owner-only.
+
+The live Nest deployment serves the inbox, sending, inbound webhook, and spam filter; the account-safety commands above are implemented in this repo and awaiting the next deploy.
+
+## Account recovery and honest limits
+
+There is **no password reset** and **no email-based recovery** — you can't email someone locked out of their email. Instead:
+
+1. Add a backup key while signed in with `:keys add`.
+2. Generate one-time recovery codes with `:recovery` and store them offline.
+3. If you lose every key, connect with a new key to `recover@` and enter your username plus a recovery code. The code is burned and the new key is enrolled.
+4. If you lose your codes too, ask the owner: `:recover <username>` mints a fresh one-time code.
+
+Only public keys and SHA-256 fingerprints are stored — never private keys. Recovery codes are stored as SHA-256 hashes only.
+
+## TUI commands
+
+Type `:` in the inbox to open the command palette, or press `?` for the key map.
+
+| Command | What it does |
+| --- | --- |
+| `:compose` / `c` | Write a new message |
+| `:reply-all`, `:forward` | Reply to everyone or forward the selected thread |
+| `:drafts` | Resume or delete saved drafts |
+| `:refresh` | Sync mail from Resend |
+| `:retry` | Resend the failed message in the selected thread |
+| `:keys`, `:keys add`, `:keys remove <n>`, `:keys label <n> <name>` | Manage SSH keys |
+| `:settings` | Edit display name and mail signature |
+| `:activity` | Show recent account security activity |
+| `:recovery` | Generate one-time recovery codes |
+| `:recover <username>` | Mint a one-time recovery code for a user (owner) |
+| `:users` | List accounts, key counts, and recovery codes (owner) |
+| `:invite` | Mint a 15-minute invite code (owner) |
+| `/` | Search the timeline |
+| `:allow`, `:unallow`, `:block`, `:unblock`, `:rules` | Manage mail rules |
+| `:spam`, `:not-spam`, `:spam-view` | Mark, restore, or view spam |
+| `:raw`, `:contacts`, `:read-all` | Inspect raw mail, list contacts, mark everything read |
+| `:help`, `:q` | Help or close the session |
+
+Keys: `j`/`k` or arrows move, `enter` opens, `esc` goes back, `c` compose, `r` reply, `a` reply-all, `f` forward, `u` toggle read, `n` next unread, `/` search, `:` command palette, `?` help, `q` quit. Bracketed paste works in wizards and inputs (invite codes, recovery codes, usernames, public keys, compose, search).
+
+## How it works
+
+- **Go + Charm v2**: `charm.land/wish/v2`, `charm.land/ssh`, `charm.land/bubbletea/v2`, `charm.land/bubbles/v2`, `charm.land/lipgloss/v2`.
+- **SQLite**, pure Go (no CGO), embedded SQL migrations applied at startup.
+- **Resend** for outbound send and inbound receiving (`email.received` webhook). HTTP exists only for that webhook; it is Svix-verified, deduped on Resend `email_id`, and sanitizes inbound text before storing/rendering.
+- **Outbound rate limits**: 10/day and 3/minute per user, plus a global 60/day budget (`SHMAIL_DAILY_SEND_BUDGET`), leaving headroom under Resend's free 100/day quota that inbound mail also draws from.
+- **From is never client-supplied**: outbound mail always uses the authenticated user's address; `:settings` only controls the display name and signature.
+
+## Local development
+
+```bash
+cp .env.example .env   # fill in RESEND_API_KEY / RESEND_WEBHOOK_SECRET for real mail
+SHMAIL_SEED_DEMO=1 go run ./cmd/shmail
+# in another terminal:
+ssh -p 2222 register@localhost
+# local demo invite code: SH-7K2Q-9FMA
+```
+
+Other useful commands:
+
+```bash
+go test ./... -count=1
+go vet ./...
+gofmt -l .
+go run ./cmd/uilab                      # interactive UI lab over fake data
+go run ./cmd/uilab -dump -state inbox   # render one frame
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o shmail ./cmd/shmail
+```
+
+Configuration is environment-only: `SHMAIL_DOMAIN`, `SHMAIL_OWNER`, `SHMAIL_DB`, `SHMAIL_SSH_ADDR`, `SHMAIL_HTTP_ADDR`, `SHMAIL_DAILY_SEND_BUDGET`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`, `SHMAIL_SEED_DEMO`. Never commit `.env` or secrets.
+
+## Deployment notes
+
+- `deploy/shmail.service` is the Nest systemd unit (static binary under `/root/shmail`, env in `/root/shmail/.env`).
+- Cloudflare AAAA `shmail.vaultless.dev` points at the Nest container IPv6 (DNS-only); SSH listens on `:2222`.
+- Nest's domain proxy terminates TLS and forwards the Resend webhook to the private HTTP listener; the webhook URL is `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`.
+- The SSH host key and SQLite database live together in `SHMAIL_DB`'s directory.
+
+## Docs
+
+- [docs/plan.md](docs/plan.md) — product plan: scope, non-goals, architecture, data model, auth, recovery, TUI, milestones, risks, testing
+- [docs/roadmap.md](docs/roadmap.md) — build log and remaining ship checklist
 - [AGENTS.md](AGENTS.md) — repo guide for coding agents and contributors
 
 Built for [Hack Club Clanker](https://clanker.hackclub.com/).

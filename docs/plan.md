@@ -22,7 +22,7 @@ Built for **Hack Club Clanker** — open source, live link, ship by **January 15
 - **Owner bootstrap**: on first run (empty DB) the owner username (`SHMAIL_OWNER`, default `oliver`) can register without a code; after that every registration needs a code.
 - **Login over SSH**: `ssh <user>@shmail.vaultless.dev`, public-key auth checked against stored fingerprints.
 - **Owner minting**: `:invite` in the TUI (owner only) generates one single-use code valid for 15 minutes and shows it in a modal — no separate admin CLI.
-- **Backup keys**: `:keys` lists the keys on the account; `:keys add` enrolls a second public key (paste an authorized-key line) while logged in — the only recovery path in the MVP.
+- **Account safety**: `:keys` lists keys with fingerprints, labels, and last-used times; `:keys add` enrolls a second public key (paste an authorized-key line), `:keys remove` revokes one (never the last), `:keys label` renames. One-time recovery codes (`:recovery`, hashed at rest) and `recover@` add a new key from a locked-out machine; the owner can mint a one-time code with `:recover <username>`. `:settings` edits the display name and mail signature shown on outbound mail (the address is always the authenticated account). `:activity` shows the account's recent security log: logins, key changes, recovery actions, and settings updates.
 - **Receive real email**: mail to `<user>@shmail.vaultless.dev` lands in the inbox (Resend Receiving + webhook).
 - **Send real email**: compose and reply in the TUI; delivered via Resend with DKIM for the domain.
 - **Threads**: replies grouped into conversations via `In-Reply-To`/`References` with a normalized-subject fallback; thread count shown in the list.
@@ -36,7 +36,7 @@ Built for **Hack Club Clanker** — open source, live link, ship by **January 15
 - **Linking existing inboxes (Gmail etc.)** — deferred. Leave room with a `source` column on accounts/messages and an importer interface so it can be added later without a migration.
 - **Self-hosted SMTP/MX** — a headache; Resend handles both directions now. Keep a `Mailer` interface (`Send`, `FetchReceived`) so a Postfix/SMTP backend can be dropped in later. The shmail *app* stays self-hostable (single binary + SQLite + Dockerfile).
 - **Folders/labels (Inbox/Sent/Spam), multiple inboxes per account, spam filters, attachments UI, vanity `shmail.sh` domain, key-rotation UI.** Cut from the MVP — one timeline for now; the data model keeps `direction` so folders can be layered on later.
-- **One-time recovery codes / `recover@` flow** — post-MVP fast-follow (see Account recovery). Email-based recovery is never in scope: you can't email someone locked out of their email.
+- **Email-based recovery** — never in scope: you can't email someone locked out of their email. One-time recovery codes and the `recover@` flow are implemented instead (see Account recovery).
 - **Normal email clients (IMAP/SMTP)** — keys aren't passwords; out of scope.
 - **Admin CLI** — codes are minted by the owner from the TUI, not from a command line.
 
@@ -164,9 +164,9 @@ func teaHandler(s ssh.Session) (tea.Model, []tea.ProgramOption) {
 
 ### Account recovery
 
-**MVP: backup keys only.** The schema already allows many keys per user. At registration the offered key is stored; from the inbox, `:keys add` enrolls a second public key (paste a line from `~/.ssh/id_ed25519.pub` or a fresh `ssh-keygen`), and `:keys remove` revokes one. That's a real recovery path — a lost laptop key doesn't lose the account — and it costs one modal. The register success screen warns that there is no password reset and points at `:keys add`. README states this plainly.
+**Backup keys.** At registration the offered key is stored; from the inbox, `:keys add` enrolls another public key (paste a line from `~/.ssh/id_ed25519.pub` or a fresh `ssh-keygen`), `:keys remove` revokes one while refusing the last key, and `:keys label` renames. Keys show their fingerprint, added date, and last-used date. The register success screen warns that there is no password reset and points at `:keys add` and `:recovery`.
 
-**Post-MVP fast-follow (v0.2): one-time recovery codes.** At registration generate ~8 random codes, show them once, store only hashes. `ssh recover@shmail.vaultless.dev` asks for username + one code + a new key (the SSH handshake proves ownership of the new key), adds the key, and burns the code. ~1–2 h; add it only if M5 finishes early.
+**One-time recovery codes.** `:recovery` generates eight random codes, shows them once, and stores only SHA-256 hashes. `ssh recover@shmail.vaultless.dev` asks for username + one code (the SSH handshake proves ownership of the new key), enrolls the session's key, and burns the code atomically. The owner can also mint a one-time code for a locked-out user with `:recover <username>`, and list accounts with `:users`. Generating a fresh set revokes the user's unused codes; used codes stay as an audit trail.
 
 **Never:** email-based recovery (you'd be emailing the mailbox that's locked), security questions, or password fallback — passwords are the thing this project removes.
 
@@ -176,7 +176,7 @@ Two interactive mockups live under `design/` (gitignored, local reference only):
 
 - **Layout**: account widget top-left (`oliver@shmail.vaultless.dev`, connection + unread count); a slim list header (`✉ all mail · n threads`); left column = threads (`from:` for incoming, `to:` for outgoing, subject, `(n)` thread count, unread dot, time); right = reading pane (headers + messages); `bubbles/help`-style key bar at the bottom. Keep chrome minimal: no top-right status/port label and no thread count in the footer (only the search match count appears there while searching).
 - **Keys**: `↑`/`k`, `↓`/`j`, `g`/`G`, `Enter` open, `Esc` back, `c` compose, `r` reply, `u` toggle read, `/` search, `:` command palette, `?` help, `q` quit.
-- **Commands**: `:compose`, `:refresh`, `:keys`, `:keys add` (enroll a backup key), `:invite` (owner only), `:help`, `:quit`.
+- **Commands**: `:compose`, `:refresh`, `:keys` (`:keys add`, `:keys remove <n>`, `:keys label <n> <name>`), `:recovery`, `:recover <username>` (owner), `:users` (owner), `:settings`, `:activity`, `:invite` (owner), `:drafts`, `:raw`, `:contacts`, `:rules`, `:allow`/`:unallow`, `:block`/`:unblock`, `:spam`/`:not-spam`/`:spam-view`, `:read-all`, `:help`, `:quit`.
 - **`:invite`**: owner-only; mints a single-use code valid for 15 minutes and shows it in a modal (`SH-7K2Q-9FMA`, "single use · expires in 15 minutes"). Non-owners get an "owner only" error in the command bar.
 - **Compose**: `bubbles/textinput` (To, Subject) + `bubbles/textarea` (body); `Tab` cycles fields, `Ctrl+D` sends, `Esc` cancels; validation, sending spinner, error banner.
 - **Help**: `bubbles/help` full view, driven by the same `key.Binding` map as the handlers.

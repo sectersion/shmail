@@ -51,9 +51,9 @@ padding needed.
 
 ### S0 — Repo hygiene (~0.5 h)
 
-- [ ] `.github/workflows/ci.yml`: `gofmt -l`, `go vet ./...`, `go build ./...`, `go test ./...` on push/PR.
-- [ ] `.env.example` with the documented variables (`SHMAIL_DOMAIN`, `SHMAIL_OWNER`, `SHMAIL_DB`, `SHMAIL_SSH_ADDR`, `SHMAIL_HTTP_ADDR`, `SHMAIL_DAILY_SEND_BUDGET`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`, `SHMAIL_SEED_DEMO`, `SHMAIL_HOST_KEY`).
-- [ ] README stub: what it is, the try command, `go run ./cmd/uilab`, `go run ./cmd/shmail`, layout.
+- [x] `.github/workflows/ci.yml`: `gofmt -l`, `go vet ./...`, `go build ./...`, `go test ./...` on push/PR.
+- [x] `.env.example` with the documented variables (`SHMAIL_DOMAIN`, `SHMAIL_OWNER`, `SHMAIL_DB`, `SHMAIL_SSH_ADDR`, `SHMAIL_HTTP_ADDR`, `SHMAIL_DAILY_SEND_BUDGET`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`, `SHMAIL_SEED_DEMO`); the host key is stored next to `SHMAIL_DB`.
+- [x] README: what it is, the try command, screenshots/demo GIF, `go run ./cmd/uilab`, `go run ./cmd/shmail`, architecture, layout.
 - Done when: CI is green on `main` and the README explains how to run both binaries.
 
 ### S1 — M0: Skeleton + register over SSH (~2 h)
@@ -103,18 +103,21 @@ padding needed.
 
 ### S6 — M5: Polish, extras, ship (~2 h)
 
-- [ ] `:keys add` / `:keys remove` backup-key flow (paste authorized-key line, validate, store public key + SHA-256 fingerprint; refuse removing the last key).
-- [ ] Pasteable inputs: handle Bubble Tea paste messages in the register wizard and modals (invite code from clipboard/`Ctrl+V`/right-click in Windows Terminal — trim whitespace, uppercase, tolerate missing hyphens), plus pasted keys in `:keys add`.
-- [ ] Empty states, no-results, send-failure retry, reconnect/resume, invite expiry countdown.
-- [ ] Real-TUI screenshots + `vhs` GIF; README as the landing page (try command first, setup, architecture, "no password reset" honesty).
+- [x] `:keys add` / `:keys remove` backup-key flow (paste authorized-key line, validate, store public key + SHA-256 fingerprint; refuse removing the last key). Also `:keys label` and last-used tracking.
+- [x] Pasteable inputs: handle Bubble Tea paste messages in the register/recover wizards and modals (invite codes, usernames, recovery codes, public keys, compose, search, command palette).
+- [x] Empty states, no-results, send-failure retry, reconnect/resume, invite expiry countdown.
+- [x] One-time recovery codes: hashed at rest, `:recovery`, `recover@` wizard, owner `:recover <username>` and `:users`.
+- [x] `:settings` account profile: display name and mail signature applied to outbound mail, sanitized server-side.
+- [x] `:activity` account security log: logins, key changes, recovery actions, settings updates (per-user SQLite events).
+- [x] Real-TUI screenshots + `vhs` GIF; README as the landing page (try command first, setup, architecture, "no password reset" honesty).
 - [ ] Clanker submission with live link + repo.
 - Done when: repo public with clean commits, CI green, README + GIF done, submission sent.
 
 ## Extras that make it something to show off (folded into S3–S6 when cheap)
 
 - **Welcome email** on account creation: "you're in — `ssh <user>@shmail.vaultless.dev -p 2222`".
-- **Key management**: fingerprints, added/last-used, rename, remove (never the last key), clear errors for malformed pasted keys.
-- **Pasteable invite codes**: clipboard paste (bracketed paste / `Ctrl+V` / right-click) into the invite field, normalized to `SH-XXXX-XXXX`.
+- **Key management**: [x] fingerprints, added/last-used, rename, remove (never the last key), clear errors for malformed pasted keys.
+- **Pasteable invite codes**: [x] clipboard paste (bracketed paste / `Ctrl+V` / right-click) into the invite field, normalized to `SH-XXXX-XXXX`.
 - **Send queue**: optimistic pending → sent → failed with `:retry`.
 - **Search operators**: `from:`, `subject:`, `is:unread`, match count.
 - **Reading pane**: long-thread jump, quote collapsing, link detection.
