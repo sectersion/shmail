@@ -52,6 +52,8 @@ chat     list/send/log/who/export chat channels and DMs (see chat help)
 who      list who is online right now (also: ssh who@shmail.vaultless.dev -p 2222)
 status@  read-only service status and send budget (enrolled keys also see mailbox summary)
 help@    how to reach shmail over SSH and command mode
+finger@  public user directory with presence (respects directory opt-out)
+whois@   public channel directory and visible-user lookups
 `
 
 // runCommand serves non-interactive SSH commands after public-key auth.
@@ -59,12 +61,24 @@ func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 	args := s.Command()
 	if s.User() == sshserver.WhoUser {
 		if len(args) == 0 || args[0] == "who" || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-			if err := runWhoCommand(s, activePresence); err != nil {
+			if err := runWhoDirectoryCommand(s, activePresence, st); err != nil {
 				commandFail(s, err)
 			}
 			return
 		}
 		commandFail(s, fmt.Errorf("unknown command %q — try 'who'", args[0]))
+		return
+	}
+	if s.User() == sshserver.FingerUser {
+		if err := runFingerCommand(s, st, activePresence, args); err != nil {
+			commandFail(s, err)
+		}
+		return
+	}
+	if s.User() == sshserver.WhoisUser {
+		if err := runWhoisCommand(s, st, activePresence, args); err != nil {
+			commandFail(s, err)
+		}
 		return
 	}
 	if s.User() == sshserver.HelpUser {
@@ -142,7 +156,7 @@ func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 	case "chat":
 		err = runChatCommand(s, backend, args[1:])
 	case "who":
-		err = runWhoCommand(s, activePresence)
+		err = runWhoDirectoryCommand(s, activePresence, st)
 	default:
 		err = fmt.Errorf("unknown command %q — try 'help'", args[0])
 	}

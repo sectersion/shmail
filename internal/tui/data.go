@@ -20,6 +20,7 @@ type Account struct {
 	Timezone         string
 	Theme            string
 	NotificationsOff bool
+	DirectoryHidden  bool
 }
 
 // Message is one email inside a thread. Status is empty for received/lab

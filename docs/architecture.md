@@ -10,7 +10,7 @@ SSH client (:2222, IPv6)
      -> register@ / recover@        interactive Bubble Tea wizards
      -> <user>@ (no command)        interactive Bubble Tea TUI
      -> <user>@ "command ..."       non-interactive command mode
-     -> who@ / status@ / help@      public read-only endpoints (any key)
+     -> who@ / finger@ / whois@ / status@ / help@   public read-only endpoints (any key)
 
 Resend email.received webhook
   -> Nest domain proxy (TLS)
@@ -40,9 +40,9 @@ The only HTTP route is `/webhooks/resend`. Everything users touch is SSH. The bi
 
 ## Auth and session boundaries
 
-- `register@`, `recover@`, `who@`, `status@`, and `help@` accept any public key; the handshake still proves possession. Every other username must present a key whose SHA-256 fingerprint is enrolled on that account.
+- `register@`, `recover@`, `who@`, `finger@`, `whois@`, `status@`, and `help@` accept any public key; the handshake still proves possession. Every other username must present a key whose SHA-256 fingerprint is enrolled on that account.
 - Password and keyboard-interactive auth are always refused. Only public keys and fingerprints are stored.
-- `who@`, `status@`, and `help@` are read-only. `status@` adds account mailbox and send-limit details only when the offered key is enrolled.
+- `who@`, `finger@`, `whois@`, `status@`, and `help@` are read-only. `status@` adds account mailbox and send-limit details only when the offered key is enrolled. `who@`, `finger@`, and `whois@` user lookups respect `users.directory_visible`; `whois@` channel lookups expose only public channels and never DMs, invites, or keys.
 - The authenticated account determines the outbound `From` address. Display name and signature are user settings; the address is never client-supplied.
 - Live sessions are tracked in `internal/presence` for `who@`, chat online/idle/away markers, and `:sessions`. Revoking another session invokes its disconnect callback; the registry is process-local and resets on restart.
 - Outbound rate limits: 10/day and 3/min per user plus a global `SHMAIL_DAILY_SEND_BUDGET` (default 60/day). Inbound and outbound share Resend's free quota.
@@ -51,11 +51,11 @@ The only HTTP route is `/webhooks/resend`. Everything users touch is SSH. The bi
 
 ## Data model
 
-SQLite runs in WAL mode with foreign keys enabled. Migrations are numbered SQL files in `internal/store/migrations/` embedded in the binary and applied at startup. There are 21 migrations; `internal/store/store_test.go` asserts the applied count.
+SQLite runs in WAL mode with foreign keys enabled. Migrations are numbered SQL files in `internal/store/migrations/` embedded in the binary and applied at startup. There are 22 migrations; `internal/store/store_test.go` asserts the applied count.
 
 Core tables:
 
-- `users` — username, owner flag, settings (display name, signature, timezone, theme, `notifications` opt-out), timestamps.
+- `users` — username, owner flag, settings (display name, signature, timezone, theme, `notifications` opt-out, `directory_visible` opt-out), timestamps.
 - `ssh_keys` — public key, type, fingerprint, label, added/last-used timestamps.
 - `invites`, `recovery_codes`, `account_events` — registration, recovery, and the security activity log.
 - `threads`, `messages` — one timeline per account; inbound and outbound messages, threading headers, delivery state/error, spam score/reason, raw message, Resend id (unique when present).
@@ -86,7 +86,7 @@ Mail search parses structured operators (`from:`, `to:`, `subject:`, `is:unread`
 ## Notifications, presence, and links
 
 - Terminal notifications ring the bell and update the window title for new unread mail and new chat mentions; `:settings` stores an opt-out in `users.notifications`.
-- `internal/presence` tracks per-session last activity (idle after 2 minutes), away messages, and current chat channel. `who@` and chat members read it; `:sessions` lists the account's own sessions.
+- `internal/presence` tracks per-session last activity (idle after 2 minutes), away messages, and current chat channel. `who@`, `finger@`, `whois@`, and chat members read it; `:sessions` lists the account's own sessions. `finger@`/`whois@` list only directory-visible accounts and public `#channels`.
 - TUI link rendering underlines URLs everywhere and emits OSC 8 hyperlinks for live sessions. The UI lab keeps plain underlined links so golden/dump output stays stable.
 
 ## Testing and verification

@@ -12,11 +12,13 @@ Ready-to-paste copy for [clanker.hackclub.com](https://clanker.hackclub.com/). T
 ssh register@shmail.vaultless.dev -p 2222   # claim a username with an invite code
 ssh <username>@shmail.vaultless.dev -p 2222 # open your inbox
 ssh who@shmail.vaultless.dev -p 2222        # public presence directory
+ssh finger@shmail.vaultless.dev -p 2222     # public user directory with presence
+ssh whois@shmail.vaultless.dev -p 2222      # public channel directory and lookups
 ssh help@shmail.vaultless.dev -p 2222       # public help and onboarding
 ssh status@shmail.vaultless.dev -p 2222     # public service status
 ```
 
-The server runs on Hack Club Nest, so port `2222` and an IPv6-capable connection are required. Registration needs a single-use invite code minted by the owner with `:invite` (valid for 15 minutes); include a fresh code with the submission or mint one right before sending reviewers through. `who@`, `help@`, and `status@` work with any SSH key and need no account.
+The server runs on Hack Club Nest, so port `2222` and an IPv6-capable connection are required. Registration needs a single-use invite code minted by the owner with `:invite` (valid for 15 minutes); include a fresh code with the submission or mint one right before sending reviewers through. `who@`, `finger@`, `whois@`, `help@`, and `status@` work with any SSH key and need no account.
 
 Repo: https://github.com/sectersion/shmail
 
@@ -29,14 +31,14 @@ Repo: https://github.com/sectersion/shmail
 - **Search:** SQLite FTS5 full-text search ranked with BM25, highlighted matches, structured operators (`from:`, `to:`, `subject:`, `is:unread`, `is:spam`, `before:`, `after:`), persisted query history, and saved searches.
 - **Spam filtering:** local heuristics, SPF/DKIM/DMARC signals, sender burst detection, a per-user Bayesian learner, allow/block lists, and hidden spam threads.
 - **Built-in IRC-style chat:** `:irc` opens channels and DMs with persisted history, live polling, replies, edit/delete with an audit trail, pagination, rate limiting, IRC ranks (`~` `&` `@` `%` `+`), channel modes (`+m +t +n +i +k +b`), bans, invites, mentions with unread badges, FTS5 search, channel directory, `/who`/`/whois`/`/info`, `/export`, and `/away` status. No external IRC server is required.
-- **Presence over SSH:** `ssh who@shmail.vaultless.dev -p 2222` lists online users, idle state, away messages, and active chat channels; chat shows online/idle markers.
+- **Presence over SSH:** `ssh who@shmail.vaultless.dev -p 2222` lists online users, idle state, away messages, and active chat channels; chat shows online/idle markers. `finger@` is a public user directory with presence and public channels, and `whois@` lists public channels or shows channel members/modes and visible-user details; accounts can opt out of all three directories in `:settings`.
 - **SSH command mode:** `search`, `read`, `send`, `export`/`mbox`, `import`, `raw`, `status`, `contacts`, `rules`, `retry`, `chat list|send|log|who|export`, and `who`, with `--json` output for scripting. `import` reads an mbox stream, dedupes by `Message-ID`, threads messages, and sanitizes bodies.
-- **Public endpoints:** `who@` presence directory, `status@` read-only service status and send budget (enrolled keys also see their mailbox summary), and `help@` onboarding reference.
-- **Account safety:** multiple SSH keys with fingerprints and last-used dates, live session listing with disconnect, hashed one-time recovery codes and the `recover@` wizard, a filterable security activity log, per-account settings (display name, mail signature, timezone, theme, terminal notifications), and non-owner account deletion.
+- **Public endpoints:** `who@` presence directory, `finger@` user directory, `whois@` channel/user directory, `status@` read-only service status and send budget (enrolled keys also see their mailbox summary), and `help@` onboarding reference.
+- **Account safety:** multiple SSH keys with fingerprints and last-used dates, live session listing with disconnect, hashed one-time recovery codes and the `recover@` wizard, a filterable security activity log, per-account settings (display name, mail signature, timezone, theme, terminal notifications, public directory opt-out), and non-owner account deletion.
 
 ## How it was built
 
-Go + Charm v2 (`wish/v2`, `ssh`, `bubbletea/v2`, `bubbles/v2`, `lipgloss/v2`), pure-Go SQLite with 21 embedded migrations, Resend for outbound and inbound mail, deployed as a static Linux binary under systemd on Hack Club Nest. The only HTTP surface is the Resend webhook; everything users touch is SSH.
+Go + Charm v2 (`wish/v2`, `ssh`, `bubbletea/v2`, `bubbles/v2`, `lipgloss/v2`), pure-Go SQLite with 22 embedded migrations, Resend for outbound and inbound mail, deployed as a static Linux binary under systemd on Hack Club Nest. The only HTTP surface is the Resend webhook; everything users touch is SSH.
 
 ## Screenshot / demo
 

@@ -18,7 +18,7 @@ keys.
 |-------|-------|
 | UI lab: Bubble Tea/Bubbles inbox, compose, search, help, `:invite`, keys, register wizard, chat states, Coolors palette | Done (`df413d8`) |
 | Wish v2 server on `:2222`, public-key auth, register/recover routing | Done |
-| `internal/config`, `internal/mail`, `internal/store`, `internal/ssh`, `internal/resend`, `internal/webhook`, `internal/spam`, `internal/mbox`, `internal/mention`, `internal/presence` | Done — 21 embedded SQLite migrations |
+| `internal/config`, `internal/mail`, `internal/store`, `internal/ssh`, `internal/resend`, `internal/webhook`, `internal/spam`, `internal/mbox`, `internal/mention`, `internal/presence` | Done — 22 embedded SQLite migrations |
 | Live inbox, compose/reply/forward, drafts with history, templates, search with FTS5/BM25 + saved searches/history, spam filter, rules, raw/contacts | Done |
 | Account safety: keys, recovery codes + `recover@`, owner tools, settings (name/signature/timezone/theme/notifications), activity filters, sessions, non-owner deletion, welcome thread | Done |
 | Built-in IRC-style chat: channels, DMs, ranks, modes, bans, invites, replies, edit/delete audit, pagination, rate limits, mentions, FTS5 search, directory, `who`/`whois`/`info`, export, away | Done |

@@ -153,6 +153,8 @@ public:
   ssh who@%s -p %s             who is online right now
   ssh status@%s -p %s          read-only service status and send budget
   ssh status@%s -p %s --json   same status as JSON
+  ssh finger@%s -p %s          public user directory and presence
+  ssh whois@%s -p %s           public channel directory and lookups
   ssh help@%s -p %s            this help
 
 command mode (no TUI):
@@ -169,7 +171,7 @@ keyboard-interactive auth are refused.
 `, domain, port,
 		domain, port, domain, port, domain, port,
 		domain, port, domain, port, domain, port, domain, port,
-		domain, port, domain, port, domain, port, domain, port, domain, port, domain, port)
+		domain, port, domain, port, domain, port, domain, port, domain, port, domain, port, domain, port, domain, port)
 	_, err := io.WriteString(w, text)
 	return err
 }

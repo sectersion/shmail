@@ -46,6 +46,14 @@ const StatusUser = "status"
 // and prints how to reach shmail's SSH endpoints and command mode.
 const HelpUser = "help"
 
+// FingerUser is the public user directory endpoint. It accepts any key and
+// lists accounts that have not opted out of the directory.
+const FingerUser = "finger"
+
+// WhoisUser is the public channel/user directory endpoint. It accepts any key
+// and never exposes DMs, invites, or hidden accounts.
+const WhoisUser = "whois"
+
 // SessionHandler builds the Bubble Tea model for an authenticated session.
 // s.PublicKey() is the key that completed the SSH handshake.
 type SessionHandler func(s ssh.Session, st *store.Store, cfg config.Config) (tea.Model, []tea.ProgramOption)
@@ -78,7 +86,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 				return false
 			}
 			fp := gossh.FingerprintSHA256(key)
-			if user == RegisterUser || user == RecoverUser || user == WhoUser || user == StatusUser || user == HelpUser {
+			if user == RegisterUser || user == RecoverUser || user == WhoUser || user == StatusUser || user == HelpUser || user == FingerUser || user == WhoisUser {
 				return true
 			}
 			ok, err := st.KeyBelongsTo(user, fp)
@@ -156,7 +164,7 @@ func commandMiddleware(st *store.Store, cfg config.Config, handler CommandHandle
 	return func(next ssh.Handler) ssh.Handler {
 		return func(s ssh.Session) {
 			user := s.User()
-			if len(s.Command()) == 0 && user != WhoUser && user != StatusUser && user != HelpUser {
+			if len(s.Command()) == 0 && user != WhoUser && user != StatusUser && user != HelpUser && user != FingerUser && user != WhoisUser {
 				next(s)
 				return
 			}

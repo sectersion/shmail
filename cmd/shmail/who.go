@@ -8,16 +8,44 @@ import (
 	"time"
 
 	"github.com/sectersion/shmail/internal/presence"
+	"github.com/sectersion/shmail/internal/store"
 )
 
 // runWhoCommand prints the live presence directory: one row per connected
 // account, with idle state, away message, chat channels, and session count.
 func runWhoCommand(w io.Writer, reg *presence.Registry) error {
+	return runWhoFilteredCommand(w, reg, nil)
+}
+
+// runWhoDirectoryCommand applies the public directory opt-out to who@.
+func runWhoDirectoryCommand(w io.Writer, reg *presence.Registry, st *store.Store) error {
+	if st == nil {
+		return runWhoFilteredCommand(w, reg, nil)
+	}
+	dir, err := st.ListPublicDirectory()
+	if err != nil {
+		return fmt.Errorf("who: %w", err)
+	}
+	visible := make(map[string]bool, len(dir))
+	for _, u := range dir {
+		visible[u.Username] = true
+	}
+	return runWhoFilteredCommand(w, reg, visible)
+}
+
+func runWhoFilteredCommand(w io.Writer, reg *presence.Registry, visible map[string]bool) error {
 	if reg == nil {
 		_, err := fmt.Fprintln(w, "no one is online")
 		return err
 	}
-	users := reg.Users()
+	all := reg.Users()
+	users := make([]presence.User, 0, len(all))
+	for _, u := range all {
+		if visible != nil && !visible[u.Username] {
+			continue
+		}
+		users = append(users, u)
+	}
 	if len(users) == 0 {
 		_, err := fmt.Fprintln(w, "no one is online")
 		return err

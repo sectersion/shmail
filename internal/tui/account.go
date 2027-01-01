@@ -469,6 +469,7 @@ func (m *Model) setSettingsFocus(focus int) tea.Cmd {
 	m.settingsTZ.Blur()
 	m.settingsTheme.Blur()
 	m.settingsNotify.Blur()
+	m.settingsDirectory.Blur()
 	switch focus {
 	case 0:
 		return m.settingsName.Focus()
@@ -478,8 +479,10 @@ func (m *Model) setSettingsFocus(focus int) tea.Cmd {
 		return m.settingsTZ.Focus()
 	case 3:
 		return m.settingsTheme.Focus()
-	default:
+	case 4:
 		return m.settingsNotify.Focus()
+	default:
+		return m.settingsDirectory.Focus()
 	}
 }
 
@@ -495,6 +498,10 @@ func (m Model) openSettings() (tea.Model, tea.Cmd) {
 	if m.account.NotificationsOff {
 		m.settingsNotify.SetValue("off")
 	}
+	m.settingsDirectory.SetValue("on")
+	if m.account.DirectoryHidden {
+		m.settingsDirectory.SetValue("off")
+	}
 	focusCmd := m.setSettingsFocus(0)
 	if m.liveInbox() {
 		return m, tea.Batch(focusCmd, m.loadSettingsCmd())
@@ -504,6 +511,7 @@ func (m Model) openSettings() (tea.Model, tea.Cmd) {
 	m.settingsTZ.SetValue("America/Chicago")
 	m.settingsTheme.SetValue("auto")
 	m.settingsNotify.SetValue("on")
+	m.settingsDirectory.SetValue("on")
 	return m, focusCmd
 }
 
@@ -519,12 +527,13 @@ func (m Model) updateSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.settingsTZ.Blur()
 		m.settingsTheme.Blur()
 		m.settingsNotify.Blur()
+		m.settingsDirectory.Blur()
 		m.settingsErr = ""
 		return m, nil
 	case "tab":
-		return m, m.setSettingsFocus((m.settingsFocus + 1) % 5)
+		return m, m.setSettingsFocus((m.settingsFocus + 1) % 6)
 	case "shift+tab":
-		return m, m.setSettingsFocus((m.settingsFocus + 4) % 5)
+		return m, m.setSettingsFocus((m.settingsFocus + 5) % 6)
 	case "enter":
 		return m.submitSettings()
 	}
@@ -538,8 +547,10 @@ func (m Model) updateSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.settingsTZ, cmd = m.settingsTZ.Update(msg)
 	case 3:
 		m.settingsTheme, cmd = m.settingsTheme.Update(msg)
-	default:
+	case 4:
 		m.settingsNotify, cmd = m.settingsNotify.Update(msg)
+	default:
+		m.settingsDirectory, cmd = m.settingsDirectory.Update(msg)
 	}
 	m.settingsErr = ""
 	return m, cmd
@@ -563,6 +574,14 @@ func (m Model) submitSettings() (tea.Model, tea.Cmd) {
 		m.settingsErr = "notifications must be on or off"
 		return m, nil
 	}
+	switch strings.ToLower(strings.TrimSpace(m.settingsDirectory.Value())) {
+	case "", "on", "true", "yes", "1", "visible":
+	case "off", "false", "no", "0", "hidden":
+		info.DirectoryHidden = true
+	default:
+		m.settingsErr = "public directory must be on or off"
+		return m, nil
+	}
 	if !m.liveInbox() {
 		m.modal = modalNone
 		m.settingsName.Blur()
@@ -570,10 +589,12 @@ func (m Model) submitSettings() (tea.Model, tea.Cmd) {
 		m.settingsTZ.Blur()
 		m.settingsTheme.Blur()
 		m.settingsNotify.Blur()
+		m.settingsDirectory.Blur()
 		m.settingsErr = ""
 		m.account.Timezone = info.Timezone
 		m.account.Theme = info.Theme
 		m.account.NotificationsOff = info.NotificationsOff
+		m.account.DirectoryHidden = info.DirectoryHidden
 		if info.NotificationsOff {
 			m.mailNotifyInit = false
 			m.mailUnreadTotal = 0
@@ -630,6 +651,11 @@ func (m Model) finishSettingsLoaded(msg settingsLoadedMsg) (tea.Model, tea.Cmd) 
 		} else {
 			m.settingsNotify.SetValue("on")
 		}
+		if msg.settings.DirectoryHidden {
+			m.settingsDirectory.SetValue("off")
+		} else {
+			m.settingsDirectory.SetValue("on")
+		}
 		m.settingsErr = ""
 	}
 	return m, nil
@@ -647,10 +673,12 @@ func (m Model) finishSettingsSaved(msg settingsSavedMsg) (tea.Model, tea.Cmd) {
 	m.settingsTZ.Blur()
 	m.settingsTheme.Blur()
 	m.settingsNotify.Blur()
+	m.settingsDirectory.Blur()
 	m.settingsErr = ""
 	m.account.Timezone = msg.settings.Timezone
 	m.account.Theme = msg.settings.Theme
 	m.account.NotificationsOff = msg.settings.NotificationsOff
+	m.account.DirectoryHidden = msg.settings.DirectoryHidden
 	if m.account.NotificationsOff {
 		m.mailNotifyInit = false
 		m.mailUnreadTotal = 0
@@ -689,6 +717,7 @@ func (m Model) settingsModalView() string {
 	b.WriteString(st.ModalTitle.Render("Account settings"))
 	b.WriteString("  " + st.Dim.Render("· "+m.account.Email) + "\n\n")
 	b.WriteString(st.Dim.Render("Signature follows --; timezone is IANA; theme is auto, dark, or light.") + "\n")
+	b.WriteString(st.Dim.Render("Public directory controls finger@/whois@ user listings and who@ presence.") + "\n")
 	b.WriteString(st.Dim.Render("from: ") + st.Dim.Render(ansi.Truncate(preview, inner-8, "…")) + "\n\n")
 
 	field := func(label string, focus int, input textinput.Model) {
@@ -713,6 +742,7 @@ func (m Model) settingsModalView() string {
 	field(tzLabel, 2, m.settingsTZ)
 	field("theme (auto, dark, light)", 3, m.settingsTheme)
 	field("terminal notifications (on/off)", 4, m.settingsNotify)
+	field("public directory (on/off)", 5, m.settingsDirectory)
 	switch {
 	case m.settingsBusy:
 		b.WriteString(st.Dim.Render("saving…") + "\n")

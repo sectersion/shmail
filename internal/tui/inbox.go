@@ -214,6 +214,7 @@ type SettingsInfo struct {
 	Timezone         string
 	Theme            string
 	NotificationsOff bool
+	DirectoryHidden  bool
 }
 
 // ActivityInfo is one account security/activity log entry.

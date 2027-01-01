@@ -142,33 +142,34 @@ type Model struct {
 	rulesAddErr         string
 	rulesInput          textinput.Model
 
-	sshKeys        []SSHKeyInfo
-	keysLoaded     bool
-	keysErr        string
-	recoveryCount  int
-	keyInput       textinput.Model
-	keyErr         string
-	keyBusy        bool
-	recoveryCodes  []string
-	recoveryFor    string
-	users          []UserInfo
-	usersLoaded    bool
-	usersErr       string
-	settingsName   textinput.Model
-	settingsSig    textinput.Model
-	settingsTZ     textinput.Model
-	settingsTheme  textinput.Model
-	settingsNotify textinput.Model
-	settingsFocus  int
-	settingsBusy   bool
-	settingsErr    string
-	activity       []ActivityInfo
-	activityLoaded bool
-	activityErr    string
-	activityFilter string
-	deleteInput    textinput.Model
-	deleteBusy     bool
-	deleteErr      string
+	sshKeys           []SSHKeyInfo
+	keysLoaded        bool
+	keysErr           string
+	recoveryCount     int
+	keyInput          textinput.Model
+	keyErr            string
+	keyBusy           bool
+	recoveryCodes     []string
+	recoveryFor       string
+	users             []UserInfo
+	usersLoaded       bool
+	usersErr          string
+	settingsName      textinput.Model
+	settingsSig       textinput.Model
+	settingsTZ        textinput.Model
+	settingsTheme     textinput.Model
+	settingsNotify    textinput.Model
+	settingsDirectory textinput.Model
+	settingsFocus     int
+	settingsBusy      bool
+	settingsErr       string
+	activity          []ActivityInfo
+	activityLoaded    bool
+	activityErr       string
+	activityFilter    string
+	deleteInput       textinput.Model
+	deleteBusy        bool
+	deleteErr         string
 
 	inboxBackend   InboxBackend
 	chatBackend    ChatBackend
@@ -233,6 +234,7 @@ func NewLab() Model {
 		uid:           100,
 	}
 	m.settingsNotify = newInput(st, "on or off", 8)
+	m.settingsDirectory = newInput(st, "on or off", 8)
 	return m
 }
 
@@ -598,6 +600,7 @@ func (m *Model) applyStylesToInputs() {
 	m.settingsTZ.SetStyles(st.Input)
 	m.settingsTheme.SetStyles(st.Input)
 	m.settingsNotify.SetStyles(st.Input)
+	m.settingsDirectory.SetStyles(st.Input)
 	m.deleteInput.SetStyles(st.Input)
 	m.recover.username.SetStyles(st.Input)
 	m.recover.code.SetStyles(st.Input)

@@ -213,6 +213,7 @@ func sessionHandler(s ssh.Session, st *store.Store, cfg config.Config) (tea.Mode
 		Timezone:         settings.Timezone,
 		Theme:            settings.Theme,
 		NotificationsOff: settings.NotificationsOff,
+		DirectoryHidden:  settings.DirectoryHidden,
 	}
 	backend := inboxBackend{
 		st:        st,

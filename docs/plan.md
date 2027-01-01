@@ -22,7 +22,7 @@ Built for **Hack Club Clanker** — open source, live link, ship by **January 15
 - **Owner bootstrap**: on first run (empty DB) the owner username (`SHMAIL_OWNER`, default `oliver`) can register without a code; after that every registration needs a code.
 - **Login over SSH**: `ssh <user>@shmail.vaultless.dev`, public-key auth checked against stored fingerprints.
 - **Owner minting**: `:invite` in the TUI (owner only) generates one single-use code valid for 15 minutes and shows it in a modal — no separate admin CLI.
-- **Account safety**: `:keys` lists keys with fingerprints, labels, and last-used times; `:keys add` enrolls a second public key (paste an authorized-key line), `:keys remove` revokes one (never the last), `:keys label` renames. One-time recovery codes (`:recovery`, hashed at rest) and `recover@` add a new key from a locked-out machine; the owner can mint a one-time code with `:recover <username>`. `:settings` edits the display name, mail signature, IANA timezone, and theme (`auto` follows the terminal, or force `dark`/`light`; the address is always the authenticated account; timestamps use the chosen timezone). `:activity` shows the account's recent security log: logins, key changes, recovery actions, and settings updates. `:delete` permanently removes a non-owner account after username confirmation (keys, mail, drafts, rules, recovery codes, and activity cascade; owner protected).
+- **Account safety**: `:keys` lists keys with fingerprints, labels, and last-used times; `:keys add` enrolls a second public key (paste an authorized-key line), `:keys remove` revokes one (never the last), `:keys label` renames. One-time recovery codes (`:recovery`, hashed at rest) and `recover@` add a new key from a locked-out machine; the owner can mint a one-time code with `:recover <username>`. `:settings` edits the display name, mail signature, IANA timezone, theme (`auto` follows the terminal, or force `dark`/`light`; the address is always the authenticated account; timestamps use the chosen timezone), terminal notifications, and public directory visibility (`finger@`/`whois@`/`who@`). `:activity` shows the account's recent security log: logins, key changes, recovery actions, and settings updates. `:delete` permanently removes a non-owner account after username confirmation (keys, mail, drafts, rules, recovery codes, and activity cascade; owner protected).
 - **Receive real email**: mail to `<user>@shmail.vaultless.dev` lands in the inbox (Resend Receiving + webhook).
 - **Send real email**: compose and reply in the TUI; delivered via Resend with DKIM for the domain.
 - **Threads**: replies grouped into conversations via `In-Reply-To`/`References` with a normalized-subject fallback; thread count shown in the list.
@@ -51,10 +51,10 @@ ssh client ──▶ shmail.vaultless.dev:2222  (Cloudflare AAAA → container I
                 │    ├─ register@ / recover@ → Bubble Tea wizards
                 │    ├─ <user>@ (interactive) → Bubble Tea mail + chat TUI
                 │    ├─ <user>@ "command ..." → non-interactive command mode
-                │    └─ who@ / status@ / help@ → public read-only endpoints
+                │    └─ who@ / finger@ / whois@ / status@ / help@ → public read-only endpoints
                 ├─ HTTP 10.60.5.8:8789/webhooks/resend
                 │      ◀── Nest domain proxy (https://shmail.oliverbigbee.hackclub.app) ◀── Resend
-                ├─ SQLite (21 migrations: mail, chat, search history, templates, draft revisions, events) (~/shmail/data)
+                ├─ SQLite (22 migrations: mail, chat, search history, templates, draft revisions, events, directory visibility) (~/shmail/data)
                 └─ Resend API: send mail + fetch received mail content
 ```
 
@@ -96,7 +96,7 @@ How shmail stays comfortably inside it:
 
 ### Data model
 
-The schema now spans 21 embedded migrations; see [architecture.md](architecture.md) for the full table list and flows. The original core tables remain:
+The schema now spans 22 embedded migrations; see [architecture.md](architecture.md) for the full table list and flows. The original core tables remain:
 
 ```sql
 -- migrations in internal/store/migrations; timestamps are Unix seconds (UTC),
@@ -114,7 +114,7 @@ messages(id, thread_id, user_id, direction CHECK(in|out),
 -- unique partial index on messages(resend_id) WHERE resend_id <> '' (webhook dedupe)
 ```
 
-Later migrations add drafts + draft revisions, allow/block rules, spam learner state, recovery codes, account events/settings, FTS5 indexes (`message_fts`, `chat_message_fts`), chat channels/members/messages/bans/invites/audit, saved searches + history, compose templates, and notification preferences.
+Later migrations add drafts + draft revisions, allow/block rules, spam learner state, recovery codes, account events/settings, FTS5 indexes (`message_fts`, `chat_message_fts`), chat channels/members/messages/bans/invites/audit, saved searches + history, compose templates, notification preferences, and public-directory visibility.
 
 - Reserved usernames: `register, admin, postmaster, abuse, root, mail, support, noreply, no-reply, www, api`.
 - Username rules: 3–30 chars, `[a-z0-9._-]`, starts with a letter or digit.
@@ -182,8 +182,8 @@ Two interactive mockups live under `design/` (gitignored, local reference only):
 
 - **Layout**: account widget top-left (`oliver@shmail.vaultless.dev`, connection + unread count); a slim list header (`✉ all mail · n threads`); left column = threads (`from:` for incoming, `to:` for outgoing, subject, `(n)` thread count, unread dot, time); right = reading pane (headers + messages); `bubbles/help`-style key bar at the bottom. Keep chrome minimal: no top-right status/port label and no thread count in the footer (only the search match count appears there while searching).
 - **Keys**: `↑`/`k`, `↓`/`j`, `g`/`G`, `Enter` open, `Esc` back, `c` compose, `r` reply, `u` toggle read, `z` toggle quoted text, `[`/`]` previous/next message in a thread, `/` search, `:` command palette, `?` help, `q` quit.
-- **Commands**: `:compose`, `:refresh`, `:keys` (`:keys add`, `:keys remove <n>`, `:keys label <n> <name>`), `:recovery`, `:recover <username>` (owner), `:users` (owner), `:settings` (name/signature/timezone/theme/notifications), `:activity [filter]`, `:sessions`, `:delete`, `:invite` (owner), `:drafts` (with `h` history), `:saved`/`:save-search <name>`, `:templates`/`:template add|delete`, `:raw`, `:contacts`, `:rules`, `:allow`/`:unallow`, `:block`/`:unblock`, `:spam`/`:not-spam`/`:spam-view`, `:read-all`, `:help`, `:quit`.
-- **SSH command mode**: non-interactive `search`, `read`, `send`, `export`/`mbox`, `import`, `raw`, `status`, `contacts`, `rules`, `retry`, `chat list|send|log|who|export`, and `who` over the same SSH key auth, with `--json` where useful; public `status@` and `help@` answer any key. Output is plain text/JSON/mbox so it composes with normal shell tools.
+- **Commands**: `:compose`, `:refresh`, `:keys` (`:keys add`, `:keys remove <n>`, `:keys label <n> <name>`), `:recovery`, `:recover <username>` (owner), `:users` (owner), `:settings` (name/signature/timezone/theme/notifications/directory visibility), `:activity [filter]`, `:sessions`, `:delete`, `:invite` (owner), `:drafts` (with `h` history), `:saved`/`:save-search <name>`, `:templates`/`:template add|delete`, `:raw`, `:contacts`, `:rules`, `:allow`/`:unallow`, `:block`/`:unblock`, `:spam`/`:not-spam`/`:spam-view`, `:read-all`, `:help`, `:quit`.
+- **SSH command mode**: non-interactive `search`, `read`, `send`, `export`/`mbox`, `import`, `raw`, `status`, `contacts`, `rules`, `retry`, `chat list|send|log|who|export`, and `who` over the same SSH key auth, with `--json` where useful; public `status@`, `help@`, `finger@`, and `whois@` answer any key. Output is plain text/JSON/mbox so it composes with normal shell tools.
 - **IRC-style chat**: `:irc` opens a self-contained workspace backed by SQLite (`chat_channels`, `chat_members`, `chat_messages`, `chat_bans`, `chat_invites`, `chat_message_audit`). It mirrors IRC ranks (`~` founder, `&` admin, `@` op, `%` halfop, `+` voice), channel modes (`+m`, `+t`, `+n`, `+i`, `+k`, `+b`), DMs (`/query`, `/msg`), replies, edit/delete with audit, pagination, rate limits, and commands (`/join`, `/part`, `/topic`, `/mode`, `/op`, `/voice`, `/halfop`, `/kick`, `/ban`, `/invite`, `/me`, `/names`, `/list`, `/who`, `/whois`, `/info`, `/search`, `/export`, `/away`). No external IRC server is involved; cross-posting with mail is intentionally out of scope.
 - **`:invite`**: owner-only; mints a single-use code valid for 15 minutes and shows it in a modal (`SH-7K2Q-9FMA`, "single use · expires in 15 minutes"). Non-owners get an "owner only" error in the command bar.
 - **Compose**: `bubbles/textinput` (To, Subject) + `bubbles/textarea` (body); `Tab` cycles fields, `Ctrl+D` sends, `Esc` cancels; validation, sending spinner, error banner.
@@ -239,7 +239,7 @@ deploy/docker-compose.yml  # optional self-hosting elsewhere (shmail + Caddy)
 ## 7. Testing
 
 - `go test ./...` and shuffled runs — mail threading/address/sanitizer, mbox parsing, webhook Svix verification + dedupe, invite single-use/expiry/owner-only, spam, presence/revocation, chat permissions/modes/DMs/search/edit audit, saved searches, templates, draft history, sessions, activity filters, notifications, command mode, `status@`/`help@`/`who@`, and TUI models.
-- Store tests run against a temp SQLite DB and assert the migration count (21).
+- Store tests run against a temp SQLite DB and assert the migration count (22).
 - Manual: Resend test addresses (`delivered@resend.dev`), Gmail round trip, register with a fresh `ssh-keygen` key.
 - **Try-command test:** from a phone/another network (with IPv6), `ssh register@shmail.vaultless.dev -p 2222`, register with a fresh `:invite` code, send + receive one mail; check the Resend dashboard shows the counts within 100/day.
 - `vhs` tape for the README demo GIF.
