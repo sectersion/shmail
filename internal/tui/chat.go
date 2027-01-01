@@ -124,6 +124,8 @@ type chatState struct {
 	directory     []ChatDirectoryEntry
 	directoryView bool
 	infoOpen      bool
+	history       []string
+	histIdx       int
 }
 
 type chatChannelsMsg struct {
@@ -221,6 +223,7 @@ func (m *Model) openChat() tea.Cmd {
 	m.chat.seq++
 	m.chat.follow = true
 	m.chat.input.SetValue("")
+	m.chat.histIdx = len(m.chat.history)
 	m.layoutChat()
 	focusCmd := m.chat.input.Focus()
 	return tea.Batch(focusCmd, m.chatChannelsCmd(), chatTickCmd(m.chat.seq))
@@ -569,6 +572,16 @@ func (m Model) handleChatKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	switch k {
+	case "up":
+		if m.chatHistoryStep(-1) {
+			return m, nil
+		}
+		return m, nil
+	case "down":
+		if m.chatHistoryStep(1) {
+			return m, nil
+		}
+		return m, nil
 	case "esc":
 		if m.chat.searchQuery != "" {
 			m.chat.searchQuery = ""
@@ -616,6 +629,9 @@ func (m Model) handleChatKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "enter":
 		line := strings.TrimSpace(m.chat.input.Value())
+		if line != "" {
+			m.chatRemember(line)
+		}
 		m.chat.input.SetValue("")
 		m.chat.err = ""
 		if line == "" {
@@ -630,6 +646,38 @@ func (m Model) handleChatKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	m.chat.input, cmd = m.chat.input.Update(msg)
 	return m, cmd
+}
+
+func (m *Model) chatRemember(line string) {
+	if line == "" {
+		return
+	}
+	if len(m.chat.history) == 0 || m.chat.history[len(m.chat.history)-1] != line {
+		m.chat.history = append(m.chat.history, line)
+	}
+	m.chat.histIdx = len(m.chat.history)
+}
+
+func (m *Model) chatHistoryStep(delta int) bool {
+	n := len(m.chat.history)
+	if n == 0 {
+		return false
+	}
+	idx := m.chat.histIdx + delta
+	if idx < 0 {
+		idx = 0
+	}
+	if idx > n {
+		idx = n
+	}
+	m.chat.histIdx = idx
+	if idx == n {
+		m.chat.input.SetValue("")
+	} else {
+		m.chat.input.SetValue(m.chat.history[idx])
+	}
+	m.chat.input.CursorEnd()
+	return true
 }
 
 func (m Model) chatSendCmd(kind, body string) tea.Cmd {

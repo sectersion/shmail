@@ -1137,14 +1137,21 @@ func TestCommandPaletteArrowNavigation(t *testing.T) {
 	}
 	m, _ = press(t, m, "esc")
 
-	// Up wraps to the last command.
+	// Up recalls the last executed command from history.
 	m, _ = press(t, m, ":", "up")
-	if m.cmdSel != len(commands)-1 {
-		t.Fatalf("after up from top cmdSel = %d, want %d", m.cmdSel, len(commands)-1)
+	if m.cmdInput.Value() != "keys" {
+		t.Fatalf("up history = %q, want keys", m.cmdInput.Value())
 	}
-	m, _ = press(t, m, "enter")
-	if m.modal != modalDisconnected {
-		t.Fatalf("lab :qa modal = %v, want disconnected", m.modal)
+
+	// On a fresh palette (no history), up wraps to the last command.
+	wrap := newTestLab(120, 34)
+	wrap, _ = press(t, wrap, ":", "up")
+	if wrap.cmdSel != len(commands)-1 {
+		t.Fatalf("after up from top cmdSel = %d, want %d", wrap.cmdSel, len(commands)-1)
+	}
+	wrap, _ = press(t, wrap, "enter")
+	if wrap.modal != modalDisconnected {
+		t.Fatalf("lab :qa modal = %v, want disconnected", wrap.modal)
 	}
 
 	// Filtering resets the highlight; arrows wrap within the filtered list.

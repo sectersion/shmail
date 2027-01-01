@@ -87,7 +87,11 @@ type Model struct {
 
 	searching     bool
 	searchInput   textinput.Model
+	searchHistory []string
+	searchHistIdx int
 	cmdInput      textinput.Model
+	cmdHistory    []string
+	cmdHistIdx    int
 	cmdSel        int
 	cmdError      string
 	inviteCode    string
@@ -425,6 +429,46 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) rememberSearch(q string) {
+	q = strings.TrimSpace(q)
+	if q == "" {
+		return
+	}
+	if len(m.searchHistory) == 0 || m.searchHistory[len(m.searchHistory)-1] != q {
+		m.searchHistory = append(m.searchHistory, q)
+	}
+	m.searchHistIdx = len(m.searchHistory)
+}
+
+func (m *Model) searchHistoryStep(delta int) bool {
+	n := len(m.searchHistory)
+	if n == 0 {
+		return false
+	}
+	if m.searchHistIdx >= n && strings.TrimSpace(m.searchInput.Value()) != "" {
+		return false
+	}
+	idx := m.searchHistIdx + delta
+	if idx < 0 {
+		idx = 0
+	}
+	if idx > n {
+		idx = n
+	}
+	m.searchHistIdx = idx
+	if idx == n {
+		m.searchInput.SetValue("")
+	} else {
+		m.searchInput.SetValue(m.searchHistory[idx])
+	}
+	m.searchInput.CursorEnd()
+	m.query = m.searchInput.Value()
+	m.selected = 0
+	m.clampSelection()
+	m.refreshPreview()
+	return true
+}
+
 func (m *Model) touchPresence() {
 	if b, ok := m.inboxBackend.(interface{ TouchPresence() }); ok {
 		b.TouchPresence()
@@ -661,8 +705,25 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "enter":
+			m.rememberSearch(m.searchInput.Value())
 			m.searching = false
 			m.searchInput.Blur()
+			return m, nil
+		case "up":
+			if m.searchHistoryStep(-1) {
+				if m.liveInbox() {
+					return m, m.loadThreadsCmd(m.query)
+				}
+				return m, nil
+			}
+			return m, nil
+		case "down":
+			if m.searchHistoryStep(1) {
+				if m.liveInbox() {
+					return m, m.loadThreadsCmd(m.query)
+				}
+				return m, nil
+			}
 			return m, nil
 		}
 		var cmd tea.Cmd
@@ -705,6 +766,7 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.Search):
 		m.searching = true
 		m.searchInput.SetValue("")
+		m.searchHistIdx = len(m.searchHistory)
 		m.query = ""
 		m.selected = 0
 		m.refreshPreview()

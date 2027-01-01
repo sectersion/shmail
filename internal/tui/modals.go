@@ -247,6 +247,45 @@ func (m *Model) openCommand() {
 	m.cmdError = ""
 	m.cmdSel = 0
 	m.cmdInput.SetValue("")
+	m.cmdHistIdx = len(m.cmdHistory)
+}
+
+func (m *Model) rememberCmd(raw string) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return
+	}
+	if len(m.cmdHistory) == 0 || m.cmdHistory[len(m.cmdHistory)-1] != raw {
+		m.cmdHistory = append(m.cmdHistory, raw)
+	}
+	m.cmdHistIdx = len(m.cmdHistory)
+}
+
+func (m *Model) cmdHistoryStep(delta int) bool {
+	n := len(m.cmdHistory)
+	if n == 0 {
+		return false
+	}
+	if m.cmdHistIdx >= n && strings.TrimSpace(m.cmdInput.Value()) != "" {
+		return false
+	}
+	idx := m.cmdHistIdx + delta
+	if idx < 0 {
+		idx = 0
+	}
+	if idx > n {
+		idx = n
+	}
+	m.cmdHistIdx = idx
+	if idx == n {
+		m.cmdInput.SetValue("")
+	} else {
+		m.cmdInput.SetValue(m.cmdHistory[idx])
+	}
+	m.cmdInput.CursorEnd()
+	m.cmdSel = 0
+	m.cmdError = ""
+	return true
 }
 
 // matchingCommands returns commands matching query, exact matches first, then
@@ -355,10 +394,20 @@ func (m Model) updateCommandKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.cmdInput.Blur()
 		m.cmdError = ""
 		return m, nil
-	case "up", "ctrl+p":
+	case "up":
+		if !m.cmdHistoryStep(-1) {
+			m.moveCmdSelection(-1)
+		}
+		return m, nil
+	case "down":
+		if !m.cmdHistoryStep(1) {
+			m.moveCmdSelection(1)
+		}
+		return m, nil
+	case "ctrl+p":
 		m.moveCmdSelection(-1)
 		return m, nil
-	case "down", "ctrl+n":
+	case "ctrl+n":
 		m.moveCmdSelection(1)
 		return m, nil
 	case "tab":
@@ -375,10 +424,13 @@ func (m Model) updateCommandKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.cmdError = ""
 		return m, nil
 	case "enter":
-		return m.runCommand(resolveCommand(m.cmdInput.Value(), m.cmdSel))
+		raw := resolveCommand(m.cmdInput.Value(), m.cmdSel)
+		m.rememberCmd(raw)
+		return m.runCommand(raw)
 	}
 	var cmd tea.Cmd
 	m.cmdInput, cmd = m.cmdInput.Update(msg)
+	m.cmdHistIdx = len(m.cmdHistory)
 	m.cmdSel = 0
 	m.cmdError = ""
 	return m, cmd

@@ -25,17 +25,19 @@ const (
 var errBadAddress = errors.New("that doesn't look like an email address")
 
 type composeState struct {
-	mode     string // "new", "reply", "reply-all", or "forward"
-	threadID string
-	draftID  string
-	to       textinput.Model
-	cc       textinput.Model
-	bcc      textinput.Model
-	subject  textinput.Model
-	body     textarea.Model
-	focus    int // 0 to, 1 cc, 2 bcc, 3 subject, 4 body
-	err      string
-	sending  bool
+	mode        string // "new", "reply", "reply-all", or "forward"
+	threadID    string
+	draftID     string
+	to          textinput.Model
+	cc          textinput.Model
+	bcc         textinput.Model
+	subject     textinput.Model
+	body        textarea.Model
+	focus       int // 0 to, 1 cc, 2 bcc, 3 subject, 4 body
+	err         string
+	sending     bool
+	suggestions []Contact
+	suggestIdx  int
 
 	// retryID and the draft snapshot remember a failed delivery so ctrl+d on
 	// the unchanged draft retries the stored message instead of duplicating it.
@@ -180,6 +182,7 @@ func (m *Model) openComposeDraft(d DraftInfo) tea.Cmd {
 	} else {
 		cs.focus = composeFocusBody
 	}
+	m.contacts = contactsFromThreads(m.threads, m.account.Email)
 	m.compose = cs
 	m.modal = modalCompose
 	return m.focusComposeField()
@@ -233,6 +236,7 @@ func (m *Model) openCompose(mode string) tea.Cmd {
 		}
 	}
 
+	m.contacts = contactsFromThreads(m.threads, m.account.Email)
 	m.compose = cs
 	m.modal = modalCompose
 	return m.focusComposeField()
@@ -346,18 +350,113 @@ func (m *Model) focusComposeField() tea.Cmd {
 	m.compose.bcc.Blur()
 	m.compose.subject.Blur()
 	m.compose.body.Blur()
+	var cmd tea.Cmd
 	switch m.compose.focus {
 	case composeFocusTo:
-		return m.compose.to.Focus()
+		cmd = m.compose.to.Focus()
 	case composeFocusCC:
-		return m.compose.cc.Focus()
+		cmd = m.compose.cc.Focus()
 	case composeFocusBCC:
-		return m.compose.bcc.Focus()
+		cmd = m.compose.bcc.Focus()
 	case composeFocusSubject:
-		return m.compose.subject.Focus()
+		cmd = m.compose.subject.Focus()
 	default:
-		return m.compose.body.Focus()
+		cmd = m.compose.body.Focus()
 	}
+	m.refreshComposeSuggestions()
+	return cmd
+}
+
+func splitRecipientToken(value string) (prefix, token string) {
+	if idx := strings.LastIndex(value, ","); idx >= 0 {
+		return value[:idx+1], value[idx+1:]
+	}
+	return "", value
+}
+
+func (m *Model) refreshComposeSuggestions() {
+	cs := &m.compose
+	cs.suggestions = nil
+	cs.suggestIdx = 0
+	if cs.focus > composeFocusBCC {
+		return
+	}
+	var value string
+	switch cs.focus {
+	case composeFocusTo:
+		value = cs.to.Value()
+	case composeFocusCC:
+		value = cs.cc.Value()
+	case composeFocusBCC:
+		value = cs.bcc.Value()
+	}
+	prefix, rawToken := splitRecipientToken(value)
+	token := strings.ToLower(strings.TrimSpace(rawToken))
+	if token == "" {
+		return
+	}
+	existing := map[string]bool{}
+	for _, part := range strings.Split(prefix, ",") {
+		if a := strings.ToLower(strings.TrimSpace(part)); a != "" {
+			existing[a] = true
+		}
+	}
+	for _, c := range m.contacts {
+		addr := strings.ToLower(c.Addr)
+		if addr == "" || addr == token || existing[addr] {
+			continue
+		}
+		if strings.Contains(addr, token) || strings.Contains(strings.ToLower(c.Name), token) {
+			cs.suggestions = append(cs.suggestions, c)
+			if len(cs.suggestions) >= 5 {
+				break
+			}
+		}
+	}
+}
+
+func (m *Model) cycleComposeSuggestion(delta int) bool {
+	cs := &m.compose
+	n := len(cs.suggestions)
+	if n == 0 {
+		return false
+	}
+	cs.suggestIdx = (cs.suggestIdx + delta + n) % n
+	return true
+}
+
+func (m *Model) insertComposeSuggestion() bool {
+	cs := &m.compose
+	if len(cs.suggestions) == 0 {
+		return false
+	}
+	idx := cs.suggestIdx
+	if idx < 0 || idx >= len(cs.suggestions) {
+		idx = 0
+	}
+	sug := cs.suggestions[idx]
+	var field *textinput.Model
+	switch cs.focus {
+	case composeFocusTo:
+		field = &cs.to
+	case composeFocusCC:
+		field = &cs.cc
+	case composeFocusBCC:
+		field = &cs.bcc
+	default:
+		return false
+	}
+	prefix, _ := splitRecipientToken(field.Value())
+	prefix = strings.TrimSpace(prefix)
+	if prefix != "" {
+		prefix += " "
+	}
+	field.SetValue(prefix + sug.Addr)
+	field.CursorEnd()
+	cs.suggestions = nil
+	cs.suggestIdx = 0
+	cs.err = ""
+	return true
 }
 
 func (m Model) updateComposeKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -366,6 +465,25 @@ func (m Model) updateComposeKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	if cs.sending {
 		return m, nil
+	}
+
+	if cs.focus <= composeFocusBCC && len(cs.suggestions) > 0 {
+		switch k {
+		case "up":
+			m.cycleComposeSuggestion(-1)
+			return m, nil
+		case "down":
+			m.cycleComposeSuggestion(1)
+			return m, nil
+		case "tab":
+			if m.insertComposeSuggestion() {
+				if m.liveInbox() && composeHasContent(*cs) {
+					m.draftSeq++
+					return m, draftTickCmd(m.draftSeq)
+				}
+				return m, nil
+			}
+		}
 	}
 
 	switch k {
@@ -408,6 +526,7 @@ func (m Model) updateComposeKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		cs.body, cmd = cs.body.Update(msg)
 	}
 	cs.err = ""
+	m.refreshComposeSuggestions()
 	if m.liveInbox() && composeHasContent(*cs) {
 		m.draftSeq++
 		return m, tea.Batch(cmd, draftTickCmd(m.draftSeq))
@@ -584,6 +703,21 @@ func (m Model) composeModalView() string {
 	field(composeFocusTo, "To", cs.to.View())
 	field(composeFocusCC, "Cc", cs.cc.View())
 	field(composeFocusBCC, "Bcc", cs.bcc.View())
+	if cs.focus <= composeFocusBCC && len(cs.suggestions) > 0 {
+		for i, sug := range cs.suggestions {
+			marker := "  "
+			style := st.Dim
+			if i == cs.suggestIdx {
+				marker = "› "
+				style = st.FuchsiaText
+			}
+			label := sug.Addr
+			if sug.Name != "" {
+				label += " (" + sug.Name + ")"
+			}
+			b.WriteString("    " + marker + style.Render(label) + "\n")
+		}
+	}
 	field(composeFocusSubject, "Subject", cs.subject.View())
 	b.WriteString("\n")
 
