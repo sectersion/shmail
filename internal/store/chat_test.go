@@ -621,3 +621,72 @@ func TestChatHistoryPagination(t *testing.T) {
 		t.Fatalf("non-member older page err = %v", err)
 	}
 }
+
+func TestChatRepliesAndValidation(t *testing.T) {
+	s := openTestStore(t)
+	now := time.Unix(1700000000, 0).UTC()
+	oliver := insertUser(t, s.DB(), "oliver", true)
+	maya := insertUser(t, s.DB(), "maya", false)
+	if _, err := s.JoinChatChannel(oliver, "#general", "", now); err != nil {
+		t.Fatalf("oliver join: %v", err)
+	}
+	if _, err := s.JoinChatChannel(maya, "#general", "", now); err != nil {
+		t.Fatalf("maya join: %v", err)
+	}
+	original, err := s.PostChatMessage(maya, "#general", "msg", "original message", now.Add(time.Second))
+	if err != nil {
+		t.Fatalf("post original: %v", err)
+	}
+	reply, err := s.PostChatReply(oliver, "#general", "msg", "quoted reply", original.ID, now.Add(2*time.Second))
+	if err != nil {
+		t.Fatalf("PostChatReply: %v", err)
+	}
+	if reply.ReplyToID != original.ID || reply.ReplyToUsername != "maya" || reply.ReplyToSnippet != "original message" {
+		t.Fatalf("reply = %+v", reply)
+	}
+	state, err := s.ChatChannelState(oliver, "#general")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	found := false
+	for _, m := range state.Messages {
+		if m.ID == reply.ID {
+			found = true
+			if m.ReplyToID != original.ID || m.ReplyToUsername != "maya" || m.ReplyToSnippet != "original message" {
+				t.Fatalf("state reply = %+v", m)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("reply missing from state")
+	}
+	ch, exported, err := s.ExportChatChannel(oliver, "#general")
+	if err != nil || ch.Name != "#general" {
+		t.Fatalf("export = %+v, %v", ch, err)
+	}
+	found = false
+	for _, m := range exported {
+		if m.ID == reply.ID && m.ReplyToID == original.ID && m.ReplyToSnippet == "original message" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("reply missing from export: %+v", exported)
+	}
+
+	if _, err := s.PostChatReply(oliver, "#general", "msg", "missing", 99999, now); !errors.Is(err, ErrChatMessageNotFound) {
+		t.Fatalf("missing reply target err = %v", err)
+	}
+	if _, err := s.JoinChatChannel(oliver, "#dev", "", now); err != nil {
+		t.Fatalf("join dev: %v", err)
+	}
+	if _, err := s.PostChatReply(oliver, "#dev", "msg", "cross channel", original.ID, now); err == nil || !strings.Contains(err.Error(), "another channel") {
+		t.Fatalf("cross-channel reply err = %v", err)
+	}
+	if err := s.DeleteChatMessage(maya, original.ID, now.Add(3*time.Second)); err != nil {
+		t.Fatalf("delete original: %v", err)
+	}
+	if _, err := s.PostChatReply(oliver, "#general", "msg", "too late", original.ID, now.Add(4*time.Second)); err == nil || !strings.Contains(err.Error(), "deleted") {
+		t.Fatalf("reply to deleted err = %v", err)
+	}
+}

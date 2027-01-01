@@ -204,13 +204,16 @@ func (b inboxBackend) chatStateFromStore(state store.ChatChannelState) tui.ChatS
 	}
 	for _, msg := range state.Messages {
 		out.Messages = append(out.Messages, tui.ChatMessage{
-			ID:        msg.ID,
-			Username:  msg.Username,
-			Kind:      msg.Kind,
-			Body:      msg.Body,
-			CreatedAt: msg.CreatedAt,
-			EditedAt:  msg.EditedAt,
-			DeletedAt: msg.DeletedAt,
+			ID:              msg.ID,
+			Username:        msg.Username,
+			Kind:            msg.Kind,
+			Body:            msg.Body,
+			CreatedAt:       msg.CreatedAt,
+			EditedAt:        msg.EditedAt,
+			DeletedAt:       msg.DeletedAt,
+			ReplyToID:       msg.ReplyToID,
+			ReplyToUsername: msg.ReplyToUsername,
+			ReplyToSnippet:  msg.ReplyToSnippet,
 		})
 	}
 	return out
@@ -276,6 +279,11 @@ func (b inboxBackend) chatMemberFromStore(m store.ChatMember) tui.ChatMember {
 	return member
 }
 
+func (b inboxBackend) ChatReply(channel string, replyToID int64, body string) error {
+	_, err := b.st.PostChatReply(b.user.ID, channel, "msg", body, replyToID, time.Now())
+	return chatFriendlyErr(err)
+}
+
 func (b inboxBackend) ChatEdit(messageID int64, body string) error {
 	_, err := b.st.EditChatMessage(b.user.ID, messageID, body, time.Now())
 	return chatFriendlyErr(err)
@@ -296,6 +304,7 @@ func (b inboxBackend) ChatOlder(channel string, beforeID int64) ([]tui.ChatMessa
 		out = append(out, tui.ChatMessage{
 			ID: m.ID, Username: m.Username, Kind: m.Kind, Body: m.Body, CreatedAt: m.CreatedAt,
 			EditedAt: m.EditedAt, DeletedAt: m.DeletedAt,
+			ReplyToID: m.ReplyToID, ReplyToUsername: m.ReplyToUsername, ReplyToSnippet: m.ReplyToSnippet,
 		})
 	}
 	return out, hasMore, nil
@@ -312,6 +321,7 @@ func (b inboxBackend) ChatExport(channel string) (tui.ChatExport, error) {
 		out.Messages = append(out.Messages, tui.ChatMessage{
 			ID: m.ID, Username: m.Username, Kind: m.Kind, Body: m.Body, CreatedAt: m.CreatedAt,
 			EditedAt: m.EditedAt, DeletedAt: m.DeletedAt,
+			ReplyToID: m.ReplyToID, ReplyToUsername: m.ReplyToUsername, ReplyToSnippet: m.ReplyToSnippet,
 		})
 	}
 	return out, nil

@@ -272,3 +272,31 @@ func (b *labChatBackend) ChatOlder(channel string, beforeID int64) ([]ChatMessag
 	}
 	return out, false, nil
 }
+
+func (b *labChatBackend) ChatReply(channel string, replyToID int64, body string) error {
+	st, ok := b.states[channel]
+	if !ok {
+		return errors.New("channel not found")
+	}
+	for _, m := range st.Messages {
+		if m.ID != replyToID {
+			continue
+		}
+		nextID := int64(1)
+		for _, other := range b.states {
+			for _, msg := range other.Messages {
+				if msg.ID >= nextID {
+					nextID = msg.ID + 1
+				}
+			}
+		}
+		st.Messages = append(st.Messages, ChatMessage{
+			ID: nextID, Username: "oliver", Kind: "msg", Body: body,
+			CreatedAt: time.Date(2027, 1, 1, 7, 8, 0, 0, time.UTC),
+			ReplyToID: replyToID, ReplyToUsername: m.Username, ReplyToSnippet: m.Body,
+		})
+		b.states[channel] = st
+		return nil
+	}
+	return errors.New("message not found")
+}

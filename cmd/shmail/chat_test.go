@@ -302,3 +302,35 @@ func TestChatBackendOlderPages(t *testing.T) {
 		t.Fatalf("ChatOlder = len %d hasMore %v err %v", len(older), hasMore, err)
 	}
 }
+
+func TestChatBackendReply(t *testing.T) {
+	_, st, b := newOutboundBackend(t, nil, "")
+	if _, err := b.ChatChannels(); err != nil {
+		t.Fatalf("ChatChannels: %v", err)
+	}
+	if err := b.ChatSend("#general", "msg", "original"); err != nil {
+		t.Fatalf("ChatSend: %v", err)
+	}
+	state, err := b.ChatState("#general")
+	if err != nil || len(state.Messages) == 0 {
+		t.Fatalf("ChatState = %+v, %v", state, err)
+	}
+	target := state.Messages[len(state.Messages)-1]
+	if err := b.ChatReply("#general", target.ID, "reply body"); err != nil {
+		t.Fatalf("ChatReply: %v", err)
+	}
+	state, _ = b.ChatState("#general")
+	last := state.Messages[len(state.Messages)-1]
+	if last.Body != "reply body" || last.ReplyToID != target.ID || last.ReplyToSnippet != "original" {
+		t.Fatalf("reply message = %+v", last)
+	}
+	exp, err := b.ChatExport("#general")
+	if err != nil {
+		t.Fatalf("ChatExport: %v", err)
+	}
+	text := tui.FormatChatExport(exp)
+	if !strings.Contains(text, "↳ reply to "+b.user.Username+": original") {
+		t.Fatalf("export missing reply quote:\n%s", text)
+	}
+	_ = st
+}

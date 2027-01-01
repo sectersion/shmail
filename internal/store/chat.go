@@ -100,15 +100,18 @@ type ChatMember struct {
 
 // ChatMessage is one channel message (or system event).
 type ChatMessage struct {
-	ID        int64
-	ChannelID int64
-	UserID    int64
-	Username  string
-	Kind      string // "msg", "me", or "system"
-	Body      string
-	CreatedAt time.Time
-	EditedAt  time.Time
-	DeletedAt time.Time
+	ID              int64
+	ChannelID       int64
+	UserID          int64
+	Username        string
+	Kind            string // "msg", "me", or "system"
+	Body            string
+	CreatedAt       time.Time
+	EditedAt        time.Time
+	DeletedAt       time.Time
+	ReplyToID       int64
+	ReplyToUsername string
+	ReplyToSnippet  string
 }
 
 // ChatChannelState is the full state of a channel for a member.
@@ -675,8 +678,11 @@ func (s *Store) ChatChannelState(userID int64, rawName string) (ChatChannelState
 	state.Channel.MemberCount = len(state.Members)
 
 	msgRows, err := s.db.Query(
-		`SELECT m.id, m.channel_id, m.user_id, u.username, m.kind, m.body, m.created_at, m.edited_at, m.deleted_at
+		`SELECT m.id, m.channel_id, m.user_id, u.username, m.kind, m.body, m.created_at, m.edited_at, m.deleted_at,
+		        m.reply_to_id, COALESCE(ru.username, ''), COALESCE(rm.body, '')
 		 FROM chat_messages m JOIN users u ON u.id = m.user_id
+		 LEFT JOIN chat_messages rm ON rm.id = m.reply_to_id
+		 LEFT JOIN users ru ON ru.id = rm.user_id
 		 WHERE m.channel_id = ? ORDER BY m.id DESC LIMIT 101`,
 		ch.ID,
 	)
@@ -688,8 +694,9 @@ func (s *Store) ChatChannelState(userID int64, rawName string) (ChatChannelState
 			m               ChatMessage
 			created, edited int64
 			deleted         int64
+			replyTo         int64
 		)
-		if err := msgRows.Scan(&m.ID, &m.ChannelID, &m.UserID, &m.Username, &m.Kind, &m.Body, &created, &edited, &deleted); err != nil {
+		if err := msgRows.Scan(&m.ID, &m.ChannelID, &m.UserID, &m.Username, &m.Kind, &m.Body, &created, &edited, &deleted, &replyTo, &m.ReplyToUsername, &m.ReplyToSnippet); err != nil {
 			_ = msgRows.Close()
 			return ChatChannelState{}, fmt.Errorf("scan chat message: %w", err)
 		}
@@ -700,6 +707,7 @@ func (s *Store) ChatChannelState(userID int64, rawName string) (ChatChannelState
 		if deleted > 0 {
 			m.DeletedAt = fromUnix(deleted)
 		}
+		m.ReplyToID = replyTo
 		state.Messages = append(state.Messages, m)
 	}
 	if err := msgRows.Err(); err != nil {
@@ -794,7 +802,22 @@ func (s *Store) MarkChatRead(userID int64, rawName string, lastID int64) error {
 
 // PostChatMessage stores a channel message after enforcing membership and
 // moderated mode (+m).
+// PostChatMessage stores a channel message after enforcing membership,
+// moderated mode (+m), rate limits, and duplicate suppression.
 func (s *Store) PostChatMessage(userID int64, rawName, kind, body string, now time.Time) (ChatMessage, error) {
+	return s.postChatMessage(userID, rawName, kind, body, 0, now)
+}
+
+// PostChatReply stores a message that quotes an earlier message in the same
+// channel or DM.
+func (s *Store) PostChatReply(userID int64, rawName, kind, body string, replyToID int64, now time.Time) (ChatMessage, error) {
+	if replyToID <= 0 {
+		return ChatMessage{}, errors.New("reply target is required")
+	}
+	return s.postChatMessage(userID, rawName, kind, body, replyToID, now)
+}
+
+func (s *Store) postChatMessage(userID int64, rawName, kind, body string, replyToID int64, now time.Time) (ChatMessage, error) {
 	if kind != "me" {
 		kind = "msg"
 	}
@@ -834,13 +857,37 @@ func (s *Store) PostChatMessage(userID int64, rawName, kind, body string, now ti
 	if err := checkChatPostLimits(tx, userID, ch.ID, body, now); err != nil {
 		return ChatMessage{}, err
 	}
+	var replyUsername, replySnippet string
+	if replyToID > 0 {
+		var (
+			replyChannel int64
+			replyDeleted int64
+		)
+		err := tx.QueryRow(
+			`SELECT m.channel_id, u.username, m.body, m.deleted_at
+			 FROM chat_messages m JOIN users u ON u.id = m.user_id WHERE m.id = ?`,
+			replyToID,
+		).Scan(&replyChannel, &replyUsername, &replySnippet, &replyDeleted)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ChatMessage{}, ErrChatMessageNotFound
+		}
+		if err != nil {
+			return ChatMessage{}, fmt.Errorf("lookup reply target: %w", err)
+		}
+		if replyChannel != ch.ID {
+			return ChatMessage{}, errors.New("reply target is in another channel")
+		}
+		if replyDeleted > 0 {
+			return ChatMessage{}, errors.New("can't reply to a deleted message")
+		}
+	}
 	username, err := chatUsername(tx, userID)
 	if err != nil {
 		return ChatMessage{}, err
 	}
 	res, err := tx.Exec(
-		`INSERT INTO chat_messages (channel_id, user_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?)`,
-		ch.ID, userID, kind, body, now.Unix(),
+		`INSERT INTO chat_messages (channel_id, user_id, kind, body, created_at, reply_to_id) VALUES (?, ?, ?, ?, ?, ?)`,
+		ch.ID, userID, kind, body, now.Unix(), replyToID,
 	)
 	if err != nil {
 		return ChatMessage{}, fmt.Errorf("insert chat message: %w", err)
@@ -859,7 +906,10 @@ func (s *Store) PostChatMessage(userID int64, rawName, kind, body string, now ti
 	if err := tx.Commit(); err != nil {
 		return ChatMessage{}, fmt.Errorf("commit post chat: %w", err)
 	}
-	return ChatMessage{ID: id, ChannelID: ch.ID, UserID: userID, Username: username, Kind: kind, Body: body, CreatedAt: fromUnix(now.Unix())}, nil
+	return ChatMessage{
+		ID: id, ChannelID: ch.ID, UserID: userID, Username: username, Kind: kind, Body: body,
+		CreatedAt: fromUnix(now.Unix()), ReplyToID: replyToID, ReplyToUsername: replyUsername, ReplyToSnippet: replySnippet,
+	}, nil
 }
 
 // SetChatTopic changes a channel topic. With +t, halfops and above may set it.
@@ -1448,8 +1498,11 @@ func (s *Store) ExportChatChannel(userID int64, rawName string) (ChatChannel, []
 		return ChatChannel{}, nil, err
 	}
 	rows, err := s.db.Query(
-		`SELECT m.id, m.channel_id, m.user_id, u.username, m.kind, m.body, m.created_at, m.edited_at, m.deleted_at
+		`SELECT m.id, m.channel_id, m.user_id, u.username, m.kind, m.body, m.created_at, m.edited_at, m.deleted_at,
+		        m.reply_to_id, COALESCE(ru.username, ''), COALESCE(rm.body, '')
 		 FROM chat_messages m JOIN users u ON u.id = m.user_id
+		 LEFT JOIN chat_messages rm ON rm.id = m.reply_to_id
+		 LEFT JOIN users ru ON ru.id = rm.user_id
 		 WHERE m.channel_id = ? ORDER BY m.id ASC`,
 		ch.ID,
 	)
@@ -1463,8 +1516,9 @@ func (s *Store) ExportChatChannel(userID int64, rawName string) (ChatChannel, []
 			m               ChatMessage
 			created, edited int64
 			deleted         int64
+			replyTo         int64
 		)
-		if err := rows.Scan(&m.ID, &m.ChannelID, &m.UserID, &m.Username, &m.Kind, &m.Body, &created, &edited, &deleted); err != nil {
+		if err := rows.Scan(&m.ID, &m.ChannelID, &m.UserID, &m.Username, &m.Kind, &m.Body, &created, &edited, &deleted, &replyTo, &m.ReplyToUsername, &m.ReplyToSnippet); err != nil {
 			return ChatChannel{}, nil, fmt.Errorf("scan chat export message: %w", err)
 		}
 		m.CreatedAt = fromUnix(created)
@@ -1474,6 +1528,7 @@ func (s *Store) ExportChatChannel(userID int64, rawName string) (ChatChannel, []
 		if deleted > 0 {
 			m.DeletedAt = fromUnix(deleted)
 		}
+		m.ReplyToID = replyTo
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -1738,8 +1793,11 @@ func (s *Store) ChatMessagesBefore(userID int64, rawName string, beforeID int64,
 		limit = 200
 	}
 	rows, err := s.db.Query(
-		`SELECT m.id, m.channel_id, m.user_id, u.username, m.kind, m.body, m.created_at, m.edited_at, m.deleted_at
+		`SELECT m.id, m.channel_id, m.user_id, u.username, m.kind, m.body, m.created_at, m.edited_at, m.deleted_at,
+		        m.reply_to_id, COALESCE(ru.username, ''), COALESCE(rm.body, '')
 		 FROM chat_messages m JOIN users u ON u.id = m.user_id
+		 LEFT JOIN chat_messages rm ON rm.id = m.reply_to_id
+		 LEFT JOIN users ru ON ru.id = rm.user_id
 		 WHERE m.channel_id = ? AND m.id < ? ORDER BY m.id DESC LIMIT ?`,
 		ch.ID, beforeID, limit+1,
 	)
@@ -1753,8 +1811,9 @@ func (s *Store) ChatMessagesBefore(userID int64, rawName string, beforeID int64,
 			m               ChatMessage
 			created, edited int64
 			deleted         int64
+			replyTo         int64
 		)
-		if err := rows.Scan(&m.ID, &m.ChannelID, &m.UserID, &m.Username, &m.Kind, &m.Body, &created, &edited, &deleted); err != nil {
+		if err := rows.Scan(&m.ID, &m.ChannelID, &m.UserID, &m.Username, &m.Kind, &m.Body, &created, &edited, &deleted, &replyTo, &m.ReplyToUsername, &m.ReplyToSnippet); err != nil {
 			return nil, false, fmt.Errorf("scan older chat message: %w", err)
 		}
 		m.CreatedAt = fromUnix(created)
@@ -1764,6 +1823,7 @@ func (s *Store) ChatMessagesBefore(userID int64, rawName string, beforeID int64,
 		if deleted > 0 {
 			m.DeletedAt = fromUnix(deleted)
 		}
+		m.ReplyToID = replyTo
 		out = append(out, m)
 	}
 	if err := rows.Err(); err != nil {

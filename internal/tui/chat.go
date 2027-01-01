@@ -47,13 +47,16 @@ type ChatMember struct {
 
 // ChatMessage is one message in the active channel buffer.
 type ChatMessage struct {
-	ID        int64
-	Username  string
-	Kind      string // "msg", "me", or "system"
-	Body      string
-	CreatedAt time.Time
-	EditedAt  time.Time
-	DeletedAt time.Time
+	ID              int64
+	Username        string
+	Kind            string // "msg", "me", or "system"
+	Body            string
+	CreatedAt       time.Time
+	EditedAt        time.Time
+	DeletedAt       time.Time
+	ReplyToID       int64
+	ReplyToUsername string
+	ReplyToSnippet  string
 }
 
 // ChatDirectoryEntry is one channel in the public channel directory.
@@ -95,6 +98,17 @@ func FormatChatExport(exp ChatExport) string {
 	b.WriteString("\n")
 	for _, msg := range exp.Messages {
 		ts := msg.CreatedAt.UTC().Format(time.RFC3339)
+		if msg.Kind != "system" && msg.ReplyToID > 0 {
+			name := msg.ReplyToUsername
+			if name == "" {
+				name = "message"
+			}
+			snippet := strings.Join(strings.Fields(msg.ReplyToSnippet), " ")
+			if snippet == "" {
+				snippet = "[deleted]"
+			}
+			b.WriteString("  ↳ reply to " + name + ": " + snippet + "\n")
+		}
 		switch msg.Kind {
 		case "system":
 			body := strings.TrimPrefix(strings.TrimSpace(msg.Body), "* ")
@@ -157,6 +171,7 @@ type ChatBackend interface {
 	ChatEdit(messageID int64, body string) error
 	ChatDelete(messageID int64) error
 	ChatOlder(channel string, beforeID int64) ([]ChatMessage, bool, error)
+	ChatReply(channel string, replyToID int64, body string) error
 }
 
 type chatState struct {
@@ -873,7 +888,7 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 		return m, m.closeChat()
 	}
 	if cmd == "/help" {
-		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /who [#channel] · /whois <nick> · /query <nick> · /msg <nick> <text> · /edit <id> <text> · /delete <id> · /more · /info · /search <query> · /export [#channel] · /quit")
+		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /who [#channel] · /whois <nick> · /query <nick> · /msg <nick> <text> · /edit <id> <text> · /delete <id> · /reply <id> <text> · /more · /info · /search <query> · /export [#channel] · /quit")
 		return m, nil
 	}
 	if cmd == "/search" {
@@ -961,6 +976,22 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 	switch cmd {
 	case "/part":
 		return m, m.chatPartCmd(m.chat.active)
+	case "/reply":
+		if len(fields) < 3 {
+			m.chat.err = "usage: /reply <message-id> <text>"
+			return m, nil
+		}
+		id, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil {
+			m.chat.err = "usage: /reply <message-id> <text>"
+			return m, nil
+		}
+		text := strings.TrimSpace(strings.Join(fields[2:], " "))
+		if text == "" {
+			m.chat.err = "usage: /reply <message-id> <text>"
+			return m, nil
+		}
+		return m, m.chatActionCmd(m.chat.active, func(b ChatBackend) error { return b.ChatReply(m.chat.active, id, text) })
 	case "/more":
 		if len(m.chat.state.Messages) == 0 || !m.chat.state.HasMore {
 			m.chatNotice("no older messages")
@@ -1158,6 +1189,18 @@ func (m Model) chatMessagesView(width int) string {
 	}
 	var lines []string
 	for _, msg := range m.chat.state.Messages {
+		if msg.Kind != "system" && msg.ReplyToID > 0 {
+			name := msg.ReplyToUsername
+			if name == "" {
+				name = "message"
+			}
+			snippet := strings.Join(strings.Fields(msg.ReplyToSnippet), " ")
+			if snippet == "" {
+				snippet = "[deleted]"
+			}
+			quote := fmt.Sprintf("  ↳ %s: %s", name, snippet)
+			lines = append(lines, st.Faint.Width(width).Render(ansi.Truncate(quote, width, "…")))
+		}
 		switch msg.Kind {
 		case "system":
 			body := strings.TrimPrefix(strings.TrimSpace(msg.Body), "* ")

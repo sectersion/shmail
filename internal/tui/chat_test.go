@@ -163,6 +163,18 @@ func (f *fakeChatBackend) ChatOlder(channel string, beforeID int64) ([]ChatMessa
 	return f.older, f.olderMore, nil
 }
 
+func (f *fakeChatBackend) ChatReply(channel string, replyToID int64, body string) error {
+	f.note(fmt.Sprintf("reply %s %d %s", channel, replyToID, body))
+	if f.err != nil {
+		return f.err
+	}
+	f.state.Messages = append(f.state.Messages, ChatMessage{
+		ID: 999, Username: "oliver", Kind: "msg", Body: body,
+		ReplyToID: replyToID, ReplyToUsername: "maya", ReplyToSnippet: "hello from chat",
+	})
+	return nil
+}
+
 func (f *fakeChatBackend) ChatDelete(messageID int64) error {
 	f.note(fmt.Sprintf("delete %d", messageID))
 	if f.err != nil {
@@ -637,5 +649,24 @@ func TestChatHistoryPaginationUI(t *testing.T) {
 	}
 	if len(m.chat.state.Messages) != 4 || m.chat.state.HasMore {
 		t.Fatalf("state after final page = len %d hasMore %v", len(m.chat.state.Messages), m.chat.state.HasMore)
+	}
+}
+
+func TestChatReplyCommandAndQuoteRendering(t *testing.T) {
+	m, fake := newChatTestModel(t)
+	m, cmd := press(t, m, ":", "i", "r", "c", "enter")
+	m = settleCmd(t, m, cmd)
+
+	m.chat.input.SetValue("/reply 2 quoted reply")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "reply #general 2 quoted reply") {
+		t.Fatalf("calls = %v", fake.calls)
+	}
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"↳ maya: hello from chat", "quoted reply"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("reply view missing %q:\n%s", want, view)
+		}
 	}
 }
