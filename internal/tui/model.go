@@ -126,6 +126,8 @@ type Model struct {
 	inviteExpires       time.Time
 	inviteSeq           int
 	rawText             string
+	rawPretty           bool
+	rawScroll           int
 	contacts            []Contact
 	draftSeq            int
 	drafts              []DraftInfo
@@ -786,7 +788,9 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.updateDraftHistoryKey(msg)
 	case modalRules:
 		return m.updateRulesKey(msg)
-	case modalHelp, modalKeys, modalInvite, modalRaw, modalContacts:
+	case modalRaw:
+		return m.updateRawKey(msg)
+	case modalHelp, modalKeys, modalInvite, modalContacts:
 		if k == "esc" || k == "?" || k == "q" || k == "enter" {
 			m.modal = modalNone
 		}

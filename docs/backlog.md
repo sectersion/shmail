@@ -44,7 +44,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 - [x] **Rules management modal** — 1.5–2 h. View/add/remove allow/block entries without remembering commands; validation; tests.
 - [x] **Spam quarantine review** — 2–3 h. Digest/list of spam, release/delete, train ham/spam from TUI; tests.
 - [x] **Mbox import** — 3–4 h. `ssh ... "import"` reads mbox from stdin, parses headers/body, dedupes by Message-ID, threads, sanitizes; fixture tests.
-- [ ] **Message raw/copy polish** — 45 min. Toggle raw/pretty, copy-friendly headers, width-safe rendering.
+- [x] **Message raw/copy polish** — 45 min. Toggle raw/pretty, copy-friendly headers, width-safe rendering.
 - [x] **Account sessions/devices** — 2–3 h. `:sessions` lists active SSH sessions and recent key usage; revoke/refresh semantics where possible; tests.
 - [x] **Activity filters/search** — 1 h. Filter `:activity` by event type/date/query; tests.
 - [x] **Terminal notifications** — 1 h. Bell/title unread counts for mail/mentions; opt-out setting in `:settings`.

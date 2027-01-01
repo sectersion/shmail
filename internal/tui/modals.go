@@ -537,6 +537,8 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 			raw = rawMessage(t, last)
 		}
 		m.rawText = raw
+		m.rawPretty = false
+		m.rawScroll = 0
 		m.modal = modalRaw
 		return m, nil
 	case "read-all":
@@ -847,8 +849,44 @@ func rawMessage(t Thread, msg Message) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-func (m Model) rawModalView() string {
+func wrapRawLine(line string, width int, style lipgloss.Style) []string {
+	if width < 1 {
+		width = 1
+	}
+	if line == "" {
+		return []string{""}
+	}
+	return strings.Split(lipgloss.NewStyle().Width(width).Render(style.Render(line)), "\n")
+}
+
+func (m Model) rawDisplayLines(width int, pretty bool) []string {
 	st := m.styles
+	rawLines := strings.Split(m.rawText, "\n")
+	out := make([]string, 0, len(rawLines))
+	inHeaders := pretty
+	for _, line := range rawLines {
+		if !pretty {
+			out = append(out, wrapRawLine(line, width, st.Body)...)
+			continue
+		}
+		if inHeaders && strings.TrimSpace(line) == "" {
+			inHeaders = false
+			out = append(out, "")
+			continue
+		}
+		if inHeaders {
+			if key, value, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(key) != "" {
+				styled := st.FieldLabelOn.Render(strings.TrimSpace(key)+":") + st.Body.Render(" "+strings.TrimSpace(value))
+				out = append(out, strings.Split(lipgloss.NewStyle().Width(width).Render(styled), "\n")...)
+				continue
+			}
+		}
+		out = append(out, wrapRawLine(line, width, st.Body)...)
+	}
+	return out
+}
+
+func (m Model) rawViewport() (int, int, []string) {
 	w := 88
 	if m.width-6 < w {
 		w = m.width - 6
@@ -856,24 +894,92 @@ func (m Model) rawModalView() string {
 	if w < 30 {
 		w = 30
 	}
-	inner := w - 6
 	maxLines := m.height - 10
 	if maxLines < 6 {
 		maxLines = 6
 	}
-	lines := strings.Split(m.rawText, "\n")
-	if len(lines) > maxLines {
-		lines = append(lines[:maxLines-1], "…")
+	return w, maxLines, m.rawDisplayLines(w-6, m.rawPretty)
+}
+
+func (m Model) updateRawKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	k := msg.String()
+	switch k {
+	case "esc", "q", "enter", "?":
+		m.modal = modalNone
+		m.rawPretty = false
+		m.rawScroll = 0
+		return m, nil
+	case "p":
+		m.rawPretty = !m.rawPretty
+		m.rawScroll = 0
+		return m, nil
+	}
+	_, maxLines, lines := m.rawViewport()
+	maxScroll := len(lines) - maxLines
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	switch k {
+	case "up", "k":
+		if m.rawScroll > 0 {
+			m.rawScroll--
+		}
+	case "down", "j":
+		if m.rawScroll < maxScroll {
+			m.rawScroll++
+		}
+	case "pgup":
+		m.rawScroll -= maxLines
+	case "pgdown":
+		m.rawScroll += maxLines
+	case "g", "home":
+		m.rawScroll = 0
+	case "G", "end":
+		m.rawScroll = maxScroll
+	}
+	if m.rawScroll < 0 {
+		m.rawScroll = 0
+	}
+	if m.rawScroll > maxScroll {
+		m.rawScroll = maxScroll
+	}
+	return m, nil
+}
+
+func (m Model) rawModalView() string {
+	st := m.styles
+	w, maxLines, lines := m.rawViewport()
+	start := m.rawScroll
+	maxScroll := len(lines) - maxLines
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if start < 0 {
+		start = 0
+	}
+	if start > maxScroll {
+		start = maxScroll
+	}
+	end := start + maxLines
+	if end > len(lines) {
+		end = len(lines)
 	}
 	var b strings.Builder
 	b.WriteString(st.ModalTitle.Render("Raw message"))
-	b.WriteString("\n\n")
-	for _, line := range lines {
-		b.WriteString(st.Body.Render(ansi.Truncate(line, inner, "…")))
-		b.WriteString("\n")
+	mode := "raw"
+	if m.rawPretty {
+		mode = "pretty headers"
+	}
+	b.WriteString("  " + st.Dim.Render("· "+mode) + "\n\n")
+	for _, line := range lines[start:end] {
+		b.WriteString(line + "\n")
 	}
 	b.WriteString("\n")
-	b.WriteString(st.ModalHint.Render("esc close"))
+	hint := "↑/↓ scroll · p pretty/raw · esc close"
+	if len(lines) > maxLines {
+		hint = fmt.Sprintf("%d–%d of %d · %s", start+1, end, len(lines), hint)
+	}
+	b.WriteString(st.ModalHint.Render(hint))
 	return st.ModalBox.Width(w).Render(b.String())
 }
 
