@@ -71,6 +71,56 @@ func TestChatBackendModesAndPermissions(t *testing.T) {
 	}
 }
 
+func TestChatBackendRevokeInvite(t *testing.T) {
+	_, st, b := newOutboundBackend(t, nil, "")
+	if _, err := b.ChatChannels(); err != nil {
+		t.Fatalf("ChatChannels: %v", err)
+	}
+	now := time.Now()
+	maya, err := st.CreateUser("maya", false, now)
+	if err != nil {
+		t.Fatalf("CreateUser maya: %v", err)
+	}
+	mayaBackend := inboxBackend{st: st, user: maya, cfg: b.cfg}
+	if _, err := mayaBackend.ChatJoin("#general", ""); err != nil {
+		t.Fatalf("maya join: %v", err)
+	}
+	arjun, err := st.CreateUser("arjun", false, now)
+	if err != nil {
+		t.Fatalf("CreateUser arjun: %v", err)
+	}
+	arjunBackend := inboxBackend{st: st, user: arjun, cfg: b.cfg}
+	if err := b.ChatSetMode("#general", "+i"); err != nil {
+		t.Fatalf("set +i: %v", err)
+	}
+	if err := b.ChatInvite("#general", "nobody"); err == nil || !strings.Contains(err.Error(), "registered") {
+		t.Fatalf("invite unknown = %v, want registered error", err)
+	}
+	if err := b.ChatInvite("#general", "arjun"); err != nil {
+		t.Fatalf("invite arjun: %v", err)
+	}
+	state, err := b.ChatState("#general")
+	if err != nil || len(state.Invites) != 1 || state.Invites[0] != "arjun" {
+		t.Fatalf("state invites = %+v, %v", state.Invites, err)
+	}
+	if err := mayaBackend.ChatRevokeInvite("#general", "arjun"); err == nil || !strings.Contains(err.Error(), "permission") {
+		t.Fatalf("non-op revoke = %v, want permission error", err)
+	}
+	if err := b.ChatRevokeInvite("#general", "arjun"); err != nil {
+		t.Fatalf("owner revoke: %v", err)
+	}
+	state, err = b.ChatState("#general")
+	if err != nil || len(state.Invites) != 0 {
+		t.Fatalf("invites after revoke = %+v, %v", state.Invites, err)
+	}
+	if _, err := arjunBackend.ChatJoin("#general", ""); err == nil || !strings.Contains(err.Error(), "invite-only") {
+		t.Fatalf("revoked join = %v, want invite-only", err)
+	}
+	if err := b.ChatRevokeInvite("#general", "arjun"); err == nil || !strings.Contains(err.Error(), "no pending invite") {
+		t.Fatalf("second revoke = %v, want no pending invite", err)
+	}
+}
+
 func TestChatBackendPresenceMarkers(t *testing.T) {
 	_, st, b := newOutboundBackend(t, nil, "")
 	now := time.Date(2027, 1, 1, 6, 0, 0, 0, time.UTC)

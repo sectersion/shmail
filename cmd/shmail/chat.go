@@ -165,6 +165,10 @@ func (b inboxBackend) ChatInvite(name, target string) error {
 	return chatFriendlyErr(b.st.InviteChatUser(b.user.ID, name, target, time.Now()))
 }
 
+func (b inboxBackend) ChatRevokeInvite(name, target string) error {
+	return chatFriendlyErr(b.st.RevokeChatInvite(b.user.ID, name, target, time.Now()))
+}
+
 func (b inboxBackend) ChatSearch(query string) ([]tui.ChatSearchHit, error) {
 	b.TouchPresence()
 	hits, err := b.st.SearchChatMessages(b.user.ID, query)
@@ -362,6 +366,8 @@ func chatFriendlyErr(err error) error {
 		return errors.New("slow down — too many chat messages in a minute")
 	case errors.Is(err, store.ErrChatDuplicate):
 		return errors.New("duplicate message suppressed — wait a moment or say something new")
+	case errors.Is(err, store.ErrChatInviteNotFound):
+		return errors.New("no pending invite for that user")
 	default:
 		return err
 	}

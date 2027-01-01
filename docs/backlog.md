@@ -28,7 +28,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 - [x] **Chat history pagination** — 1 h. Load older than last 100 on scroll; stable cursor by message id; tests.
 - [x] **Chat reply/quote references** — 1 h. `/reply <id> <text>` or selecting a message; render quoted snippet; store reply-to message id.
 - [x] **Chat formatting and timestamps** — 45 min. Toggle timestamps, link styling, code spans, `/me` polish; tests.
-- [ ] **Chat moderation modal** — 1 h. Visual ban/invite lists, `/unban`, `/invite` management, mode help in `/help`.
+- [x] **Chat moderation modal** — 1 h. Visual ban/invite lists, `/unban`, `/invite` management, mode help in `/help`. Shipped: `/info` modal selects bans/invites with `j`/`k` and removes with `x`, `/uninvite <nick>` revokes pending invites (op+), and `/help` lists mode and rank help.
 - [x] **Chat over SSH command mode** — 1.5 h. `ssh ... "chat list"`, `"chat send #general hi"`, `"chat log #general"`, `"chat who #general"` with plain/JSON output.
 - [x] **Chat presence/away/idle** — 1 h. `/away [message]`, idle time from session registry, `/who` shows away; tests.
 - [x] **Chat notifications** — 45 min. Terminal bell/title unread count for mentions/DMs; no duplicate bell on poll.

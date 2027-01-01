@@ -77,7 +77,7 @@ Core tables:
 
 ## Chat flow
 
-Chat lives entirely in SQLite and the TUI; there is no IRC protocol or external server. Channels are `#name` rows with modes; DMs are channel rows of kind `dm` keyed by an ordered user pair. Membership rows carry IRC-style ranks (founder/admin/op/halfop/voice/member). Channel modes cover moderation, topic lock, no-external, invite-only, key, and ban masks. Messages support replies, edits, deletes, and an append-only audit log; edits/deletes retain history in `chat_message_audit`. Chat search uses `chat_message_fts` with snippets. Chat send enforces rank/mode rules, rate limits, and duplicate suppression. `chat list|send|log|who|export` exposes the same store from command mode.
+Chat lives entirely in SQLite and the TUI; there is no IRC protocol or external server. Channels are `#name` rows with modes; DMs are channel rows of kind `dm` keyed by an ordered user pair. Membership rows carry IRC-style ranks (founder/admin/op/halfop/voice/member). Channel modes cover moderation, topic lock, no-external, invite-only, key, and ban masks. Messages support replies, edits, deletes, and an append-only audit log; edits/deletes retain history in `chat_message_audit`. Chat search uses `chat_message_fts` with snippets. Chat send enforces rank/mode rules, rate limits, and duplicate suppression. Ops and above manage bans and revoke pending invites (`/ban`, `/unban`, `/uninvite`, or the interactive `/info` moderation modal). `chat list|send|log|who|export` exposes the same store from command mode.
 
 ## Search
 

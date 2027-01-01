@@ -40,6 +40,7 @@ var (
 	ErrChatMessageNotFound = errors.New("chat: message not found")
 	ErrChatRateLimited     = errors.New("chat: rate limited")
 	ErrChatDuplicate       = errors.New("chat: duplicate message")
+	ErrChatInviteNotFound  = errors.New("chat: invite not found")
 )
 
 // ChatChannel is a channel row plus per-viewer stats for the channel list.
@@ -1278,6 +1279,57 @@ func (s *Store) InviteChatUser(userID int64, rawName, targetUsername string, now
 		return err
 	}
 	if err := insertChatSystemMessage(tx, ch.ID, userID, "* "+actorName+" invited "+targetName, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// RevokeChatInvite removes a pending invite for a +i channel. Requires op or
+// above, matching ban management.
+func (s *Store) RevokeChatInvite(userID int64, rawName, targetUsername string, now time.Time) error {
+	if isDMName(rawName) {
+		return errors.New("invites aren't available in direct messages")
+	}
+	name, err := NormalizeChatChannelName(rawName)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin revoke chat invite: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	ch, err := chatChannelByName(tx, name)
+	if err != nil {
+		return err
+	}
+	rank, err := chatMemberRank(tx, ch.ID, userID)
+	if err != nil {
+		return err
+	}
+	if rank < ChatRankOp {
+		return ErrChatPrivileges
+	}
+	targetID, targetName, err := chatUserByName(tx, targetUsername)
+	if err != nil {
+		return err
+	}
+	res, err := tx.Exec(`DELETE FROM chat_invites WHERE channel_id = ? AND user_id = ?`, ch.ID, targetID)
+	if err != nil {
+		return fmt.Errorf("revoke chat invite: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("revoke chat invite: %w", err)
+	}
+	if n == 0 {
+		return ErrChatInviteNotFound
+	}
+	actorName, err := chatUsername(tx, userID)
+	if err != nil {
+		return err
+	}
+	if err := insertChatSystemMessage(tx, ch.ID, userID, "* "+actorName+" revoked invite for "+targetName, now); err != nil {
 		return err
 	}
 	return tx.Commit()

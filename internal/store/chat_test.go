@@ -158,6 +158,53 @@ func TestChatJoinPostModesAndRanks(t *testing.T) {
 	}
 }
 
+func TestChatRevokeInvite(t *testing.T) {
+	s := openTestStore(t)
+	now := time.Unix(1700000000, 0).UTC()
+	oliver := insertUser(t, s.DB(), "oliver", true)
+	maya := insertUser(t, s.DB(), "maya", false)
+	arjun := insertUser(t, s.DB(), "arjun", false)
+
+	if _, err := s.JoinChatChannel(oliver, "#secret", "", now); err != nil {
+		t.Fatalf("oliver join: %v", err)
+	}
+	if _, err := s.JoinChatChannel(maya, "#secret", "", now.Add(time.Second)); err != nil {
+		t.Fatalf("maya join: %v", err)
+	}
+	if err := s.SetChatFlag(oliver, "#secret", "i", true, now.Add(2*time.Second)); err != nil {
+		t.Fatalf("set +i: %v", err)
+	}
+	if err := s.InviteChatUser(maya, "#secret", "arjun", now.Add(3*time.Second)); err != nil {
+		t.Fatalf("maya invite: %v", err)
+	}
+	if err := s.RevokeChatInvite(maya, "#secret", "arjun", now.Add(4*time.Second)); !errors.Is(err, ErrChatPrivileges) {
+		t.Fatalf("member revoke = %v, want ErrChatPrivileges", err)
+	}
+	if err := s.RevokeChatInvite(oliver, "#secret", "nobody", now.Add(5*time.Second)); !errors.Is(err, ErrChatUserNotFound) {
+		t.Fatalf("unknown user revoke = %v, want ErrChatUserNotFound", err)
+	}
+	if err := s.RevokeChatInvite(oliver, "#secret", "arjun", now.Add(6*time.Second)); err != nil {
+		t.Fatalf("op revoke: %v", err)
+	}
+	state, err := s.ChatChannelState(oliver, "#secret")
+	if err != nil {
+		t.Fatalf("state after revoke: %v", err)
+	}
+	if len(state.Invites) != 0 {
+		t.Fatalf("invites after revoke = %v", state.Invites)
+	}
+	if _, err := s.JoinChatChannel(arjun, "#secret", "", now.Add(7*time.Second)); !errors.Is(err, ErrChatInviteOnly) {
+		t.Fatalf("revoked join = %v, want ErrChatInviteOnly", err)
+	}
+	if err := s.RevokeChatInvite(oliver, "#secret", "arjun", now.Add(8*time.Second)); !errors.Is(err, ErrChatInviteNotFound) {
+		t.Fatalf("second revoke = %v, want ErrChatInviteNotFound", err)
+	}
+	last := state.Messages[len(state.Messages)-1]
+	if last.Kind != "system" || !strings.Contains(last.Body, "oliver revoked invite for arjun") {
+		t.Fatalf("revoke system message = %+v", last)
+	}
+}
+
 func TestChatListTracksUnreadMentions(t *testing.T) {
 	s := openTestStore(t)
 	now := time.Unix(1700000000, 0).UTC()

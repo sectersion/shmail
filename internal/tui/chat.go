@@ -164,6 +164,7 @@ type ChatBackend interface {
 	ChatSetMode(name, modes string) error
 	ChatKick(name, target, reason string) error
 	ChatInvite(name, target string) error
+	ChatRevokeInvite(name, target string) error
 	ChatSearch(query string) ([]ChatSearchHit, error)
 	ChatDirectory() ([]ChatDirectoryEntry, error)
 	ChatWho(channel string) ([]ChatMember, error)
@@ -192,11 +193,17 @@ type chatState struct {
 	directory      []ChatDirectoryEntry
 	directoryView  bool
 	infoOpen       bool
+	modIdx         int
 	pendingNotice  string
 	history        []string
 	histIdx        int
 	exportView     string
 	showTimestamps bool
+}
+
+type chatModEntry struct {
+	kind  string
+	value string
 }
 
 type chatChannelsMsg struct {
@@ -768,9 +775,41 @@ func (m Model) handleChatKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.quitSession()
 	}
 	if m.chat.infoOpen {
+		entries := m.chatModEntries()
+		if m.chat.modIdx >= len(entries) {
+			m.chat.modIdx = len(entries) - 1
+		}
+		if m.chat.modIdx < 0 {
+			m.chat.modIdx = 0
+		}
 		switch k {
 		case "esc", "q", "enter", "?":
 			m.chat.infoOpen = false
+			m.chat.modIdx = 0
+			m.chat.err = ""
+		case "up", "k":
+			if m.chat.modIdx > 0 {
+				m.chat.modIdx--
+			}
+		case "down", "j":
+			if m.chat.modIdx < len(entries)-1 {
+				m.chat.modIdx++
+			}
+		case "x", "d", "u":
+			if len(entries) == 0 {
+				m.chat.err = "no bans or invites to remove"
+				return m, nil
+			}
+			entry := entries[m.chat.modIdx]
+			channel := m.chat.active
+			if entry.kind == "ban" {
+				return m, m.chatActionCmd(channel, func(b ChatBackend) error {
+					return b.ChatSetMode(channel, "-b "+entry.value)
+				})
+			}
+			return m, m.chatActionCmd(channel, func(b ChatBackend) error {
+				return b.ChatRevokeInvite(channel, entry.value)
+			})
 		}
 		return m, nil
 	}
@@ -914,7 +953,8 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 		return m, m.closeChat()
 	}
 	if cmd == "/help" {
-		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /who [#channel] · /whois <nick> · /query <nick> · /msg <nick> <text> · /edit <id> <text> · /delete <id> · /reply <id> <text> · /away [message] · /timestamps [on|off] · /more · /info · /search <query> · /export [#channel] · /quit · ctrl+t toggles timestamps · `code` spans styled")
+		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /uninvite <nick> · /me <text> · /names · /list · /who [#channel] · /whois <nick> · /query <nick> · /msg <nick> <text> · /edit <id> <text> · /delete <id> · /reply <id> <text> · /away [message] · /timestamps [on|off] · /more · /info · /search <query> · /export [#channel] · /quit · ctrl+t toggles timestamps · `code` spans styled")
+		m.chatNotice("modes: +m moderated · +t topic lock · +n no external · +i invite-only · +k <key> · +b <mask> ban · ranks: ~ founder · & admin · @ op · % halfop · + voice")
 		return m, nil
 	}
 	if cmd == "/timestamps" || cmd == "/time" {
@@ -1070,6 +1110,8 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 		return m, m.chatActionCmd(m.chat.active, func(b ChatBackend) error { return b.ChatEdit(id, text) })
 	case "/info", "/members":
 		m.chat.infoOpen = true
+		m.chat.modIdx = 0
+		m.chat.err = ""
 		return m, m.chatStateCmd(m.chat.active)
 	case "/names":
 		var names []string
@@ -1148,6 +1190,15 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 		target := fields[1]
 		return m, m.chatActionCmd(m.chat.active, func(b ChatBackend) error {
 			return b.ChatInvite(m.chat.active, target)
+		})
+	case "/uninvite":
+		if len(fields) < 2 {
+			m.chat.err = "usage: /uninvite <nick>"
+			return m, nil
+		}
+		target := fields[1]
+		return m, m.chatActionCmd(m.chat.active, func(b ChatBackend) error {
+			return b.ChatRevokeInvite(m.chat.active, target)
 		})
 	case "/me":
 		text := strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
@@ -1513,6 +1564,17 @@ func (m Model) chatPaneView(width, height int) string {
 	return strings.Join(lines, "\n")
 }
 
+func (m Model) chatModEntries() []chatModEntry {
+	var out []chatModEntry
+	for _, mask := range m.chat.state.Bans {
+		out = append(out, chatModEntry{kind: "ban", value: mask})
+	}
+	for _, target := range m.chat.state.Invites {
+		out = append(out, chatModEntry{kind: "invite", value: target})
+	}
+	return out
+}
+
 func (m Model) chatInfoModalView() string {
 	st := m.styles
 	w := 68
@@ -1523,6 +1585,14 @@ func (m Model) chatInfoModalView() string {
 		w = 30
 	}
 	inner := w - 6
+	entries := m.chatModEntries()
+	sel := m.chat.modIdx
+	if sel >= len(entries) {
+		sel = len(entries) - 1
+	}
+	if sel < 0 {
+		sel = 0
+	}
 	var b strings.Builder
 	ch := m.chat.state.Channel
 	b.WriteString(st.ModalTitle.Render(ch.Name))
@@ -1535,6 +1605,8 @@ func (m Model) chatInfoModalView() string {
 		modes = "(none)"
 	}
 	b.WriteString(st.FieldLabelOn.Render("Modes") + "  " + st.PreviewBody.Render(modes) + "\n")
+	b.WriteString("  " + st.Dim.Render("+m moderated · +t topic lock · +n no external · +i invite-only") + "\n")
+	b.WriteString("  " + st.Dim.Render("+k <key> · +b <mask> · ranks ~ & @ % +") + "\n")
 	b.WriteString(st.FieldLabelOn.Render("Members") + "\n")
 	if len(m.chat.state.Members) == 0 {
 		b.WriteString("  " + st.Dim.Render("(none)") + "\n")
@@ -1542,20 +1614,36 @@ func (m Model) chatInfoModalView() string {
 	for _, mem := range m.chat.state.Members {
 		b.WriteString("  " + st.PreviewBody.Render(chatMemberLabel(mem)) + "\n")
 	}
+	row := func(idx int, text string) string {
+		if idx == sel && len(entries) > 0 {
+			return st.RowSelected.Render("› " + text)
+		}
+		return "  " + st.PreviewBody.Render(text)
+	}
+	idx := 0
 	b.WriteString(st.FieldLabelOn.Render("Bans") + "\n")
 	if len(m.chat.state.Bans) == 0 {
 		b.WriteString("  " + st.Dim.Render("(none)") + "\n")
 	} else {
-		b.WriteString("  " + st.PreviewBody.Render(strings.Join(m.chat.state.Bans, ", ")) + "\n")
+		for _, mask := range m.chat.state.Bans {
+			b.WriteString(row(idx, mask) + "\n")
+			idx++
+		}
 	}
 	b.WriteString(st.FieldLabelOn.Render("Invites") + "\n")
 	if len(m.chat.state.Invites) == 0 {
 		b.WriteString("  " + st.Dim.Render("(none)") + "\n")
 	} else {
-		b.WriteString("  " + st.PreviewBody.Render(strings.Join(m.chat.state.Invites, ", ")) + "\n")
+		for _, target := range m.chat.state.Invites {
+			b.WriteString(row(idx, target) + "\n")
+			idx++
+		}
+	}
+	if m.chat.err != "" {
+		b.WriteString("\n" + st.ErrorText.Render(ansi.Truncate(m.chat.err, inner, "…")))
 	}
 	b.WriteString("\n")
-	b.WriteString(st.ModalHint.Render("esc close"))
+	b.WriteString(st.ModalHint.Render("j/k select · x unban/revoke · esc close"))
 	return st.ModalBox.Width(w).Render(b.String())
 }
 

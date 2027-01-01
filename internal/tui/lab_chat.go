@@ -162,6 +162,20 @@ func (b *labChatBackend) ChatInvite(name, target string) error {
 	return nil
 }
 
+func (b *labChatBackend) ChatRevokeInvite(name, target string) error {
+	if st, ok := b.states[name]; ok {
+		out := st.Invites[:0]
+		for _, invite := range st.Invites {
+			if invite != target {
+				out = append(out, invite)
+			}
+		}
+		st.Invites = out
+		b.states[name] = st
+	}
+	return nil
+}
+
 func (b *labChatBackend) ChatSearch(query string) ([]ChatSearchHit, error) {
 	q := strings.ToLower(strings.TrimSpace(query))
 	var out []ChatSearchHit

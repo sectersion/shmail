@@ -101,6 +101,11 @@ func (f *fakeChatBackend) ChatInvite(name, target string) error {
 	return f.err
 }
 
+func (f *fakeChatBackend) ChatRevokeInvite(name, target string) error {
+	f.note("uninvite " + name + " " + target)
+	return f.err
+}
+
 func (f *fakeChatBackend) ChatSearch(query string) ([]ChatSearchHit, error) {
 	f.note("search " + query)
 	if f.err != nil {
@@ -516,6 +521,68 @@ func TestChatDirectoryWhoWhoisAndInfoModal(t *testing.T) {
 	m, _ = press(t, m, "esc")
 	if m.chat.infoOpen || m.screen != screenChat {
 		t.Fatalf("esc should close info modal: open=%v screen=%v", m.chat.infoOpen, m.screen)
+	}
+}
+
+func TestChatModerationModalAndUninvite(t *testing.T) {
+	m, fake := newChatTestModel(t)
+	m, cmd := press(t, m, ":", "i", "r", "c", "enter")
+	m = settleCmd(t, m, cmd)
+	fake.state.Bans = []string{"bad*", "troll*"}
+	fake.state.Invites = []string{"arjun"}
+
+	m.chat.input.SetValue("/info")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !m.chat.infoOpen {
+		t.Fatal("info modal should be open")
+	}
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"› bad*", "troll*", "arjun", "+m moderated", "j/k select"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("moderation modal missing %q:\n%s", want, view)
+		}
+	}
+
+	// j moves to the second ban; x removes it with -b.
+	m, _ = press(t, m, "j")
+	m, cmd = press(t, m, "x")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "mode #general -b troll*") {
+		t.Fatalf("ban removal calls = %v", fake.calls)
+	}
+	// j moves to the invite; x revokes it.
+	m, _ = press(t, m, "j")
+	m, cmd = press(t, m, "x")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "uninvite #general arjun") {
+		t.Fatalf("invite revoke calls = %v", fake.calls)
+	}
+	m, _ = press(t, m, "esc")
+	if m.chat.infoOpen || m.screen != screenChat {
+		t.Fatalf("esc should close moderation modal: open=%v screen=%v", m.chat.infoOpen, m.screen)
+	}
+
+	m.chat.input.SetValue("/uninvite maya")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "uninvite #general maya") {
+		t.Fatalf("/uninvite calls = %v", fake.calls)
+	}
+
+	m.chat.input.SetValue("/help")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	var help string
+	for _, msg := range m.chat.state.Messages {
+		if msg.Kind == "system" {
+			help += msg.Body + "\n"
+		}
+	}
+	for _, want := range []string{"/uninvite <nick>", "modes: +m moderated", "+i invite-only", "ranks: ~ founder"} {
+		if !strings.Contains(help, want) {
+			t.Fatalf("help missing %q:\n%s", want, help)
+		}
 	}
 }
 
