@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -250,33 +251,55 @@ func (s *Store) SearchThreads(userID int64, query string) ([]Thread, error) {
 		return nil, fmt.Errorf("search threads: %w", err)
 	}
 	if len(ftsTerms) > 0 {
+		match := strings.Join(ftsTerms, " OR ")
+		scores := make(map[int64]float64, len(out))
 		for i := range out {
-			snippet, err := s.threadMatchSnippet(out[i].ID, ftsTerms[0])
+			snippet, score, matched, err := s.threadMatchSnippet(out[i].ID, match)
 			if err != nil {
 				return nil, err
 			}
 			out[i].MatchSnippet = snippet
+			if matched {
+				scores[out[i].ID] = score
+			}
 		}
+		sort.SliceStable(out, func(i, j int) bool {
+			si, oki := scores[out[i].ID]
+			sj, okj := scores[out[j].ID]
+			if oki != okj {
+				return oki
+			}
+			if oki && si != sj {
+				return si < sj
+			}
+			if !out[i].LastMessageAt.Equal(out[j].LastMessageAt) {
+				return out[i].LastMessageAt.After(out[j].LastMessageAt)
+			}
+			return out[i].ID > out[j].ID
+		})
 	}
 	return out, nil
 }
 
-func (s *Store) threadMatchSnippet(threadID int64, match string) (string, error) {
-	var snippet string
+func (s *Store) threadMatchSnippet(threadID int64, match string) (string, float64, bool, error) {
+	var (
+		snippet string
+		score   float64
+	)
 	err := s.db.QueryRow(
-		`SELECT snippet(message_fts, -1, '', '', '…', 16)
+		`SELECT snippet(message_fts, -1, '', '', '…', 16), bm25(message_fts)
 		 FROM message_fts JOIN messages m ON m.id = message_fts.rowid
 		 WHERE m.thread_id = ? AND message_fts MATCH ?
 		 ORDER BY bm25(message_fts) LIMIT 1`,
 		threadID, match,
-	).Scan(&snippet)
+	).Scan(&snippet, &score)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return "", 0, false, nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("search snippet: %w", err)
+		return "", 0, false, fmt.Errorf("search snippet: %w", err)
 	}
-	return strings.Join(strings.Fields(snippet), " "), nil
+	return strings.Join(strings.Fields(snippet), " "), score, true, nil
 }
 
 func searchLike(s string) string {

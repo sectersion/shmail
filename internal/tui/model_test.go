@@ -487,6 +487,57 @@ func TestSearchResultUsesMatchSnippet(t *testing.T) {
 	}
 }
 
+func TestSearchHighlightingTermsAndRendering(t *testing.T) {
+	terms := searchHighlightTerms(`from:maya subject:"needle phrase" needle is:unread before:2027-01-01`)
+	want := []string{"needle phrase", "needle", "maya"}
+	if len(terms) != len(want) {
+		t.Fatalf("terms = %v, want %v", terms, want)
+	}
+	for i := range want {
+		if terms[i] != want[i] {
+			t.Fatalf("terms = %v, want %v", terms, want)
+		}
+	}
+
+	st := NewStyles(true)
+	got := highlightStyled("Needle here, NEEDLE there", []string{"needle"}, st.PreviewBody, st.SearchMatch)
+	if ansi.Strip(got) != "Needle here, NEEDLE there" {
+		t.Fatalf("plain highlight = %q", ansi.Strip(got))
+	}
+	if !strings.Contains(got, st.SearchMatch.Render("Needle")) || !strings.Contains(got, st.SearchMatch.Render("NEEDLE")) {
+		t.Fatalf("matches not styled: %q", got)
+	}
+	if escaped := highlightStyled("a+b (test) needle", []string{"a+b (test)"}, st.PreviewBody, st.SearchMatch); ansi.Strip(escaped) != "a+b (test) needle" || !strings.Contains(escaped, st.SearchMatch.Render("a+b (test)")) {
+		t.Fatalf("regex special term highlight = %q", escaped)
+	}
+
+	m := newTestLab(120, 34)
+	m.query = "needle"
+	th := Thread{
+		ID: "1", FromName: "Maya", FromEmail: "maya@chen.dev", Subject: "needle subject",
+		Time: "now", MatchSnippet: "…found the needle here…",
+		Messages: []Message{{FromName: "Maya", FromEmail: "maya@chen.dev", To: "oliver@shmail.test", Body: "found needle in body", Date: "now"}},
+	}
+	_, line2 := m.threadLines(th, false, 120)
+	if !strings.Contains(line2, m.styles.SearchMatch.Render("needle")) {
+		t.Fatalf("list row missing match highlight: %q", line2)
+	}
+	preview := m.previewContent(th, 90)
+	if !strings.Contains(preview, m.styles.SearchMatch.Render("needle")) {
+		t.Fatalf("preview missing match highlight: %q", preview)
+	}
+	if !strings.Contains(ansi.Strip(preview), "found needle in body") {
+		t.Fatalf("preview text changed: %q", ansi.Strip(preview))
+	}
+	withLink := renderLinkedParagraph("see https://example.com/path needle", 80, m.styles.PreviewBody, m.styles.PreviewLink, m.styles.SearchMatch, []string{"needle"})
+	if got := strings.TrimSpace(ansi.Strip(withLink)); got != "see https://example.com/path needle" {
+		t.Fatalf("link paragraph text = %q", got)
+	}
+	if !strings.Contains(withLink, m.styles.SearchMatch.Render("needle")) || !strings.Contains(withLink, m.styles.PreviewLink.Render("https://example.com/path")) {
+		t.Fatalf("link paragraph styling = %q", withLink)
+	}
+}
+
 func TestPreviewCollapsesQuotedText(t *testing.T) {
 	m := newTestLab(120, 34)
 	content := ansi.Strip(m.previewContent(m.threads[0], 60))

@@ -101,6 +101,7 @@ type Styles struct {
 	SubjectUnread  lipgloss.Style
 	SubjectSel     lipgloss.Style
 	Snippet        lipgloss.Style
+	SearchMatch    lipgloss.Style
 	Time           lipgloss.Style
 	TimeUnread     lipgloss.Style
 	Count          lipgloss.Style
@@ -181,6 +182,7 @@ func NewStyles(isDark bool) Styles {
 	s.SubjectUnread = lipgloss.NewStyle().Foreground(s.TextPrimary).Bold(true)
 	s.SubjectSel = lipgloss.NewStyle().Foreground(s.TextPrimary).Bold(true)
 	s.Snippet = lipgloss.NewStyle().Foreground(s.TextDim)
+	s.SearchMatch = lipgloss.NewStyle().Foreground(s.Fuchsia).Bold(true)
 	s.Time = lipgloss.NewStyle().Foreground(s.TextDim)
 	s.TimeUnread = lipgloss.NewStyle().Foreground(s.TextPrimary)
 	s.Count = lipgloss.NewStyle().Foreground(s.Green)

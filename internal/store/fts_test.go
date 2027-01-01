@@ -53,6 +53,65 @@ func TestFTSIndexTracksMessageChanges(t *testing.T) {
 	}
 }
 
+func TestSearchRelevanceRankingAndOperators(t *testing.T) {
+	s := openTestStore(t)
+	uid := insertUser(t, s.DB(), "oliver", true)
+	base := time.Unix(1700000000, 0).UTC()
+
+	old, err := s.InsertThread(uid, "older repeated needle", []string{"oliver@x.dev", "maya@chen.dev"}, base)
+	if err != nil {
+		t.Fatalf("InsertThread old: %v", err)
+	}
+	if _, err := s.InsertMessage(Message{
+		ThreadID: old.ID, UserID: uid, Direction: "in", FromName: "Maya", FromAddr: "maya@chen.dev",
+		ToAddrs: []string{"oliver@x.dev"}, Subject: "older repeated needle",
+		BodyText: "needle needle needle needle", CreatedAt: base,
+	}); err != nil {
+		t.Fatalf("InsertMessage old: %v", err)
+	}
+
+	newer, err := s.InsertThread(uid, "newer sparse needle", []string{"oliver@x.dev", "arjun@x.dev"}, base.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("InsertThread newer: %v", err)
+	}
+	if _, err := s.InsertMessage(Message{
+		ThreadID: newer.ID, UserID: uid, Direction: "in", FromName: "Arjun", FromAddr: "arjun@x.dev",
+		ToAddrs: []string{"oliver@x.dev"}, Subject: "newer sparse needle",
+		BodyText: "needle " + strings.Repeat("filler words around the sparse match ", 40), CreatedAt: base.Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("InsertMessage newer: %v", err)
+	}
+
+	got, err := s.SearchThreads(uid, "needle")
+	if err != nil || len(got) != 2 {
+		t.Fatalf("SearchThreads = %+v, %v", got, err)
+	}
+	if got[0].ID != old.ID || got[1].ID != newer.ID {
+		t.Fatalf("relevance order = [%d, %d], want old %d before newer %d", got[0].ID, got[1].ID, old.ID, newer.ID)
+	}
+	for _, th := range got {
+		if !strings.Contains(th.MatchSnippet, "needle") {
+			t.Fatalf("thread %d snippet = %q, want needle", th.ID, th.MatchSnippet)
+		}
+	}
+
+	// Free-text relevance combines with structured operators without dropping
+	// either the sender filter or the body match.
+	got, err = s.SearchThreads(uid, "from:maya needle")
+	if err != nil || len(got) != 1 || got[0].ID != old.ID {
+		t.Fatalf("from:maya needle = %+v, %v", got, err)
+	}
+	got, err = s.SearchThreads(uid, "from:arjun needle")
+	if err != nil || len(got) != 1 || got[0].ID != newer.ID {
+		t.Fatalf("from:arjun needle = %+v, %v", got, err)
+	}
+	// Operator-only searches keep newest-first ordering.
+	got, err = s.SearchThreads(uid, "from:maya")
+	if err != nil || len(got) != 1 || got[0].ID != old.ID {
+		t.Fatalf("from:maya = %+v, %v", got, err)
+	}
+}
+
 func TestFTSQueryEscapingAndPhrases(t *testing.T) {
 	s := openTestStore(t)
 	uid := insertUser(t, s.DB(), "oliver", true)

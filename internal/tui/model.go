@@ -1172,7 +1172,6 @@ func (m Model) threadLines(t Thread, selected bool, width int) (string, string) 
 	} else if t.Unread {
 		subjectStyle = st.SubjectUnread
 	}
-	subj := subjectStyle.Render(t.Subject)
 	snippetStyle := st.Snippet
 	if selected {
 		snippetStyle = st.Dim
@@ -1181,7 +1180,15 @@ func (m Model) threadLines(t Thread, selected bool, width int) (string, string) 
 	if m.query != "" && t.MatchSnippet != "" {
 		snippetText = t.MatchSnippet
 	}
-	snippet := snippetStyle.Render(" — " + snippetText)
+	var subj, snippet string
+	if m.query != "" {
+		terms := searchHighlightTerms(m.query)
+		subj = highlightStyled(t.Subject, terms, subjectStyle, st.SearchMatch)
+		snippet = highlightStyled(" — "+snippetText, terms, snippetStyle, st.SearchMatch)
+	} else {
+		subj = subjectStyle.Render(t.Subject)
+		snippet = snippetStyle.Render(" — " + snippetText)
+	}
 	line2 := ansi.Truncate("  "+subj+snippet, width, "…")
 	if w := ansi.StringWidth(line2); w < width {
 		line2 += strings.Repeat(" ", width-w)
@@ -1333,10 +1340,12 @@ func (m Model) previewContent(t Thread, width int) string {
 
 func (m Model) previewContentLines(t Thread, width int) (string, []int) {
 	st := m.styles
+	terms := searchHighlightTerms(m.query)
 	var b strings.Builder
 	var msgLines []int
 
-	b.WriteString(st.PreviewSubject.Width(width).Render(t.Subject))
+	subject := highlightStyled(t.Subject, terms, st.PreviewSubject, st.SearchMatch)
+	b.WriteString(lipgloss.NewStyle().Width(width).Render(subject))
 	b.WriteString("\n\n")
 
 	for i, msg := range t.Messages {
@@ -1356,9 +1365,9 @@ func (m Model) previewContentLines(t Thread, width int) (string, []int) {
 		}
 		b.WriteString(st.Avatar.Render(initial))
 		b.WriteString(" ")
-		b.WriteString(st.PreviewFrom.Render(msg.FromName))
+		b.WriteString(highlightStyled(msg.FromName, terms, st.PreviewFrom, st.SearchMatch))
 		b.WriteString(" ")
-		b.WriteString(st.PreviewAddr.Render("<" + msg.FromEmail + ">"))
+		b.WriteString(highlightStyled("<"+msg.FromEmail+">", terms, st.PreviewAddr, st.SearchMatch))
 		b.WriteString("\n")
 		meta := "to " + msg.To
 		if msg.CC != "" {
@@ -1368,7 +1377,7 @@ func (m Model) previewContentLines(t Thread, width int) (string, []int) {
 			meta += " · bcc " + msg.BCC
 		}
 		meta += " · " + msg.Date
-		for _, ml := range strings.Split(st.PreviewTo.Width(width-2).Render(meta), "\n") {
+		for _, ml := range strings.Split(lipgloss.NewStyle().Width(width-2).Render(highlightStyled(meta, terms, st.PreviewTo, st.SearchMatch)), "\n") {
 			b.WriteString("  " + ml + "\n")
 		}
 		switch msg.Status {
@@ -1475,22 +1484,25 @@ func (m Model) previewContentLines(t Thread, width int) (string, []int) {
 var previewLinkRE = regexp.MustCompile(`(?i)\b(?:https?://|www\.)[^\s<>"']+`)
 
 func (m Model) renderBodyParagraph(text string, width int) string {
-	return renderLinkedParagraph(text, width, m.styles.PreviewBody, m.styles.PreviewLink)
+	return renderLinkedParagraph(text, width, m.styles.PreviewBody, m.styles.PreviewLink, m.styles.SearchMatch, searchHighlightTerms(m.query))
 }
 
 func (m Model) renderQuoteParagraph(text string, width int) string {
-	return renderLinkedParagraph(text, width, m.styles.PreviewQuote, m.styles.PreviewLink)
+	return renderLinkedParagraph(text, width, m.styles.PreviewQuote, m.styles.PreviewLink, m.styles.SearchMatch, searchHighlightTerms(m.query))
 }
 
-func renderLinkedParagraph(text string, width int, base, link lipgloss.Style) string {
+func renderLinkedParagraph(text string, width int, base, link, match lipgloss.Style, terms []string) string {
 	if !previewLinkRE.MatchString(text) {
+		if len(terms) > 0 {
+			return lipgloss.NewStyle().Width(width).Render(highlightStyled(text, terms, base, match))
+		}
 		return base.Width(width).Render(text)
 	}
 	var b strings.Builder
 	last := 0
 	for _, loc := range previewLinkRE.FindAllStringIndex(text, -1) {
 		if loc[0] > last {
-			b.WriteString(base.Render(text[last:loc[0]]))
+			b.WriteString(highlightStyled(text[last:loc[0]], terms, base, match))
 		}
 		url := text[loc[0]:loc[1]]
 		trailing := ""
@@ -1502,12 +1514,12 @@ func renderLinkedParagraph(text string, width int, base, link lipgloss.Style) st
 			b.WriteString(link.Render(url))
 		}
 		if trailing != "" {
-			b.WriteString(base.Render(trailing))
+			b.WriteString(highlightStyled(trailing, terms, base, match))
 		}
 		last = loc[1]
 	}
 	if last < len(text) {
-		b.WriteString(base.Render(text[last:]))
+		b.WriteString(highlightStyled(text[last:], terms, base, match))
 	}
 	return lipgloss.NewStyle().Width(width).Render(b.String())
 }

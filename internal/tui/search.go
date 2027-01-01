@@ -1,9 +1,12 @@
 package tui
 
 import (
+	"regexp"
+	"sort"
 	"strings"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/sectersion/shmail/internal/mail"
 )
 
@@ -99,6 +102,78 @@ func threadTextContains(t Thread, needle string) bool {
 
 func containsFold(haystack, needle string) bool {
 	return strings.Contains(strings.ToLower(haystack), needle)
+}
+
+// searchHighlightTerms returns the visible query terms to emphasize in
+// results. Structured filters such as is:unread and before:/after: dates are
+// skipped because highlighting them would not help scan matches.
+func searchHighlightTerms(query string) []string {
+	var terms []string
+	seen := map[string]bool{}
+	for _, term := range mail.ParseSearchQuery(query) {
+		switch term.Field {
+		case "is", "before", "after":
+			continue
+		}
+		value := strings.TrimSpace(term.Value)
+		if value == "" {
+			continue
+		}
+		key := strings.ToLower(value)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		terms = append(terms, value)
+	}
+	sort.SliceStable(terms, func(i, j int) bool {
+		if len(terms[i]) != len(terms[j]) {
+			return len(terms[i]) > len(terms[j])
+		}
+		return terms[i] < terms[j]
+	})
+	return terms
+}
+
+// highlightStyled renders text with each query term wrapped in the match
+// style while keeping the base style on the surrounding text.
+func highlightStyled(text string, terms []string, base, match lipgloss.Style) string {
+	if text == "" {
+		return ""
+	}
+	if len(terms) == 0 {
+		return base.Render(text)
+	}
+	quoted := make([]string, 0, len(terms))
+	for _, term := range terms {
+		if term != "" {
+			quoted = append(quoted, regexp.QuoteMeta(term))
+		}
+	}
+	if len(quoted) == 0 {
+		return base.Render(text)
+	}
+	re, err := regexp.Compile("(?i)(" + strings.Join(quoted, "|") + ")")
+	if err != nil {
+		return base.Render(text)
+	}
+	locs := re.FindAllStringIndex(text, -1)
+	if len(locs) == 0 {
+		return base.Render(text)
+	}
+	var b strings.Builder
+	last := 0
+	for _, loc := range locs {
+		if loc[0] > last {
+			b.WriteString(base.Render(text[last:loc[0]]))
+		}
+		b.WriteString(match.Render(text[loc[0]:loc[1]]))
+		last = loc[1]
+	}
+	if last < len(text) {
+		b.WriteString(base.Render(text[last:]))
+	}
+	return b.String()
 }
 
 func parseThreadDate(t Thread) (time.Time, bool) {
