@@ -25,7 +25,7 @@ Repo: https://github.com/sectersion/shmail
 ## What it does
 
 - **Email over SSH:** register with any public key and an owner-minted single-use invite code; no passwords, no keyboard-interactive auth, no web surface.
-- **One timeline:** incoming threads show `from:`, outgoing show `to:`, threaded by `In-Reply-To`/`References` with subject fallback; quoted blocks collapse, long threads jump with `[`/`]`, per-message unread markers show new mail with `N`/`:first-unread` jumping to the first unread message, and links are clickable OSC 8 hyperlinks in terminals that support them.
+- **One timeline:** incoming threads show `from:`, outgoing show `to:`, threaded by `In-Reply-To`/`References` with subject fallback; quoted blocks collapse, long threads jump with `[`/`]`, per-message unread markers show new mail with `N`/`:first-unread` jumping to the first unread message, conversations delete with `d` twice (confirmed) or `:delete-thread`, and links are clickable OSC 8 hyperlinks in terminals that support them.
 - **Compose and organize:** compose, reply, reply-all, forward, CC/BCC, saved drafts with version history and restore, reusable compose templates, and recipient autocomplete from mail history.
 - **Real delivery through Resend:** queued/sent/failed states, a persistent retry queue with idempotency keys, scheduled sends, `:retry`, and delivery events; inbound mail arrives through a Svix-verified, idempotent Resend `email.received` webhook and is sanitized before rendering.
 - **Search:** SQLite FTS5 full-text search ranked with BM25, highlighted matches, structured operators (`from:`, `to:`, `subject:`, `is:unread`, `is:spam`, `before:`, `after:`), persisted query history, and saved searches.
@@ -49,6 +49,18 @@ Go + Charm v2 (`wish/v2`, `ssh`, `bubbletea/v2`, `bubbles/v2`, `lipgloss/v2`), p
 - Chat GIF: `docs/demo-chat.gif` (recorded with VHS from `docs/demo-chat.tape`)
 - Chat demo: `go run ./cmd/uilab -state chat` (also `chat-info`, `chat-directory`, `chat-search`, `chat-export`)
 - Public try commands: `ssh who@shmail.vaultless.dev -p 2222`, `ssh help@shmail.vaultless.dev -p 2222`, `ssh status@shmail.vaultless.dev -p 2222`
+
+## General shipping readiness
+
+Checked against Hack Club's general shipping guide:
+
+- [x] **Public repo** — `https://github.com/sectersion/shmail` is public with incremental commits (115+ commits since Dec 30).
+- [x] **Hosted indefinitely** — live on Hack Club Nest, not localhost or a tunnel; systemd restarts it.
+- [x] **README basics** — description, motivation, how to use it, how it works, tech stack, screenshots/demo, and honest limits are in the README; deeper docs are linked.
+- [x] **Live demo works** — owner and public endpoints verified after deploy; CI is green on the deployed commit.
+- [ ] **Reviewer access** — core inbox requires an invite code; decide whether to mint a fresh code right before review or build the drafted guest/read-only demo. Public `who@`/`help@`/`status@` work without an account.
+- [ ] **Hackatime** — link the correct project and confirm tracked hours meet the program minimum (Oliver).
+- [ ] **AI policy and README voice** — confirm the project meets the program's AI limits and edit the README in your own words before submitting (Oliver).
 
 ## Submission checklist
 
