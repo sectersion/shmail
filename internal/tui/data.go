@@ -17,6 +17,7 @@ type Account struct {
 	IsOwner  bool
 	KeyType  string
 	KeyFP    string
+	Timezone string
 }
 
 // Message is one email inside a thread. Status is empty for received/lab

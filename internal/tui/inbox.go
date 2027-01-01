@@ -131,10 +131,12 @@ type UserInfo struct {
 	RecoveryCount int
 }
 
-// SettingsInfo is the signed-in user's display name and mail signature.
+// SettingsInfo is the signed-in user's display name, mail signature, and
+// IANA timezone (empty means server local time).
 type SettingsInfo struct {
 	DisplayName string
 	Signature   string
+	Timezone    string
 }
 
 // ActivityInfo is one account security/activity log entry.
@@ -221,7 +223,8 @@ type settingsLoadedMsg struct {
 }
 
 type settingsSavedMsg struct {
-	err error
+	settings SettingsInfo
+	err      error
 }
 
 type activityLoadedMsg struct {
@@ -1007,7 +1010,16 @@ func (m Model) finishKeysLoaded(msg keysLoadedMsg) (tea.Model, tea.Cmd) {
 // FormatListTime renders a timestamp as a compact inbox age: "now", "20m",
 // "2h", "yesterday", "3d", or "Dec 28".
 func FormatListTime(t, now time.Time) string {
-	t, now = t.Local(), now.Local()
+	return FormatListTimeIn(t, now, time.Local)
+}
+
+// FormatListTimeIn is FormatListTime in an explicit location (nil falls back
+// to the server's local timezone).
+func FormatListTimeIn(t, now time.Time, loc *time.Location) string {
+	if loc == nil {
+		loc = time.Local
+	}
+	t, now = t.In(loc), now.In(loc)
 	if d := now.Sub(t); d >= 0 {
 		switch {
 		case d < time.Minute:
@@ -1037,5 +1049,13 @@ func FormatListTime(t, now time.Time) string {
 
 // FormatMessageTime renders a message timestamp for the reading pane.
 func FormatMessageTime(t time.Time) string {
-	return t.Local().Format("Jan 2, 2006 · 15:04")
+	return FormatMessageTimeIn(t, time.Local)
+}
+
+// FormatMessageTimeIn renders a message timestamp in an explicit location.
+func FormatMessageTimeIn(t time.Time, loc *time.Location) string {
+	if loc == nil {
+		loc = time.Local
+	}
+	return t.In(loc).Format("Jan 2, 2006 · 15:04")
 }

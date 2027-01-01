@@ -242,6 +242,7 @@ func (b inboxBackend) ListUsers() ([]tui.UserInfo, error) {
 const (
 	maxDisplayNameRunes = 80
 	maxSignatureRunes   = 500
+	maxTimezoneRunes    = 64
 )
 
 func (b inboxBackend) Settings() (tui.SettingsInfo, error) {
@@ -249,7 +250,7 @@ func (b inboxBackend) Settings() (tui.SettingsInfo, error) {
 	if err != nil {
 		return tui.SettingsInfo{}, errors.New("couldn't load account settings right now — try again")
 	}
-	return tui.SettingsInfo{DisplayName: s.DisplayName, Signature: s.Signature}, nil
+	return tui.SettingsInfo{DisplayName: s.DisplayName, Signature: s.Signature, Timezone: s.Timezone}, nil
 }
 
 func (b inboxBackend) SaveSettings(info tui.SettingsInfo) error {
@@ -261,10 +262,19 @@ func (b inboxBackend) SaveSettings(info tui.SettingsInfo) error {
 	if r := []rune(sig); len(r) > maxSignatureRunes {
 		return errors.New("signature is too long — keep it to 500 characters")
 	}
-	if err := b.st.UpdateUserSettings(b.user.ID, store.UserSettings{DisplayName: name, Signature: sig}); err != nil {
+	tz := strings.TrimSpace(info.Timezone)
+	if r := []rune(tz); len(r) > maxTimezoneRunes {
+		return errors.New("timezone name is too long — use an IANA name like America/Chicago")
+	}
+	if tz != "" {
+		if _, err := time.LoadLocation(tz); err != nil {
+			return errors.New("unknown timezone — use an IANA name like America/Chicago")
+		}
+	}
+	if err := b.st.UpdateUserSettings(b.user.ID, store.UserSettings{DisplayName: name, Signature: sig, Timezone: tz}); err != nil {
 		return errors.New("couldn't save account settings right now — try again")
 	}
-	b.logEvent("settings_changed", "updated display name and signature")
+	b.logEvent("settings_changed", "updated display name, signature, and timezone")
 	return nil
 }
 

@@ -107,10 +107,13 @@ func (m Model) handlePaste(msg tea.PasteMsg) (tea.Model, tea.Cmd) {
 		}
 		var cmd tea.Cmd
 		pasted := pasteSingleLine(msg.Content)
-		if m.settingsFocus == 0 {
+		switch m.settingsFocus {
+		case 0:
 			m.settingsName, cmd = m.settingsName.Update(tea.PasteMsg{Content: pasted})
-		} else {
+		case 1:
 			m.settingsSig, cmd = m.settingsSig.Update(tea.PasteMsg{Content: pasted})
+		default:
+			m.settingsTZ, cmd = m.settingsTZ.Update(tea.PasteMsg{Content: pasted})
 		}
 		m.settingsErr = ""
 		return m, cmd
@@ -440,20 +443,44 @@ func (m Model) finishUsersLoaded(msg usersLoadedMsg) (tea.Model, tea.Cmd) {
 
 // ---------- account settings ----------
 
+func (m Model) location() *time.Location {
+	if tz := strings.TrimSpace(m.account.Timezone); tz != "" {
+		if loc, err := time.LoadLocation(tz); err == nil {
+			return loc
+		}
+	}
+	return time.Local
+}
+
+func (m *Model) setSettingsFocus(focus int) tea.Cmd {
+	m.settingsFocus = focus
+	m.settingsName.Blur()
+	m.settingsSig.Blur()
+	m.settingsTZ.Blur()
+	switch focus {
+	case 0:
+		return m.settingsName.Focus()
+	case 1:
+		return m.settingsSig.Focus()
+	default:
+		return m.settingsTZ.Focus()
+	}
+}
+
 func (m Model) openSettings() (tea.Model, tea.Cmd) {
 	m.modal = modalSettings
 	m.settingsErr = ""
 	m.settingsBusy = false
-	m.settingsFocus = 0
-	m.settingsSig.Blur()
 	m.settingsName.SetValue("")
 	m.settingsSig.SetValue("")
-	focusCmd := m.settingsName.Focus()
+	m.settingsTZ.SetValue("")
+	focusCmd := m.setSettingsFocus(0)
 	if m.liveInbox() {
 		return m, tea.Batch(focusCmd, m.loadSettingsCmd())
 	}
 	m.settingsName.SetValue("Oliver Bigbee")
 	m.settingsSig.SetValue("Sent from shmail — ssh shmail.vaultless.dev")
+	m.settingsTZ.SetValue("America/Chicago")
 	return m, focusCmd
 }
 
@@ -466,25 +493,24 @@ func (m Model) updateSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.modal = modalNone
 		m.settingsName.Blur()
 		m.settingsSig.Blur()
+		m.settingsTZ.Blur()
 		m.settingsErr = ""
 		return m, nil
-	case "tab", "shift+tab":
-		if m.settingsFocus == 0 {
-			m.settingsFocus = 1
-			m.settingsName.Blur()
-			return m, m.settingsSig.Focus()
-		}
-		m.settingsFocus = 0
-		m.settingsSig.Blur()
-		return m, m.settingsName.Focus()
+	case "tab":
+		return m, m.setSettingsFocus((m.settingsFocus + 1) % 3)
+	case "shift+tab":
+		return m, m.setSettingsFocus((m.settingsFocus + 2) % 3)
 	case "enter":
 		return m.submitSettings()
 	}
 	var cmd tea.Cmd
-	if m.settingsFocus == 0 {
+	switch m.settingsFocus {
+	case 0:
 		m.settingsName, cmd = m.settingsName.Update(msg)
-	} else {
+	case 1:
 		m.settingsSig, cmd = m.settingsSig.Update(msg)
+	default:
+		m.settingsTZ, cmd = m.settingsTZ.Update(msg)
 	}
 	m.settingsErr = ""
 	return m, cmd
@@ -494,12 +520,15 @@ func (m Model) submitSettings() (tea.Model, tea.Cmd) {
 	info := SettingsInfo{
 		DisplayName: strings.TrimSpace(m.settingsName.Value()),
 		Signature:   strings.TrimSpace(m.settingsSig.Value()),
+		Timezone:    strings.TrimSpace(m.settingsTZ.Value()),
 	}
 	if !m.liveInbox() {
 		m.modal = modalNone
 		m.settingsName.Blur()
 		m.settingsSig.Blur()
+		m.settingsTZ.Blur()
 		m.settingsErr = ""
+		m.account.Timezone = info.Timezone
 		m.toastNow("Settings saved", false)
 		return m, m.toastCmd()
 	}
@@ -525,7 +554,7 @@ func (m Model) saveSettingsCmd(info SettingsInfo) tea.Cmd {
 		return nil
 	}
 	return func() tea.Msg {
-		return settingsSavedMsg{err: backend.SaveSettings(info)}
+		return settingsSavedMsg{settings: info, err: backend.SaveSettings(info)}
 	}
 }
 
@@ -539,6 +568,7 @@ func (m Model) finishSettingsLoaded(msg settingsLoadedMsg) (tea.Model, tea.Cmd) 
 	if m.modal == modalSettings {
 		m.settingsName.SetValue(msg.settings.DisplayName)
 		m.settingsSig.SetValue(msg.settings.Signature)
+		m.settingsTZ.SetValue(msg.settings.Timezone)
 		m.settingsErr = ""
 	}
 	return m, nil
@@ -553,7 +583,9 @@ func (m Model) finishSettingsSaved(msg settingsSavedMsg) (tea.Model, tea.Cmd) {
 	m.modal = modalNone
 	m.settingsName.Blur()
 	m.settingsSig.Blur()
+	m.settingsTZ.Blur()
 	m.settingsErr = ""
+	m.account.Timezone = msg.settings.Timezone
 	m.toastNow("Settings saved", false)
 	return m, m.toastCmd()
 }
@@ -578,7 +610,7 @@ func (m Model) settingsModalView() string {
 	var b strings.Builder
 	b.WriteString(st.ModalTitle.Render("Account settings"))
 	b.WriteString("  " + st.Dim.Render("· "+m.account.Email) + "\n\n")
-	b.WriteString(st.Dim.Render("Your display name appears on mail you send. The signature is\nappended below a -- separator; leave either empty to turn it off.") + "\n\n")
+	b.WriteString(st.Dim.Render("Signature follows a -- separator. Timezone uses an IANA name, e.g. America/Chicago.") + "\n\n")
 	b.WriteString(st.FieldLabel.Render("from preview") + "\n")
 	b.WriteString("  " + st.Dim.Render(ansi.Truncate(preview, inner-2, "…")) + "\n\n")
 
@@ -596,7 +628,23 @@ func (m Model) settingsModalView() string {
 	}
 	b.WriteString(label.Render("signature") + "\n")
 	m.settingsSig.SetWidth(inner)
-	b.WriteString(m.settingsSig.View() + "\n")
+	b.WriteString(m.settingsSig.View() + "\n\n")
+
+	tzLabel := "timezone (IANA, optional)"
+	if tz := strings.TrimSpace(m.settingsTZ.Value()); tz != "" {
+		if loc, err := time.LoadLocation(tz); err == nil {
+			tzLabel = "timezone · now " + time.Now().In(loc).Format("15:04 MST")
+		} else {
+			tzLabel = "timezone · unknown name"
+		}
+	}
+	label = st.FieldLabel
+	if m.settingsFocus == 2 {
+		label = st.FieldLabelOn
+	}
+	b.WriteString(label.Render(tzLabel) + "\n")
+	m.settingsTZ.SetWidth(inner)
+	b.WriteString(m.settingsTZ.View() + "\n")
 	switch {
 	case m.settingsBusy:
 		b.WriteString(st.Dim.Render("saving…") + "\n")
@@ -728,7 +776,7 @@ func (m Model) usersModalView() string {
 			meta := fmt.Sprintf("%d key%s · %d recovery code%s · joined %s",
 				u.KeyCount, plural(u.KeyCount),
 				u.RecoveryCount, plural(u.RecoveryCount),
-				u.CreatedAt.Local().Format("Jan 2, 2006"))
+				u.CreatedAt.In(m.location()).Format("Jan 2, 2006"))
 			b.WriteString("  " + st.Dim.Render(ansi.Truncate(meta, inner-2, "…")) + "\n")
 		}
 	}
@@ -916,7 +964,7 @@ func (m Model) activityModalView() string {
 				b.WriteString(st.Dim.Render(fmt.Sprintf("… and %d more", len(m.activity)-maxEvents)) + "\n")
 				break
 			}
-			when := e.At.Local().Format("Jan 2, 2006 · 15:04")
+			when := e.At.In(m.location()).Format("Jan 2, 2006 · 15:04")
 			if e.At.IsZero() {
 				when = ""
 			}

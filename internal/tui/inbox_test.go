@@ -428,6 +428,21 @@ func newLiveInbox(t *testing.T, backend *fakeInboxBackend, acct Account) Model {
 	return m
 }
 
+func TestTimezoneFormatting(t *testing.T) {
+	loc, err := time.LoadLocation("America/Chicago")
+	if err != nil {
+		t.Fatalf("LoadLocation: %v", err)
+	}
+	at := time.Date(2026, 12, 31, 2, 0, 0, 0, time.UTC)
+	if got := FormatMessageTimeIn(at, loc); got != "Dec 30, 2026 · 20:00" {
+		t.Fatalf("FormatMessageTimeIn = %q", got)
+	}
+	now := time.Date(2027, 1, 10, 18, 0, 0, 0, time.UTC)
+	if got := FormatListTimeIn(at, now, loc); got != "Dec 30" {
+		t.Fatalf("FormatListTimeIn = %q, want Dec 30", got)
+	}
+}
+
 func TestFormatListTime(t *testing.T) {
 	now := time.Date(2026, 12, 31, 18, 0, 0, 0, time.Local)
 	tests := []struct {

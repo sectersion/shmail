@@ -51,6 +51,12 @@ func (b inboxBackend) LoadThreads(query string) ([]tui.Thread, error) {
 	for _, m := range msgs {
 		byThread[m.ThreadID] = append(byThread[m.ThreadID], m)
 	}
+	loc := time.Local
+	if settings, err := b.st.GetUserSettings(b.user.ID); err == nil && settings.Timezone != "" {
+		if l, err := time.LoadLocation(settings.Timezone); err == nil {
+			loc = l
+		}
+	}
 	now := time.Now()
 	out := make([]tui.Thread, 0, len(threads))
 	for _, th := range threads {
@@ -61,7 +67,7 @@ func (b inboxBackend) LoadThreads(query string) ([]tui.Thread, error) {
 		ut := tui.Thread{
 			ID:      strconv.FormatInt(th.ID, 10),
 			Subject: th.Subject,
-			Time:    tui.FormatListTime(th.LastMessageAt, now),
+			Time:    tui.FormatListTimeIn(th.LastMessageAt, now, loc),
 			Unread:  th.UnreadCount > 0,
 			IsSpam:  th.IsSpam,
 		}
@@ -99,13 +105,13 @@ func (b inboxBackend) LoadThreads(query string) ([]tui.Thread, error) {
 				To:            strings.Join(m.ToAddrs, ", "),
 				CC:            strings.Join(m.CCAddrs, ", "),
 				BCC:           strings.Join(m.BCCAddrs, ", "),
-				Date:          tui.FormatMessageTime(m.CreatedAt),
+				Date:          tui.FormatMessageTimeIn(m.CreatedAt, loc),
 				Body:          m.BodyText,
 				Status:        m.Status,
 				Error:         m.ErrorText,
 				Delivery:      m.DeliveryStatus,
 				DeliveryError: m.DeliveryError,
-				Raw:           rawMessageText(m),
+				Raw:           rawMessageText(m, loc),
 				SpamScore:     m.SpamScore,
 				SpamReason:    m.SpamReason,
 			})
@@ -435,7 +441,10 @@ func friendlySendErr(err error) error {
 }
 
 // rawMessageText renders the stored headers and body text for :raw.
-func rawMessageText(m store.Message) string {
+func rawMessageText(m store.Message, loc *time.Location) string {
+	if loc == nil {
+		loc = time.Local
+	}
 	var b strings.Builder
 	add := func(k, v string) {
 		if strings.TrimSpace(v) != "" {
@@ -447,7 +456,7 @@ func rawMessageText(m store.Message) string {
 	add("Cc", strings.Join(m.CCAddrs, ", "))
 	add("Bcc", strings.Join(m.BCCAddrs, ", "))
 	add("Subject", m.Subject)
-	add("Date", m.CreatedAt.Local().Format(time.RFC1123Z))
+	add("Date", m.CreatedAt.In(loc).Format(time.RFC1123Z))
 	add("Message-ID", m.MessageIDHeader)
 	add("In-Reply-To", m.InReplyTo)
 	add("References", m.Refs)

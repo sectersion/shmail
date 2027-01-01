@@ -245,7 +245,7 @@ func TestLiveInboxRecoveryAndAdminCommands(t *testing.T) {
 func TestLiveInboxSettings(t *testing.T) {
 	backend := &fakeInboxBackend{
 		threads:  liveThreads(),
-		settings: SettingsInfo{DisplayName: "Oliver", Signature: "old sig"},
+		settings: SettingsInfo{DisplayName: "Oliver", Signature: "old sig", Timezone: "America/Chicago"},
 	}
 	m := newLiveInbox(t, backend, liveAccount(true))
 
@@ -254,11 +254,11 @@ func TestLiveInboxSettings(t *testing.T) {
 	if m.modal != modalSettings || backend.settingsCalls != 1 {
 		t.Fatalf("modal=%v settingsCalls=%d", m.modal, backend.settingsCalls)
 	}
-	if m.settingsName.Value() != "Oliver" || m.settingsSig.Value() != "old sig" {
-		t.Fatalf("loaded fields = %q / %q", m.settingsName.Value(), m.settingsSig.Value())
+	if m.settingsName.Value() != "Oliver" || m.settingsSig.Value() != "old sig" || m.settingsTZ.Value() != "America/Chicago" {
+		t.Fatalf("loaded fields = %q / %q / %q", m.settingsName.Value(), m.settingsSig.Value(), m.settingsTZ.Value())
 	}
 	view := ansi.Strip(m.View().Content)
-	for _, want := range []string{"Account settings", "from preview", "Oliver <oliver@shmail.test>", "old sig"} {
+	for _, want := range []string{"Account settings", "from preview", "Oliver <oliver@shmail.test>", "old sig", "timezone"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("settings modal missing %q:\n%s", want, view)
 		}
@@ -266,6 +266,7 @@ func TestLiveInboxSettings(t *testing.T) {
 
 	m.settingsName.SetValue("")
 	m.settingsSig.SetValue("")
+	m.settingsTZ.SetValue("")
 	nm, _ := m.Update(tea.PasteMsg{Content: "Oliver\nBigbee"})
 	m = nm.(Model)
 	if got := m.settingsName.Value(); got != "Oliver Bigbee" {
@@ -276,6 +277,11 @@ func TestLiveInboxSettings(t *testing.T) {
 		t.Fatalf("tab focus = %d, want signature", m.settingsFocus)
 	}
 	m = typeText(t, m, "Sent from shmail")
+	m, _ = press(t, m, "tab")
+	if m.settingsFocus != 2 {
+		t.Fatalf("tab focus = %d, want timezone", m.settingsFocus)
+	}
+	m = typeText(t, m, "America/New_York")
 	m, cmd = press(t, m, "enter")
 	if !m.settingsBusy {
 		t.Fatal("saving settings should mark busy")
@@ -284,9 +290,12 @@ func TestLiveInboxSettings(t *testing.T) {
 	if len(backend.saveSettingsCalls) != 1 {
 		t.Fatalf("SaveSettings calls = %+v", backend.saveSettingsCalls)
 	}
-	want := SettingsInfo{DisplayName: "Oliver Bigbee", Signature: "Sent from shmail"}
+	want := SettingsInfo{DisplayName: "Oliver Bigbee", Signature: "Sent from shmail", Timezone: "America/New_York"}
 	if backend.saveSettingsCalls[0] != want || backend.settings != want {
 		t.Fatalf("saved settings = %+v / backend %+v", backend.saveSettingsCalls[0], backend.settings)
+	}
+	if m.account.Timezone != "America/New_York" {
+		t.Fatalf("account timezone = %q", m.account.Timezone)
 	}
 	if m.modal != modalNone || m.settingsBusy || !strings.Contains(m.toast, "Settings saved") {
 		t.Fatalf("modal=%v busy=%v toast=%q err=%q", m.modal, m.settingsBusy, m.toast, m.settingsErr)
@@ -361,6 +370,41 @@ func TestLiveInboxActivity(t *testing.T) {
 	m = settleCmd(t, m, cmd)
 	if m.modal != modalActivity || !strings.Contains(m.activityErr, "couldn't load") {
 		t.Fatalf("modal=%v err=%q", m.modal, m.activityErr)
+	}
+}
+
+func TestLiveInboxUsesAccountTimezone(t *testing.T) {
+	at := time.Date(2026, 12, 31, 2, 0, 0, 0, time.UTC)
+	backend := &fakeInboxBackend{
+		threads: liveThreads(),
+		keys:    []SSHKeyInfo{{ID: "k1", Label: "laptop", Type: "ed25519", Fingerprint: "SHA256:x", Added: at, Current: true}},
+		users:   []UserInfo{{Username: "oliver", IsOwner: true, CreatedAt: at, KeyCount: 1}},
+		activity: []ActivityInfo{
+			{Kind: "login", Detail: "signed in with ed25519 SHA256:x", Actor: "oliver", At: at},
+		},
+	}
+	acct := liveAccount(true)
+	acct.Timezone = "America/Chicago"
+	m := newLiveInbox(t, backend, acct)
+
+	m, cmd := press(t, m, ":", "k", "e", "y", "s", "enter")
+	m = settleCmd(t, m, cmd)
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "added Dec 30, 2026") {
+		t.Fatalf("keys view did not use timezone:\n%s", view)
+	}
+	m, _ = press(t, m, "esc")
+
+	m, cmd = press(t, m, ":", "a", "c", "t", "i", "v", "i", "t", "y", "enter")
+	m = settleCmd(t, m, cmd)
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Dec 30, 2026 · 20:00") {
+		t.Fatalf("activity view did not use timezone:\n%s", view)
+	}
+	m, _ = press(t, m, "esc")
+
+	m, cmd = press(t, m, ":", "u", "s", "e", "r", "s", "enter")
+	m = settleCmd(t, m, cmd)
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "joined Dec 30, 2026") {
+		t.Fatalf("users view did not use timezone:\n%s", view)
 	}
 }
 

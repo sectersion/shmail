@@ -219,6 +219,7 @@ func TestSettingsApplyToOutboundMail(t *testing.T) {
 	if err := b.SaveSettings(tui.SettingsInfo{
 		DisplayName: "  Oliver\r\nBigbee\x1b[31m ",
 		Signature:   "Sent from\tshmail\x1b[0m",
+		Timezone:    " America/Chicago ",
 	}); err != nil {
 		t.Fatalf("SaveSettings: %v", err)
 	}
@@ -226,7 +227,7 @@ func TestSettingsApplyToOutboundMail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Settings: %v", err)
 	}
-	if got.DisplayName != "Oliver Bigbee" || got.Signature != "Sent from shmail" {
+	if got.DisplayName != "Oliver Bigbee" || got.Signature != "Sent from shmail" || got.Timezone != "America/Chicago" {
 		t.Fatalf("sanitized settings = %+v", got)
 	}
 	if err := b.SaveSettings(tui.SettingsInfo{DisplayName: strings.Repeat("a", maxDisplayNameRunes+1)}); err == nil || !strings.Contains(err.Error(), "display name") {
@@ -234,6 +235,12 @@ func TestSettingsApplyToOutboundMail(t *testing.T) {
 	}
 	if err := b.SaveSettings(tui.SettingsInfo{Signature: strings.Repeat("a", maxSignatureRunes+1)}); err == nil || !strings.Contains(err.Error(), "signature") {
 		t.Fatalf("long signature error = %v", err)
+	}
+	if err := b.SaveSettings(tui.SettingsInfo{Timezone: "Mars/Olympus"}); err == nil || !strings.Contains(err.Error(), "unknown timezone") {
+		t.Fatalf("invalid timezone error = %v", err)
+	}
+	if err := b.SaveSettings(tui.SettingsInfo{Timezone: strings.Repeat("a", maxTimezoneRunes+1)}); err == nil || !strings.Contains(err.Error(), "timezone name") {
+		t.Fatalf("long timezone error = %v", err)
 	}
 
 	if _, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hello", Body: "hi from ssh"}); err != nil {
@@ -272,6 +279,38 @@ func TestSettingsApplyToOutboundMail(t *testing.T) {
 	payload = rc.lastSend()
 	if payload["from"] != "oliver <oliver@"+cfg.Domain+">" || payload["text"] != "plain" {
 		t.Fatalf("payload after clear = %v", payload)
+	}
+}
+
+func TestSettingsTimezoneFormatsLoadedMail(t *testing.T) {
+	rc := newResendCapture(t)
+	_, st, b := newOutboundBackend(t, rc, "re_live_key")
+	at := time.Date(2020, 1, 1, 2, 0, 0, 0, time.UTC)
+	th, err := st.InsertThread(b.user.ID, "new year", []string{"oliver@shmail.test", "maya@chen.dev"}, at)
+	if err != nil {
+		t.Fatalf("InsertThread: %v", err)
+	}
+	if _, err := st.InsertMessage(store.Message{
+		ThreadID: th.ID, UserID: b.user.ID, Direction: "in", FromName: "Maya",
+		FromAddr: "maya@chen.dev", Subject: "new year", BodyText: "hi", CreatedAt: at,
+	}); err != nil {
+		t.Fatalf("InsertMessage: %v", err)
+	}
+	if err := b.SaveSettings(tui.SettingsInfo{Timezone: "America/Chicago"}); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	threads, err := b.LoadThreads("")
+	if err != nil || len(threads) != 1 {
+		t.Fatalf("LoadThreads = %+v, %v", threads, err)
+	}
+	if threads[0].Time != "Dec 31" {
+		t.Fatalf("thread list time = %q, want Dec 31", threads[0].Time)
+	}
+	if threads[0].Messages[0].Date != "Dec 31, 2019 · 20:00" {
+		t.Fatalf("message date = %q", threads[0].Messages[0].Date)
+	}
+	if !strings.Contains(threads[0].Messages[0].Raw, "Date: Tue, 31 Dec 2019 20:00:00 -0600") {
+		t.Fatalf("raw date missing timezone offset:\n%s", threads[0].Messages[0].Raw)
 	}
 }
 

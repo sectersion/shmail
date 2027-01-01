@@ -114,6 +114,7 @@ type Model struct {
 	usersErr       string
 	settingsName   textinput.Model
 	settingsSig    textinput.Model
+	settingsTZ     textinput.Model
 	settingsFocus  int
 	settingsBusy   bool
 	settingsErr    string
@@ -169,6 +170,7 @@ func NewLab() Model {
 		keyInput:     newInput(st, "ssh-ed25519 AAAA… comment", 4096),
 		settingsName: newInput(st, "e.g. Oliver Bigbee", 80),
 		settingsSig:  newInput(st, "e.g. sent from shmail", 500),
+		settingsTZ:   newInput(st, "e.g. America/Chicago", 64),
 		deleteInput:  newInput(st, "type your username to confirm", 30),
 		spinner:      sp,
 		uid:          100,
@@ -385,6 +387,7 @@ func (m *Model) applyStylesToInputs() {
 	m.keyInput.SetStyles(st.Input)
 	m.settingsName.SetStyles(st.Input)
 	m.settingsSig.SetStyles(st.Input)
+	m.settingsTZ.SetStyles(st.Input)
 	m.deleteInput.SetStyles(st.Input)
 	m.recover.username.SetStyles(st.Input)
 	m.recover.code.SetStyles(st.Input)

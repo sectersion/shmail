@@ -166,12 +166,18 @@ func sessionHandler(s ssh.Session, st *store.Store, cfg config.Config) (tea.Mode
 	if err := st.AddAccountEvent(u.ID, "login", loginDetail, u.Username, time.Now()); err != nil {
 		slog.Default().Error("record login event", "user", u.Username, "err", err)
 	}
+	settings, err := st.GetUserSettings(u.ID)
+	if err != nil {
+		slog.Default().Error("load user settings", "user", u.Username, "err", err)
+		settings = store.UserSettings{}
+	}
 	acct := tui.Account{
 		Username: u.Username,
 		Email:    u.Username + "@" + cfg.Domain,
 		IsOwner:  u.IsOwner,
 		KeyType:  keyType,
 		KeyFP:    shortFingerprint(fp),
+		Timezone: settings.Timezone,
 	}
 	backend := inboxBackend{
 		st:        st,

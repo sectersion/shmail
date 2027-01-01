@@ -110,6 +110,7 @@ padding needed.
 - [x] `:settings` account profile: display name and mail signature applied to outbound mail, sanitized server-side.
 - [x] `:activity` account security log: logins, key changes, recovery actions, settings updates (per-user SQLite events).
 - [x] `:delete` non-owner account deletion with typed confirmation, full cascade, consumed-invite preservation, and owner protection.
+- [x] `:settings` timezone (IANA name) applied to thread list, message dates, raw Date headers, keys, users, drafts, and activity timestamps.
 - [x] Real-TUI screenshots + `vhs` GIF; README as the landing page (try command first, setup, architecture, "no password reset" honesty).
 - [ ] Clanker submission with live link + repo.
 - Done when: repo public with clean commits, CI green, README + GIF done, submission sent.

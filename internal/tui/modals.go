@@ -120,17 +120,18 @@ func (m Model) keysModalView() string {
 		b.WriteString("   " + st.Dim.Render(fp) + "\n")
 		b.WriteString("   " + st.Faint.Render(note) + "\n")
 	}
+	loc := m.location()
 	renderKey := func(i int, k SSHKeyInfo) {
 		label := k.Label
 		if label == "" {
 			label = fmt.Sprintf("key %d", i+1)
 		}
-		note := "added " + k.Added.Local().Format("Jan 2, 2006")
+		note := "added " + k.Added.In(loc).Format("Jan 2, 2006")
 		if k.Current {
 			note += " · this session"
 		}
 		if !k.LastUsed.IsZero() {
-			note += " · last used " + k.LastUsed.Local().Format("Jan 2, 2006")
+			note += " · last used " + k.LastUsed.In(loc).Format("Jan 2, 2006")
 		}
 		keyLine(i+1, label, k.Type, k.Fingerprint, note)
 	}
@@ -216,7 +217,7 @@ func (m Model) inviteModalView() string {
 	b.WriteString("  " + st.Faint.Render("owner only") + "\n\n")
 	expiry := "single use · expires in 15 minutes"
 	if !m.inviteExpires.IsZero() {
-		at := m.inviteExpires.Local().Format("3:04 PM")
+		at := m.inviteExpires.In(m.location()).Format("3:04 PM")
 		if remaining := time.Until(m.inviteExpires); remaining <= 0 {
 			expiry = "expired — :invite for a new code"
 		} else {
@@ -821,7 +822,7 @@ func (m Model) draftsModalView() string {
 			if to == "" {
 				to = "(no recipient)"
 			}
-			when := FormatListTime(d.Updated, time.Now())
+			when := FormatListTimeIn(d.Updated, time.Now(), m.location())
 			if i == sel {
 				b.WriteString(st.FuchsiaText.Bold(true).Render("› ") + st.SubjectSel.Render(ansi.Truncate(subj, inner-12, "…")) + " " + st.Time.Render(when) + "\n")
 			} else {
