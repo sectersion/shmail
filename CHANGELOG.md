@@ -15,6 +15,7 @@ All notable changes to shmail. The project is deployed continuously to Hack Club
 - Spam heuristics, auth signals, per-user Bayesian learner, allow/block lists, interactive `:rules`, and a quarantine `:spam-view` review queue.
 - mbox export (`export`/`mbox`) and import (`import`) with From escaping, sanitization, threading, and Message-ID dedupe.
 - Per-message unread markers with consistent thread counts: `u` toggles the current incoming message in preview, `N`/`:first-unread` jumps to the first unread conversation and message.
+- Confirmed conversation deletion from the inbox or preview (`d` twice, any other key cancels) plus `:delete-thread`; spam review keeps its dedicated delete/train flow.
 - Scrollable pretty/raw message view (`:raw`) with wrapped lines.
 
 ### Chat
@@ -38,8 +39,9 @@ All notable changes to shmail. The project is deployed continuously to Hack Club
 
 ### Operations and quality
 - Environment-only configuration validated at startup (domain, owner, DB path, listen addresses, send budget, Resend key/webhook secret prefixes, demo seed) with a documented `.env.example` and README table.
+- Self-hosted deployments show the configured SSH port and domain in command help, public-endpoint usage, registration/recovery screens, invite modal, recovery modal, and the welcome message.
 - Static Linux binary under systemd on Hack Club Nest, private HTTP listener for the Resend webhook, and Nest-managed domain proxy.
-- `scripts/deploy.sh` (gofmt, vet, tests, build, fresh timestamped backup, upload with retry, sha256 verification, restart, migration/listener/webhook checks), `scripts/backup-remote.sh`, `scripts/restore-remote.sh`, and `docs/runbook.md`.
+- `scripts/deploy.sh` (gofmt, vet, tests, build, fresh timestamped backup, gzip upload with retry, compressed and binary sha256 verification, restart, migration/listener/webhook checks), `scripts/backup-remote.sh`, `scripts/restore-remote.sh`, and `docs/runbook.md`.
 - GitHub Actions CI runs gofmt, vet, tests, Linux build, and a short native fuzz smoke; `scripts/fuzz.sh` runs sanitizer, search parser, mbox parser, spam scoring, webhook verification, and chat normalization fuzz targets locally.
 - Go toolchain pinned to 1.26.12 in `go.mod`; `govulncheck ./...` reports 0 called vulnerabilities (stdlib fixes from 1.26.4 through 1.26.12), and `gosec -quiet ./...` reports no issues after switching chat-mode updates to explicit whitelisted SQL statements and formatting session fallback IDs in decimal.
 - Store, mail, mbox, spam, Resend, webhook, presence, SSH, config, TUI, command-mode, public-endpoint, chat-permission, and feature-flow tests against temp SQLite databases and `httptest` servers.
@@ -49,9 +51,10 @@ All notable changes to shmail. The project is deployed continuously to Hack Club
 - Dark and light palettes tuned to WCAG AA contrast (4.5:1 text roles on normal and selected backgrounds, 3:1 borders/separators), with automated contrast tests.
 - State is never color-only: selected rows use `›`, unread uses `●` plus bold, toasts use `✓`/`!`, and all error lines carry a `!` prefix.
 - Inbox, chat, modal, audit, and wizard layouts are tested from 60×20 up to 140×40.
+- Compact `?` help sheet (essential keys in two columns, 16 lines at 60×20) and a primary-first command palette that filters the full command list and windows long results.
 
 ### Documentation
-- `docs/plan.md`, `docs/architecture.md`, `docs/roadmap.md`, `docs/backlog.md`, `docs/runbook.md`, `docs/clanker-submission.md`, and the README are kept in sync with shipped behavior and migration count (25).
+- `docs/plan.md`, `docs/architecture.md`, `docs/roadmap.md`, `docs/backlog.md`, `docs/runbook.md`, `docs/clanker-submission.md`, and the README are kept in sync with shipped behavior and migration count (25); the README includes motivation, how-it-works, tech stack, screenshots, and honest limits for shipping review.
 - `docs/attachments-spike.md` records Resend/MIME attachment limits and a future SSH-stream design; attachments UI remains deferred.
 - Local gitignored `design/*.html` mockups remain the visual reference and are never committed.
 - Chat media: `docs/demo-chat.gif` recorded with VHS from `docs/demo-chat.tape`, plus `docs/screenshots/chat.png`; README and Clanker submission packet link both.

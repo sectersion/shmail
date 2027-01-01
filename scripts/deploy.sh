@@ -34,6 +34,9 @@ mkdir -p dist
 OUT="dist/shmail-linux-amd64"
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUT" ./cmd/shmail
 LOCAL_SHA="$(sha256sum "$OUT" | awk '{print $1}')"
+GZ="$OUT.gz"
+gzip -c "$OUT" > "$GZ"
+LOCAL_GZ_SHA="$(sha256sum "$GZ" | awk '{print $1}')"
 echo "binary: $OUT ($LOCAL_SHA)"
 
 echo "==> backup"
@@ -41,7 +44,7 @@ bash scripts/backup-remote.sh
 
 echo "==> upload"
 for attempt in 1 2 3; do
-  if scp "${SCP_OPTS[@]}" "$OUT" "$HOST:$REMOTE_DIR/shmail.new"; then
+  if scp "${SCP_OPTS[@]}" "$GZ" "$HOST:$REMOTE_DIR/shmail.new.gz"; then
     break
   fi
   if [[ "$attempt" == "3" ]]; then
@@ -51,23 +54,32 @@ for attempt in 1 2 3; do
   echo "upload attempt $attempt failed; retrying..." >&2
   sleep 2
 done
-REMOTE_SHA="$(ssh "${SSH_OPTS[@]}" "$HOST" "sha256sum $REMOTE_DIR/shmail.new; true" | awk '{print $1}')"
-if [[ "$REMOTE_SHA" != "$LOCAL_SHA" ]]; then
-  echo "sha256 mismatch: local $LOCAL_SHA, remote $REMOTE_SHA" >&2
+REMOTE_GZ_SHA="$(ssh "${SSH_OPTS[@]}" "$HOST" "sha256sum $REMOTE_DIR/shmail.new.gz; true" | awk '{print $1}')"
+if [[ "$REMOTE_GZ_SHA" != "$LOCAL_GZ_SHA" ]]; then
+  echo "sha256 mismatch: local $LOCAL_GZ_SHA, remote $REMOTE_GZ_SHA" >&2
   exit 1
 fi
 
 echo "==> activate"
-ssh "${SSH_OPTS[@]}" "$HOST" bash -s -- "$REMOTE_DIR" <<'REMOTE'
+ssh "${SSH_OPTS[@]}" "$HOST" bash -s -- "$REMOTE_DIR" "$LOCAL_SHA" <<'REMOTE'
 set -euo pipefail
 DIR="$1"
+WANT="$2"
+cd "$DIR"
+gzip -dc shmail.new.gz > shmail.new
+rm -f shmail.new.gz
+GOT="$(sha256sum shmail.new | awk '{print $1}')"
+if [[ "$GOT" != "$WANT" ]]; then
+  echo "sha256 mismatch after decompress: local $WANT, remote $GOT" >&2
+  exit 1
+fi
+chmod 755 shmail.new
 systemctl stop shmail
-mv "$DIR/shmail.new" "$DIR/shmail"
-chmod 755 "$DIR/shmail"
+mv shmail.new shmail
 systemctl start shmail
 sleep 2
 systemctl is-active shmail
-sha256sum "$DIR/shmail"
+sha256sum shmail
 ss -ltnp | grep -E ':2222|:8789'
 true
 REMOTE

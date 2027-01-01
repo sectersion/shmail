@@ -246,8 +246,8 @@ deploy/docker-compose.yml  # optional self-hosting elsewhere (shmail + Caddy)
 
 ## 8. Open items (defaults chosen — change only if reality disagrees)
 
-- **Resend domain** — `vaultless.dev` is verified in Resend, but `shmail.vaultless.dev` is a separate domain that still needs to be added + verified there (within the 3-domain free limit) before sending or receiving at the subdomain. In M3: add it in Resend, copy its MX + SPF/DKIM/DMARC records to Cloudflare, confirm the team's **one free webhook endpoint** is unused, then create the `email.received` webhook → `https://shmail.vaultless.dev/webhooks/resend`.
-- **Cloudflare DNS for `shmail.vaultless.dev`** — Oliver adds: AAAA → `2a01:4f9:3081:399c::1406` (DNS-only, grey cloud) for SSH; MX + TXT from Resend; optionally an `~/.ssh/config` alias note in the README.
+- **Resend domain** — `shmail.vaultless.dev` is added and verified in Resend with sending and receiving enabled; its MX + SPF/DKIM/DMARC records live in Cloudflare, and the single free webhook endpoint points at `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`.
+- **Cloudflare DNS for `shmail.vaultless.dev`** — AAAA → `2a01:4f9:3081:399c::1406` (DNS-only, grey cloud) for SSH; Resend MX + TXT records are live in the zone; optionally add an `~/.ssh/config` alias note to the README.
 - **Nest ports (deployed)** — SSH is fixed at **2222** (`SHMAIL_SSH_ADDR=:2222`, dual-stack, verified reachable over IPv6). The webhook HTTP server binds the container's private IPv4 `10.60.5.8:8789` (`SHMAIL_HTTP_ADDR`), reachable through Nest's managed domain proxy.
 - **Container Caddy (not used)** — shmail's webhook is served through Nest's domain proxy at `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`; do not add a container Caddy block for it.
 - **Owner username** — `oliver` via `SHMAIL_OWNER` (default in config); no action needed unless it changes.

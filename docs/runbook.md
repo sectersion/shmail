@@ -12,7 +12,7 @@ gh run list --repo sectersion/shmail --limit 3
 bash scripts/deploy.sh
 ```
 
-`scripts/deploy.sh` runs `gofmt -l .` (must be empty), `go vet ./...`, `go test ./... -count=1`, cross-compiles `dist/shmail-linux-amd64` with `CGO_ENABLED=0`, takes a timestamped backup with `scripts/backup-remote.sh`, uploads to `/root/shmail/shmail.new`, verifies the sha256, stops `shmail.service`, swaps the binary, restarts, and checks:
+`scripts/deploy.sh` runs `gofmt -l .` (must be empty), `go vet ./...`, `go test ./... -count=1`, cross-compiles `dist/shmail-linux-amd64` with `CGO_ENABLED=0`, takes a timestamped backup with `scripts/backup-remote.sh`, gzips and uploads the binary to `/root/shmail/shmail.new.gz`, verifies the compressed sha256, decompresses and verifies the binary sha256, stops `shmail.service`, swaps the binary, restarts, and checks:
 
 - `systemctl is-active shmail`
 - listeners `*:2222` and `10.60.5.8:8789`
