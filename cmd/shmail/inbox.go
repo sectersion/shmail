@@ -690,6 +690,58 @@ func (b inboxBackend) SpamCount() (int, error) {
 	return b.st.SpamCount(b.user.ID)
 }
 
+// ComposeTemplates returns the account's reusable compose bodies.
+func (b inboxBackend) ComposeTemplates() ([]tui.ComposeTemplateInfo, error) {
+	templates, err := b.st.ListComposeTemplates(b.user.ID)
+	if err != nil {
+		return nil, errors.New("couldn't load templates — try again")
+	}
+	out := make([]tui.ComposeTemplateInfo, 0, len(templates))
+	for _, tpl := range templates {
+		out = append(out, tui.ComposeTemplateInfo{Name: tpl.Name, Body: tpl.Body})
+	}
+	return out, nil
+}
+
+// SaveComposeTemplate stores a sanitized reusable compose body.
+func (b inboxBackend) SaveComposeTemplate(name, body string) error {
+	name = strings.TrimSpace(name)
+	body = strings.TrimSpace(mail.SanitizeText(body))
+	if name == "" {
+		return errors.New("give the template a name")
+	}
+	if len(name) > 40 {
+		return errors.New("template name is too long (max 40 characters)")
+	}
+	if body == "" {
+		return errors.New("write a template body first")
+	}
+	if len(body) > 8000 {
+		return errors.New("template body is too long (max 8000 characters)")
+	}
+	if err := b.st.SaveComposeTemplate(b.user.ID, name, body, time.Now()); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errors.New("account not found — reconnect and try again")
+		}
+		if strings.Contains(err.Error(), "too long") || strings.Contains(err.Error(), "required") {
+			return err
+		}
+		return errors.New("couldn't save that template — try again")
+	}
+	return nil
+}
+
+// DeleteComposeTemplate removes a named compose template from the account.
+func (b inboxBackend) DeleteComposeTemplate(name string) error {
+	if err := b.st.DeleteComposeTemplate(b.user.ID, name); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errors.New("that template is already gone")
+		}
+		return errors.New("couldn't delete that template — try again")
+	}
+	return nil
+}
+
 // SearchHistory returns the account's recent search queries, newest first.
 func (b inboxBackend) SearchHistory() ([]string, error) {
 	history, err := b.st.SearchHistory(b.user.ID, store.MaxSearchHistory)

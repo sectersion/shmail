@@ -90,6 +90,20 @@ type SavedSearchInfo struct {
 	Query string
 }
 
+// TemplateStore persists reusable compose bodies for an account. Backends
+// without template support simply omit it.
+type TemplateStore interface {
+	ComposeTemplates() ([]ComposeTemplateInfo, error)
+	SaveComposeTemplate(name, body string) error
+	DeleteComposeTemplate(name string) error
+}
+
+// ComposeTemplateInfo is one reusable compose body.
+type ComposeTemplateInfo struct {
+	Name string
+	Body string
+}
+
 // DraftInfo is a saved compose draft.
 type DraftInfo struct {
 	ID       string

@@ -22,24 +22,24 @@ If the run has more time, continue with the **Deep projects** below in priority 
 
 ### Chat / IRC-style
 
-- [ ] **Direct messages / query buffers** — 2–3 h. `/msg <nick> <text>`, `/query <nick>`, per-pair DM history, unread counts, no channel modes; privacy/moderation tests. New `chat_dms` schema or channel rows with kind.
-- [ ] **Chat message edit/redact/delete** — 1.5–2 h. Author or op can edit/redact/delete; preserve audit trail; system event; tests for permissions.
-- [ ] **Chat rate limiting and duplicate suppression** — 1–1.5 h. Per-user messages/minute and repeated-line suppression; friendly errors; tests with fake clock.
-- [ ] **Chat history pagination** — 1 h. Load older than last 100 on scroll; stable cursor by message id; tests.
-- [ ] **Chat reply/quote references** — 1 h. `/reply <id> <text>` or selecting a message; render quoted snippet; store reply-to message id.
+- [x] **Direct messages / query buffers** — 2–3 h. `/msg <nick> <text>`, `/query <nick>`, per-pair DM history, unread counts, no channel modes; privacy/moderation tests. New `chat_dms` schema or channel rows with kind.
+- [x] **Chat message edit/redact/delete** — 1.5–2 h. Author or op can edit/redact/delete; preserve audit trail; system event; tests for permissions.
+- [x] **Chat rate limiting and duplicate suppression** — 1–1.5 h. Per-user messages/minute and repeated-line suppression; friendly errors; tests with fake clock.
+- [x] **Chat history pagination** — 1 h. Load older than last 100 on scroll; stable cursor by message id; tests.
+- [x] **Chat reply/quote references** — 1 h. `/reply <id> <text>` or selecting a message; render quoted snippet; store reply-to message id.
 - [ ] **Chat formatting and timestamps** — 45 min. Toggle timestamps, link styling, code spans, `/me` polish; tests.
 - [ ] **Chat moderation modal** — 1 h. Visual ban/invite lists, `/unban`, `/invite` management, mode help in `/help`.
-- [ ] **Chat over SSH command mode** — 1.5 h. `ssh ... "chat list"`, `"chat send #general hi"`, `"chat log #general"`, `"chat who #general"` with plain/JSON output.
-- [ ] **Chat presence/away/idle** — 1 h. `/away [message]`, idle time from session registry, `/who` shows away; tests.
+- [x] **Chat over SSH command mode** — 1.5 h. `ssh ... "chat list"`, `"chat send #general hi"`, `"chat log #general"`, `"chat who #general"` with plain/JSON output.
+- [x] **Chat presence/away/idle** — 1 h. `/away [message]`, idle time from session registry, `/who` shows away; tests.
 - [ ] **Chat notifications** — 45 min. Terminal bell/title unread count for mentions/DMs; no duplicate bell on poll.
-- [ ] **Chat export formats** — 45 min. Plain text and JSON export per channel; date/username/prefix/body; tests.
+- [x] **Chat export formats** — 45 min. Plain text and JSON export per channel; date/username/prefix/body; tests.
 
 ### Email / TUI
 
-- [ ] **Search relevance ranking + highlighted matches** — 2–3 h. FTS5 bm25 ordering for free-text queries, match highlighting in list/preview, operator compatibility tests.
-- [ ] **Saved searches + search history** — 1.5–2 h. Persist recent queries and named saved searches per user; command palette integration; tests.
+- [x] **Search relevance ranking + highlighted matches** — 2–3 h. FTS5 bm25 ordering for free-text queries, match highlighting in list/preview, operator compatibility tests.
+- [x] **Saved searches + search history** — 1.5–2 h. Persist recent queries and named saved searches per user; command palette integration; tests.
 - [ ] **Jump to first unread + message-level unread** — 1.5 h. `n`/`N` or `:first-unread`, per-message read markers, thread unread count consistency; tests.
-- [ ] **Compose templates/snippets** — 1.5 h. `:templates` list/add/delete; insert into compose; sanitize; tests.
+- [x] **Compose templates/snippets** — 1.5 h. `:templates` list/add/delete; insert into compose; sanitize; tests.
 - [ ] **Draft history/versioning** — 1.5–2 h. Keep previous draft snapshots on save, restore/delete; schema + tests.
 - [ ] **Rules management modal** — 1.5–2 h. View/add/remove allow/block entries without remembering commands; validation; tests.
 - [ ] **Spam quarantine review** — 2–3 h. Digest/list of spam, release/delete, train ham/spam from TUI; tests.

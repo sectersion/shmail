@@ -500,6 +500,20 @@ func (m Model) updateComposeKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, m.saveDraftCmd(false)
 		}
 		return m, nil
+	case "ctrl+t":
+		m.modal = modalTemplates
+		m.templateReturnCompose = true
+		m.templateSel = 0
+		m.templatesErr = ""
+		m.templatesLoaded = false
+		if m.liveInbox() {
+			if cmd := m.loadTemplatesCmd(); cmd != nil {
+				return m, cmd
+			}
+		}
+		m.templatesLoaded = true
+		m.templates = nil
+		return m, nil
 	case "ctrl+d":
 		return m.sendCompose()
 	case "tab":

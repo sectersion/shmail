@@ -563,6 +563,75 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 		m.savedSearches = nil
 		m.savedHistory = reverseStrings(m.searchHistory)
 		return m, nil
+	case "templates":
+		m.modal = modalTemplates
+		m.templateSel = 0
+		m.templatesErr = ""
+		m.templatesLoaded = false
+		m.templateReturnCompose = false
+		if m.liveInbox() {
+			if cmd := m.loadTemplatesCmd(); cmd != nil {
+				return m, cmd
+			}
+		}
+		m.templatesLoaded = true
+		m.templates = nil
+		return m, nil
+	case "template":
+		rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), fields[0]))
+		sub := strings.Fields(rest)
+		if len(sub) == 0 {
+			m.cmdError = "usage: :template add <name> <body> · :template delete <name> · :templates"
+			m.modal = modalCommand
+			return m, m.cmdInput.Focus()
+		}
+		switch strings.ToLower(sub[0]) {
+		case "add":
+			name, body, ok := parseTemplateAdd(rest)
+			if !ok {
+				m.cmdError = "usage: :template add <name> <body>"
+				m.modal = modalCommand
+				return m, m.cmdInput.Focus()
+			}
+			if len(name) > 40 {
+				m.cmdError = "template name is too long (max 40 characters)"
+				m.modal = modalCommand
+				return m, m.cmdInput.Focus()
+			}
+			m.modal = modalNone
+			m.cmdError = ""
+			if !m.liveInbox() {
+				m.toastNow("Templates are stored in live sessions", true)
+				return m, m.toastCmd()
+			}
+			if _, ok := m.templateStore(); !ok {
+				m.toastNow("Templates are unavailable", true)
+				return m, m.toastCmd()
+			}
+			return m, m.saveTemplateCmd(name, body)
+		case "delete", "rm":
+			if len(sub) < 2 {
+				m.cmdError = "usage: :template delete <name>"
+				m.modal = modalCommand
+				return m, m.cmdInput.Focus()
+			}
+			name := sub[1]
+			m.modal = modalNone
+			m.cmdError = ""
+			if !m.liveInbox() {
+				m.toastNow("Templates are stored in live sessions", true)
+				return m, m.toastCmd()
+			}
+			if _, ok := m.templateStore(); !ok {
+				m.toastNow("Templates are unavailable", true)
+				return m, m.toastCmd()
+			}
+			return m, m.deleteTemplateCmd(name)
+		default:
+			m.cmdError = "usage: :template add <name> <body> · :template delete <name> · :templates"
+			m.modal = modalCommand
+			return m, m.cmdInput.Focus()
+		}
 	case "save-search":
 		name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), fields[0]))
 		if name == "" {

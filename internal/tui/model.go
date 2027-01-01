@@ -48,6 +48,7 @@ const (
 	modalActivity
 	modalDeleteAccount
 	modalSavedSearches
+	modalTemplates
 )
 
 type focusKind int
@@ -95,25 +96,31 @@ type Model struct {
 	savedLoaded   bool
 	savedErr      string
 	savedSel      int
-	cmdInput      textinput.Model
-	cmdHistory    []string
-	cmdHistIdx    int
-	cmdSel        int
-	cmdError      string
-	inviteCode    string
-	inviteExpires time.Time
-	inviteSeq     int
-	rawText       string
-	contacts      []Contact
-	draftSeq      int
-	drafts        []DraftInfo
-	draftSel      int
-	draftsLoaded  bool
-	draftsErr     string
-	rulesAllowed  []string
-	rulesBlocked  []string
-	rulesLoaded   bool
-	rulesErr      string
+
+	templates             []ComposeTemplateInfo
+	templateSel           int
+	templatesLoaded       bool
+	templatesErr          string
+	templateReturnCompose bool
+	cmdInput              textinput.Model
+	cmdHistory            []string
+	cmdHistIdx            int
+	cmdSel                int
+	cmdError              string
+	inviteCode            string
+	inviteExpires         time.Time
+	inviteSeq             int
+	rawText               string
+	contacts              []Contact
+	draftSeq              int
+	drafts                []DraftInfo
+	draftSel              int
+	draftsLoaded          bool
+	draftsErr             string
+	rulesAllowed          []string
+	rulesBlocked          []string
+	rulesLoaded           bool
+	rulesErr              string
 
 	sshKeys        []SSHKeyInfo
 	keysLoaded     bool
@@ -380,6 +387,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case savedSearchDeletedMsg:
 		return m.finishSavedSearchDeleted(msg)
+
+	case templatesMsg:
+		return m.finishTemplates(msg)
+
+	case templateSavedMsg:
+		return m.finishTemplateSaved(msg)
+
+	case templateDeletedMsg:
+		return m.finishTemplateDeleted(msg)
 
 	case draftDeletedMsg:
 		return m.finishDraftDeleted(msg)
@@ -710,6 +726,8 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.updateDeleteAccountKey(msg)
 	case modalSavedSearches:
 		return m.updateSavedSearchesKey(msg)
+	case modalTemplates:
+		return m.updateTemplatesKey(msg)
 	case modalHelp, modalKeys, modalInvite, modalRaw, modalContacts, modalRules:
 		if k == "esc" || k == "?" || k == "q" || k == "enter" {
 			m.modal = modalNone
@@ -957,6 +975,8 @@ func (m Model) inboxView() string {
 		base = overlayCenter(base, m.rulesModalView(), m.width, m.height)
 	case modalSavedSearches:
 		base = overlayCenter(base, m.savedSearchesModalView(), m.width, m.height)
+	case modalTemplates:
+		base = overlayCenter(base, m.templatesModalView(), m.width, m.height)
 	case modalDisconnected:
 		base = overlayCenter(base, m.disconnectedView(), m.width, m.height)
 	case modalKeyAdd:

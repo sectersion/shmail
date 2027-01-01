@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -89,6 +90,11 @@ type fakeInboxBackend struct {
 	savedDeleteCalls []string
 	searchErr        error
 	savedErr         error
+
+	templates       []ComposeTemplateInfo
+	templateSaves   []ComposeTemplateInfo
+	templateDeletes []string
+	templateErr     error
 }
 
 func (f *fakeInboxBackend) Send(req SendRequest) (SendOutcome, error) {
@@ -211,6 +217,56 @@ func (f *fakeInboxBackend) SpamCount() (int, error) {
 		}
 	}
 	return n, nil
+}
+
+func (f *fakeInboxBackend) ComposeTemplates() ([]ComposeTemplateInfo, error) {
+	if f.templateErr != nil {
+		return nil, f.templateErr
+	}
+	return append([]ComposeTemplateInfo(nil), f.templates...), nil
+}
+
+func (f *fakeInboxBackend) SaveComposeTemplate(name, body string) error {
+	if f.templateErr != nil {
+		return f.templateErr
+	}
+	if name == "" || body == "" {
+		return errors.New("template name and body are required")
+	}
+	f.templateSaves = append(f.templateSaves, ComposeTemplateInfo{Name: name, Body: body})
+	replaced := false
+	for i := range f.templates {
+		if f.templates[i].Name == name {
+			f.templates[i].Body = body
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		f.templates = append(f.templates, ComposeTemplateInfo{Name: name, Body: body})
+	}
+	sort.SliceStable(f.templates, func(i, j int) bool {
+		li, lj := strings.ToLower(f.templates[i].Name), strings.ToLower(f.templates[j].Name)
+		if li != lj {
+			return li < lj
+		}
+		return f.templates[i].Name < f.templates[j].Name
+	})
+	return nil
+}
+
+func (f *fakeInboxBackend) DeleteComposeTemplate(name string) error {
+	if f.templateErr != nil {
+		return f.templateErr
+	}
+	f.templateDeletes = append(f.templateDeletes, name)
+	for i, tpl := range f.templates {
+		if tpl.Name == name {
+			f.templates = append(f.templates[:i], f.templates[i+1:]...)
+			return nil
+		}
+	}
+	return errors.New("that template is already gone")
 }
 
 func (f *fakeInboxBackend) SearchHistory() ([]string, error) {
