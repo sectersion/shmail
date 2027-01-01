@@ -11,6 +11,10 @@ import (
 	"github.com/sectersion/shmail/internal/store"
 )
 
+func whoHelpText(domain, port string) string {
+	return fmt.Sprintf("usage: ssh who@%s -p %s \"who [--json]\"\n\nLists who is online right now with idle state, away message, channels, connected time, and session count. Accounts can opt out with :settings public directory off.\n", domain, port)
+}
+
 // whoOutput is one account's live presence as JSON.
 type whoOutput struct {
 	Username    string    `json:"username"`

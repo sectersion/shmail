@@ -66,7 +66,13 @@ func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 	args := s.Command()
 	if s.User() == sshserver.WhoUser {
 		jsonOut, rest := takeJSONFlag(args)
-		if len(rest) == 0 || (len(rest) == 1 && strings.EqualFold(rest[0], "who")) || (len(rest) == 1 && (rest[0] == "help" || rest[0] == "-h" || rest[0] == "--help")) {
+		if len(rest) == 1 && (rest[0] == "help" || rest[0] == "-h" || rest[0] == "--help") {
+			if _, err := io.WriteString(s, whoHelpText(cfg.Domain, sshPortFromAddr(cfg.SSHAddr))); err != nil {
+				commandFail(s, err)
+			}
+			return
+		}
+		if len(rest) == 0 || (len(rest) == 1 && strings.EqualFold(rest[0], "who")) {
 			if err := runWhoDirectoryCommand(s, activePresence, st, jsonOut); err != nil {
 				commandFail(s, err)
 			}

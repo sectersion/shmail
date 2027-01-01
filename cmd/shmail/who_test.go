@@ -113,6 +113,10 @@ func TestSSHWhoEndpointAndRegisteredWho(t *testing.T) {
 	if code != 0 || errOut != "" || !strings.Contains(out, cfg.Owner) {
 		t.Fatalf("who@ shell exit=%d stderr=%q out=%q", code, errOut, out)
 	}
+	out, errOut, code = runSSHCommand(t, addr, "who", whoSigner, "help", "")
+	if code != 0 || errOut != "" || !strings.Contains(out, "usage: ssh who@") || !strings.Contains(out, "who [--json]") {
+		t.Fatalf("who@ help exit=%d stderr=%q out=%q", code, errOut, out)
+	}
 
 	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "who", "")
 	if code != 0 || errOut != "" || !strings.Contains(out, cfg.Owner) {
