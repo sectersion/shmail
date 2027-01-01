@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -123,5 +124,116 @@ func TestSSHCommandHelpErrorsAndRestrictions(t *testing.T) {
 	registerSigner, _ := newClientKey(t)
 	if _, errOut, code = runSSHCommand(t, addr, "register", registerSigner, "search", ""); code != 1 || !strings.Contains(errOut, "registered accounts") {
 		t.Fatalf("register command exit=%d err=%q", code, errOut)
+	}
+}
+
+func TestSSHCommandV2StatusJSONContactsRulesRawAndRetry(t *testing.T) {
+	cfg, st, addr := newTestServer(t)
+	now := time.Now()
+	signer, fp := newClientKey(t)
+	owner, err := st.RegisterOwner(cfg.Owner, cfg.Owner, testKeyInput(fp), now)
+	if err != nil {
+		t.Fatalf("RegisterOwner: %v", err)
+	}
+	if ok, err := st.SeedDemoMail(owner.ID, owner.Username+"@"+cfg.Domain, now); err != nil || !ok {
+		t.Fatalf("SeedDemoMail = %v, %v", ok, err)
+	}
+	if err := st.AllowSender(owner.ID, "maya@chen.dev", now); err != nil {
+		t.Fatalf("AllowSender: %v", err)
+	}
+	if err := st.BlockSender(owner.ID, "spam@example.com", now); err != nil {
+		t.Fatalf("BlockSender: %v", err)
+	}
+	threads, err := st.SearchThreads(owner.ID, "maya")
+	if err != nil || len(threads) == 0 {
+		t.Fatalf("SearchThreads: %+v, %v", threads, err)
+	}
+	maya := threads[0]
+
+	out, errOut, code := runSSHCommand(t, addr, cfg.Owner, signer, "status", "")
+	if code != 0 || errOut != "" || !strings.Contains(out, "account: "+cfg.Owner) || !strings.Contains(out, "sends today: ") || !strings.Contains(out, "/10") || !strings.Contains(out, "online: true") {
+		t.Fatalf("status exit=%d stderr=%q out=%q", code, errOut, out)
+	}
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "status --json", "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("status json exit=%d stderr=%q", code, errOut)
+	}
+	var status map[string]any
+	if err := json.Unmarshal([]byte(out), &status); err != nil {
+		t.Fatalf("status json decode: %v\n%s", err, out)
+	}
+	if status["account"] != cfg.Owner || status["daily_limit"].(float64) != 10 || status["online"] != true {
+		t.Fatalf("status json = %+v", status)
+	}
+
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "search --json maya", "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("search json exit=%d stderr=%q", code, errOut)
+	}
+	var search []map[string]any
+	if err := json.Unmarshal([]byte(out), &search); err != nil || len(search) == 0 {
+		t.Fatalf("search json = %+v, %v\n%s", search, err, out)
+	}
+	if search[0]["subject"] == "" || search[0]["id"].(float64) != float64(maya.ID) {
+		t.Fatalf("search json row = %+v", search[0])
+	}
+
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, fmt.Sprintf("read --json %d", maya.ID), "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("read json exit=%d stderr=%q", code, errOut)
+	}
+	var read map[string]any
+	if err := json.Unmarshal([]byte(out), &read); err != nil || read["thread_id"].(float64) != float64(maya.ID) {
+		t.Fatalf("read json = %+v, %v\n%s", read, err, out)
+	}
+	if msgs, ok := read["messages"].([]any); !ok || len(msgs) == 0 {
+		t.Fatalf("read json messages = %+v", read["messages"])
+	}
+
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "export --json maya", "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("export json exit=%d stderr=%q", code, errOut)
+	}
+	var exported []map[string]any
+	if err := json.Unmarshal([]byte(out), &exported); err != nil || len(exported) == 0 || exported[0]["body"] == "" {
+		t.Fatalf("export json = %+v, %v\n%s", exported, err, out)
+	}
+
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, fmt.Sprintf("raw %d", maya.ID), "")
+	if code != 0 || errOut != "" || !strings.Contains(out, "Status: received") || !strings.Contains(out, "can I try it?") {
+		t.Fatalf("raw exit=%d stderr=%q out=%q", code, errOut, out)
+	}
+
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "contacts", "")
+	if code != 0 || errOut != "" || !strings.Contains(out, "maya@chen.dev") {
+		t.Fatalf("contacts exit=%d stderr=%q out=%q", code, errOut, out)
+	}
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "contacts --json", "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("contacts json exit=%d stderr=%q", code, errOut)
+	}
+	var contacts []map[string]any
+	if err := json.Unmarshal([]byte(out), &contacts); err != nil || len(contacts) == 0 {
+		t.Fatalf("contacts json = %+v, %v\n%s", contacts, err, out)
+	}
+
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "rules", "")
+	if code != 0 || errOut != "" || !strings.Contains(out, "allow\tmaya@chen.dev") || !strings.Contains(out, "block\tspam@example.com") {
+		t.Fatalf("rules exit=%d stderr=%q out=%q", code, errOut, out)
+	}
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "rules --json", "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("rules json exit=%d stderr=%q", code, errOut)
+	}
+	var rules map[string][]string
+	if err := json.Unmarshal([]byte(out), &rules); err != nil || len(rules["allow"]) != 1 || len(rules["block"]) != 1 {
+		t.Fatalf("rules json = %+v, %v\n%s", rules, err, out)
+	}
+
+	if _, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "retry nope", ""); code != 1 || !strings.Contains(errOut, "can't be retried") {
+		t.Fatalf("retry bad id exit=%d err=%q", code, errOut)
+	}
+	if _, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "retry", ""); code != 1 || !strings.Contains(errOut, "usage: retry") {
+		t.Fatalf("retry usage exit=%d err=%q", code, errOut)
 	}
 }

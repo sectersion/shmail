@@ -752,6 +752,12 @@ type Contact struct {
 	Count int
 }
 
+// ContactsFromThreads builds the contact list used by the TUI and command
+// mode from a user's mail history.
+func ContactsFromThreads(threads []Thread, self string) []Contact {
+	return contactsFromThreads(threads, self)
+}
+
 func contactsFromThreads(threads []Thread, self string) []Contact {
 	self = strings.ToLower(strings.TrimSpace(self))
 	byAddr := map[string]*Contact{}

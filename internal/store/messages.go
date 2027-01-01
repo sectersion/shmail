@@ -572,3 +572,25 @@ func (s *Store) InsertMessage(m Message) (Message, error) {
 	}
 	return out, nil
 }
+
+// MailboxStats summarizes a user's non-spam and spam threads.
+type MailboxStats struct {
+	Threads int
+	Unread  int
+	Spam    int
+}
+
+// MailboxStats returns thread, unread, and spam counts for status displays.
+func (s *Store) MailboxStats(userID int64) (MailboxStats, error) {
+	var st MailboxStats
+	if err := s.db.QueryRow(
+		`SELECT COUNT(*), COALESCE(SUM(unread_count), 0) FROM threads WHERE user_id = ? AND is_spam = 0`,
+		userID,
+	).Scan(&st.Threads, &st.Unread); err != nil {
+		return MailboxStats{}, fmt.Errorf("count threads: %w", err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM threads WHERE user_id = ? AND is_spam = 1`, userID).Scan(&st.Spam); err != nil {
+		return MailboxStats{}, fmt.Errorf("count spam threads: %w", err)
+	}
+	return st, nil
+}

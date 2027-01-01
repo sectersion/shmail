@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -22,15 +23,25 @@ import (
 const commandUsage = `shmail command mode
 
 usage:
-  ssh <user>@shmail.vaultless.dev -p 2222 "search [query]"
-  ssh <user>@shmail.vaultless.dev -p 2222 "read <thread-id>"
+  ssh <user>@shmail.vaultless.dev -p 2222 "search [--json] [query]"
+  ssh <user>@shmail.vaultless.dev -p 2222 "read [--json] <thread-id>"
   ssh <user>@shmail.vaultless.dev -p 2222 "send --to <addr> [--cc <addr>] [--bcc <addr>] --subject <subject>" < message.txt
-  ssh <user>@shmail.vaultless.dev -p 2222 "export [query]" > inbox.mbox
+  ssh <user>@shmail.vaultless.dev -p 2222 "export [--json] [query]" > inbox.mbox
+  ssh <user>@shmail.vaultless.dev -p 2222 "raw <thread-id>"
+  ssh <user>@shmail.vaultless.dev -p 2222 "status [--json]"
+  ssh <user>@shmail.vaultless.dev -p 2222 "contacts [--json]"
+  ssh <user>@shmail.vaultless.dev -p 2222 "rules [--json]"
+  ssh <user>@shmail.vaultless.dev -p 2222 "retry <message-id>"
 
 search   list matching threads with their ids
 read     print one thread's messages
 send     send a new message; the body is read from stdin
 export   write matching threads as an mbox stream (alias: mbox)
+raw      print one thread's stored messages with full headers
+status   show account, mailbox, and send-limit status
+contacts people you've mailed with
+rules    show allowlist and blocklist entries
+retry    resend a failed outbound message
 who      list who is online right now (also: ssh who@shmail.vaultless.dev -p 2222)
 `
 
@@ -91,6 +102,16 @@ func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 		err = runSendCommand(s, backend, args[1:])
 	case "export", "mbox":
 		err = runExportCommand(s, backend, args[1:])
+	case "raw":
+		err = runRawCommand(s, backend, args[1:])
+	case "status":
+		err = runStatusCommand(s, backend, args[1:])
+	case "contacts":
+		err = runContactsCommand(s, backend, args[1:])
+	case "rules":
+		err = runRulesCommand(s, backend, args[1:])
+	case "retry":
+		err = runRetryCommand(s, backend, args[1:])
 	case "who":
 		err = runWhoCommand(s, activePresence)
 	default:
@@ -106,10 +127,62 @@ func commandFail(s ssh.Session, err error) {
 	_ = s.Exit(1)
 }
 
+func takeJSONFlag(args []string) (bool, []string) {
+	jsonOut := false
+	rest := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == "--json" || a == "-json" {
+			jsonOut = true
+			continue
+		}
+		rest = append(rest, a)
+	}
+	return jsonOut, rest
+}
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+type jsonSearchResult struct {
+	ID        int64  `json:"id"`
+	Status    string `json:"status"`
+	Time      string `json:"time"`
+	From      string `json:"from"`
+	FromEmail string `json:"from_email"`
+	To        string `json:"to,omitempty"`
+	Subject   string `json:"subject"`
+	Snippet   string `json:"snippet,omitempty"`
+	Spam      bool   `json:"spam,omitempty"`
+}
+
 func runSearchCommand(w io.Writer, b inboxBackend, args []string) error {
+	jsonOut, args := takeJSONFlag(args)
 	threads, err := b.LoadThreads(strings.Join(args, " "))
 	if err != nil {
 		return fmt.Errorf("search: %w", err)
+	}
+	if jsonOut {
+		out := make([]jsonSearchResult, 0, len(threads))
+		for _, th := range threads {
+			status := "read"
+			if th.Unread {
+				status = "unread"
+			}
+			id, _ := strconv.ParseInt(th.ID, 10, 64)
+			snippet := th.MatchSnippet
+			if snippet == "" {
+				snippet = th.Snippet()
+			}
+			out = append(out, jsonSearchResult{
+				ID: id, Status: status, Time: th.Time,
+				From: th.FromName, FromEmail: th.FromEmail, To: th.To,
+				Subject: th.Subject, Snippet: snippet, Spam: th.IsSpam,
+			})
+		}
+		return writeJSON(w, out)
 	}
 	for _, th := range threads {
 		who, addr := "from", th.FromEmail
@@ -136,13 +209,55 @@ func runSearchCommand(w io.Writer, b inboxBackend, args []string) error {
 	return nil
 }
 
+type jsonMessage struct {
+	ID             int64  `json:"id"`
+	ThreadID       int64  `json:"thread_id,omitempty"`
+	Direction      string `json:"direction,omitempty"`
+	From           string `json:"from"`
+	FromName       string `json:"from_name,omitempty"`
+	FromEmail      string `json:"from_email"`
+	To             string `json:"to,omitempty"`
+	CC             string `json:"cc,omitempty"`
+	BCC            string `json:"bcc,omitempty"`
+	Subject        string `json:"subject"`
+	Date           string `json:"date"`
+	MessageID      string `json:"message_id,omitempty"`
+	InReplyTo      string `json:"in_reply_to,omitempty"`
+	References     string `json:"references,omitempty"`
+	Body           string `json:"body"`
+	Status         string `json:"status,omitempty"`
+	DeliveryStatus string `json:"delivery_status,omitempty"`
+	DeliveryError  string `json:"delivery_error,omitempty"`
+	SpamScore      int    `json:"spam_score,omitempty"`
+	SpamReason     string `json:"spam_reason,omitempty"`
+}
+
+func jsonMessageFromStore(m store.Message, includeThread bool) jsonMessage {
+	out := jsonMessage{
+		ID: m.ID, Direction: m.Direction,
+		From:     mail.FormatAddress(m.FromName, m.FromAddr),
+		FromName: m.FromName, FromEmail: m.FromAddr,
+		To: strings.Join(m.ToAddrs, ", "), CC: strings.Join(m.CCAddrs, ", "), BCC: strings.Join(m.BCCAddrs, ", "),
+		Subject: m.Subject, Date: m.CreatedAt.UTC().Format(time.RFC3339),
+		MessageID: m.MessageIDHeader, InReplyTo: m.InReplyTo, References: m.Refs,
+		Body: m.BodyText, Status: m.Status,
+		DeliveryStatus: m.DeliveryStatus, DeliveryError: m.DeliveryError,
+		SpamScore: m.SpamScore, SpamReason: m.SpamReason,
+	}
+	if includeThread {
+		out.ThreadID = m.ThreadID
+	}
+	return out
+}
+
 func runReadCommand(w io.Writer, b inboxBackend, args []string) error {
+	jsonOut, args := takeJSONFlag(args)
 	if len(args) != 1 {
-		return errors.New("usage: read <thread-id>")
+		return errors.New("usage: read [--json] <thread-id>")
 	}
 	id, err := strconv.ParseInt(args[0], 10, 64)
 	if err != nil {
-		return errors.New("usage: read <thread-id>")
+		return errors.New("usage: read [--json] <thread-id>")
 	}
 	if _, err := b.st.ThreadForUser(b.user.ID, id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -153,6 +268,16 @@ func runReadCommand(w io.Writer, b inboxBackend, args []string) error {
 	msgs, err := b.st.ListThreadMessages(b.user.ID, id)
 	if err != nil {
 		return fmt.Errorf("read thread: %w", err)
+	}
+	if jsonOut {
+		out := make([]jsonMessage, 0, len(msgs))
+		for _, m := range msgs {
+			out = append(out, jsonMessageFromStore(m, false))
+		}
+		return writeJSON(w, struct {
+			ThreadID int64         `json:"thread_id"`
+			Messages []jsonMessage `json:"messages"`
+		}{ThreadID: id, Messages: out})
 	}
 	loc := userLocation(b.st, b.user.ID)
 	for i, m := range msgs {
@@ -216,15 +341,23 @@ func runSendCommand(s ssh.Session, b inboxBackend, args []string) error {
 }
 
 func runExportCommand(w io.Writer, b inboxBackend, args []string) error {
+	jsonOut, args := takeJSONFlag(args)
 	threads, err := b.st.SearchThreads(b.user.ID, strings.Join(args, " "))
 	if err != nil {
 		return fmt.Errorf("export: %w", err)
 	}
 	loc := userLocation(b.st, b.user.ID)
+	var all []jsonMessage
 	for _, th := range threads {
 		msgs, err := b.st.ListThreadMessages(b.user.ID, th.ID)
 		if err != nil {
 			return fmt.Errorf("export thread %d: %w", th.ID, err)
+		}
+		if jsonOut {
+			for _, m := range msgs {
+				all = append(all, jsonMessageFromStore(m, true))
+			}
+			continue
 		}
 		for _, m := range msgs {
 			if err := writeMboxMessage(w, m, loc); err != nil {
@@ -232,7 +365,185 @@ func runExportCommand(w io.Writer, b inboxBackend, args []string) error {
 			}
 		}
 	}
+	if jsonOut {
+		if all == nil {
+			all = []jsonMessage{}
+		}
+		return writeJSON(w, all)
+	}
 	return nil
+}
+
+func runRawCommand(w io.Writer, b inboxBackend, args []string) error {
+	_, args = takeJSONFlag(args)
+	if len(args) != 1 {
+		return errors.New("usage: raw <thread-id>")
+	}
+	id, err := strconv.ParseInt(args[0], 10, 64)
+	if err != nil {
+		return errors.New("usage: raw <thread-id>")
+	}
+	if _, err := b.st.ThreadForUser(b.user.ID, id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errors.New("thread not found")
+		}
+		return fmt.Errorf("raw thread: %w", err)
+	}
+	msgs, err := b.st.ListThreadMessages(b.user.ID, id)
+	if err != nil {
+		return fmt.Errorf("raw thread: %w", err)
+	}
+	loc := userLocation(b.st, b.user.ID)
+	for i, m := range msgs {
+		if i > 0 {
+			if _, err := fmt.Fprintln(w); err != nil {
+				return err
+			}
+		}
+		if _, err := fmt.Fprintln(w, rawMessageText(m, loc)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type jsonStatus struct {
+	Account         string `json:"account"`
+	Email           string `json:"email"`
+	Owner           bool   `json:"owner"`
+	Threads         int    `json:"threads"`
+	Unread          int    `json:"unread"`
+	Spam            int    `json:"spam"`
+	SendsToday      int    `json:"sends_today"`
+	SendsThisMinute int    `json:"sends_this_minute"`
+	GlobalSends     int    `json:"global_sends_today"`
+	DailyLimit      int    `json:"daily_limit"`
+	MinuteLimit     int    `json:"minute_limit"`
+	GlobalLimit     int    `json:"global_limit"`
+	Online          bool   `json:"online"`
+	OnlineSessions  int    `json:"online_sessions"`
+}
+
+func runStatusCommand(w io.Writer, b inboxBackend, args []string) error {
+	jsonOut, _ := takeJSONFlag(args)
+	stats, err := b.st.MailboxStats(b.user.ID)
+	if err != nil {
+		return fmt.Errorf("status: %w", err)
+	}
+	usage, err := b.st.SendUsage(b.user.ID, time.Now())
+	if err != nil {
+		return fmt.Errorf("status: %w", err)
+	}
+	online := false
+	sessions := 0
+	if activePresence != nil {
+		st := activePresence.UserStatus(b.user.Username)
+		sessions = st.Sessions
+		online = sessions > 0
+	}
+	if jsonOut {
+		return writeJSON(w, jsonStatus{
+			Account: b.user.Username, Email: b.email(), Owner: b.user.IsOwner,
+			Threads: stats.Threads, Unread: stats.Unread, Spam: stats.Spam,
+			SendsToday: usage.UserDay, SendsThisMinute: usage.UserMinute, GlobalSends: usage.GlobalDay,
+			DailyLimit: b.limits.PerUserDay, MinuteLimit: b.limits.PerUserMin, GlobalLimit: b.limits.GlobalDay,
+			Online: online, OnlineSessions: sessions,
+		})
+	}
+	_, err = fmt.Fprintf(w, "account: %s\nemail: %s\nowner: %t\nthreads: %d\nunread: %d\nspam: %d\nsends today: %d/%d\nsends this minute: %d/%d\nglobal sends today: %d/%d\nonline: %t (%d sessions)\n",
+		b.user.Username, b.email(), b.user.IsOwner,
+		stats.Threads, stats.Unread, stats.Spam,
+		usage.UserDay, b.limits.PerUserDay,
+		usage.UserMinute, b.limits.PerUserMin,
+		usage.GlobalDay, b.limits.GlobalDay,
+		online, sessions)
+	return err
+}
+
+type jsonContact struct {
+	Addr  string `json:"addr"`
+	Name  string `json:"name,omitempty"`
+	Count int    `json:"count"`
+}
+
+func runContactsCommand(w io.Writer, b inboxBackend, args []string) error {
+	jsonOut, _ := takeJSONFlag(args)
+	threads, err := b.LoadThreads("")
+	if err != nil {
+		return fmt.Errorf("contacts: %w", err)
+	}
+	contacts := tui.ContactsFromThreads(threads, b.email())
+	if jsonOut {
+		out := make([]jsonContact, 0, len(contacts))
+		for _, c := range contacts {
+			out = append(out, jsonContact{Addr: c.Addr, Name: c.Name, Count: c.Count})
+		}
+		return writeJSON(w, out)
+	}
+	for _, c := range contacts {
+		if c.Name != "" {
+			if _, err := fmt.Fprintf(w, "%s\t%s\t%d\n", c.Addr, c.Name, c.Count); err != nil {
+				return err
+			}
+		} else {
+			if _, err := fmt.Fprintf(w, "%s\t%d\n", c.Addr, c.Count); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func runRulesCommand(w io.Writer, b inboxBackend, args []string) error {
+	jsonOut, _ := takeJSONFlag(args)
+	allowed, blocked, err := b.Rules()
+	if err != nil {
+		return fmt.Errorf("rules: %w", err)
+	}
+	if jsonOut {
+		return writeJSON(w, struct {
+			Allow []string `json:"allow"`
+			Block []string `json:"block"`
+		}{Allow: nonNilStrings(allowed), Block: nonNilStrings(blocked)})
+	}
+	for _, a := range allowed {
+		if _, err := fmt.Fprintf(w, "allow\t%s\n", a); err != nil {
+			return err
+		}
+	}
+	for _, a := range blocked {
+		if _, err := fmt.Fprintf(w, "block\t%s\n", a); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func nonNilStrings(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
+}
+
+func runRetryCommand(w io.Writer, b inboxBackend, args []string) error {
+	jsonOut, args := takeJSONFlag(args)
+	if len(args) != 1 {
+		return errors.New("usage: retry <message-id>")
+	}
+	out, err := b.Retry(args[0])
+	if err != nil {
+		return fmt.Errorf("retry: %w", err)
+	}
+	if jsonOut {
+		return writeJSON(w, struct {
+			MessageID string `json:"message_id"`
+			ThreadID  string `json:"thread_id"`
+			To        string `json:"to"`
+		}{MessageID: out.MessageID, ThreadID: out.ThreadID, To: out.To})
+	}
+	_, err = fmt.Fprintf(w, "retried message %s to %s (thread %s)\n", out.MessageID, out.To, out.ThreadID)
+	return err
 }
 
 func writeReadableMessage(w io.Writer, m store.Message, loc *time.Location) error {

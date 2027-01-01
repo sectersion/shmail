@@ -309,3 +309,30 @@ func (s *Store) ReserveRetry(messageID, userID int64, limits SendLimits, now tim
 	m.CreatedAt = fromUnix(created)
 	return m, nil
 }
+
+// SendUsage is the current outbound send count for a user and the global
+// budget, using the same active-message definition as the rate limiter.
+type SendUsage struct {
+	UserDay    int
+	UserMinute int
+	GlobalDay  int
+}
+
+// SendUsage returns the current send counts for status displays.
+func (s *Store) SendUsage(userID int64, now time.Time) (SendUsage, error) {
+	utc := now.UTC()
+	dayStart := time.Date(utc.Year(), utc.Month(), utc.Day(), 0, 0, 0, 0, time.UTC)
+	minuteStart := utc.Add(-time.Minute)
+	const active = `direction = 'out' AND status IN ('queued', 'sent')`
+	var u SendUsage
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE user_id = ? AND `+active+` AND created_at >= ?`, userID, dayStart.Unix()).Scan(&u.UserDay); err != nil {
+		return SendUsage{}, fmt.Errorf("count daily sends: %w", err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE user_id = ? AND `+active+` AND created_at >= ?`, userID, minuteStart.Unix()).Scan(&u.UserMinute); err != nil {
+		return SendUsage{}, fmt.Errorf("count minute sends: %w", err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE `+active+` AND created_at >= ?`, dayStart.Unix()).Scan(&u.GlobalDay); err != nil {
+		return SendUsage{}, fmt.Errorf("count global sends: %w", err)
+	}
+	return u, nil
+}
