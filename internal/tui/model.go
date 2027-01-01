@@ -79,15 +79,15 @@ type Model struct {
 	screen screen
 	focus  focusKind
 
-	account      Account
-	threads      []Thread
-	selected     int
-	selectNewest bool
-	query        string
-	spamView     bool
-	spamDeleteID string
-	spamCount    int
-	showQuotes   bool
+	account        Account
+	threads        []Thread
+	selected       int
+	selectNewest   bool
+	query          string
+	spamView       bool
+	deleteThreadID string
+	spamCount      int
+	showQuotes     bool
 
 	modal modalKind
 
@@ -877,6 +877,9 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if k == "ctrl+c" {
 		return m, tea.Quit
 	}
+	if m.deleteThreadID != "" && (m.modal != modalNone || m.searching || k != "d") {
+		m.deleteThreadID = ""
+	}
 
 	switch m.modal {
 	case modalDisconnected:
@@ -936,13 +939,13 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.spamView && m.focus == focusList {
 		switch k {
 		case "r":
-			m.spamDeleteID = ""
+			m.deleteThreadID = ""
 			return m.markSelectedSpam(false)
 		case "s":
-			m.spamDeleteID = ""
+			m.deleteThreadID = ""
 			return m.trainSelectedSpam()
 		case "d":
-			return m.deleteSelectedSpam()
+			return m.deleteSelectedThread()
 		}
 	}
 
@@ -1098,6 +1101,8 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.moveSelection(1)
 		}
+	case key.Matches(msg, m.keys.Delete):
+		return m.deleteSelectedThread()
 	case key.Matches(msg, m.keys.Quit):
 		return m.quitSession()
 	}

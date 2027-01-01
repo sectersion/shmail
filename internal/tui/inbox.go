@@ -389,8 +389,9 @@ type spamTrainedMsg struct {
 }
 
 type threadDeletedMsg struct {
-	id  string
-	err error
+	id   string
+	spam bool
+	err  error
 }
 
 type allowResultMsg struct {
@@ -782,7 +783,7 @@ func (m Model) finishSpamResult(msg spamResultMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) toggleSpamView() (tea.Model, tea.Cmd) {
 	m.spamView = !m.spamView
-	m.spamDeleteID = ""
+	m.deleteThreadID = ""
 	m.selected = 0
 	m.previewFor = ""
 	m.clampSelection()
@@ -799,7 +800,7 @@ func (m Model) toggleSpamView() (tea.Model, tea.Cmd) {
 }
 
 func (m Model) markSelectedSpam(spam bool) (tea.Model, tea.Cmd) {
-	m.spamDeleteID = ""
+	m.deleteThreadID = ""
 	i := m.selectedThreadIdx()
 	if i < 0 {
 		m.toastNow("No conversation selected", true)
@@ -1084,33 +1085,38 @@ func (m Model) finishSpamTrained(msg spamTrainedMsg) (tea.Model, tea.Cmd) {
 	return m, m.toastCmd()
 }
 
-func (m Model) deleteThreadCmd(id string) tea.Cmd {
+func (m Model) deleteThreadCmd(id string, spam bool) tea.Cmd {
 	backend := m.inboxBackend
 	if backend == nil {
 		return nil
 	}
 	return func() tea.Msg {
-		return threadDeletedMsg{id: id, err: backend.DeleteThread(id)}
+		return threadDeletedMsg{id: id, spam: spam, err: backend.DeleteThread(id)}
 	}
 }
 
-func (m Model) deleteSelectedSpam() (tea.Model, tea.Cmd) {
+func (m Model) deleteSelectedThread() (tea.Model, tea.Cmd) {
 	i := m.selectedThreadIdx()
 	if i < 0 {
-		m.toastNow("No spam conversation selected", true)
+		m.toastNow("No conversation selected", true)
 		return m, m.toastCmd()
 	}
 	t := m.threads[i]
-	if !t.IsSpam {
+	if m.spamView && !t.IsSpam {
 		m.toastNow("Only spam conversations can be deleted here", true)
 		return m, m.toastCmd()
 	}
-	if m.spamDeleteID != t.ID {
-		m.spamDeleteID = t.ID
-		m.toastNow("Press d again to permanently delete this spam", false)
+	if m.deleteThreadID != t.ID {
+		m.deleteThreadID = t.ID
+		if m.spamView || t.IsSpam {
+			m.toastNow("Press d again to permanently delete this spam", false)
+		} else {
+			m.toastNow("Press d again to permanently delete this conversation", false)
+		}
 		return m, m.toastCmd()
 	}
-	m.spamDeleteID = ""
+	m.deleteThreadID = ""
+	spam := m.spamView || t.IsSpam
 	if !m.liveInbox() {
 		out := m.threads[:0]
 		for _, th := range m.threads {
@@ -1119,21 +1125,26 @@ func (m Model) deleteSelectedSpam() (tea.Model, tea.Cmd) {
 			}
 		}
 		m.threads = out
-		if m.spamCount > 0 {
+		if t.IsSpam && m.spamCount > 0 {
 			m.spamCount--
 		}
-		m.selected = 0
+		m.focus = focusList
 		m.clampSelection()
 		m.previewFor = ""
 		m.refreshPreview()
-		m.toastNow("Deleted spam conversation", false)
+		if spam {
+			m.toastNow("Deleted spam conversation", false)
+		} else {
+			m.toastNow("Deleted conversation", false)
+		}
 		return m, m.toastCmd()
 	}
-	return m, m.deleteThreadCmd(t.ID)
+	return m, m.deleteThreadCmd(t.ID, spam)
 }
 
 func (m Model) finishThreadDeleted(msg threadDeletedMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
+		m.deleteThreadID = ""
 		m.toastNow(msg.err.Error(), true)
 		return m, m.toastCmd()
 	}
@@ -1144,11 +1155,19 @@ func (m Model) finishThreadDeleted(msg threadDeletedMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	m.threads = out
-	m.spamDeleteID = ""
+	if msg.spam && m.spamCount > 0 {
+		m.spamCount--
+	}
+	m.deleteThreadID = ""
+	m.focus = focusList
 	m.clampSelection()
 	m.previewFor = ""
 	m.refreshPreview()
-	m.toastNow("Deleted spam conversation", false)
+	if msg.spam {
+		m.toastNow("Deleted spam conversation", false)
+	} else {
+		m.toastNow("Deleted conversation", false)
+	}
 	return m, tea.Batch(m.reloadThreadsCmd(m.query), m.loadSpamCountCmd(), m.toastCmd())
 }
 

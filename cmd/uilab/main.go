@@ -22,7 +22,7 @@ import (
 
 var states = []string{
 	"inbox", "preview", "help", "keys", "keys-add", "recovery", "users", "settings", "activity", "delete",
-	"invite", "command", "compose", "reply", "search", "disconnected",
+	"invite", "command", "command-empty", "compose", "reply", "search", "disconnected",
 	"chat", "chat-info", "chat-directory", "chat-search", "chat-export",
 	"register", "register-user", "register-done",
 }
@@ -111,6 +111,8 @@ func stateKeys(state string) []string {
 		return []string{":", "i", "n", "v", "i", "t", "e", "enter"}
 	case "command":
 		return []string{":", "r", "e"}
+	case "command-empty":
+		return []string{":"}
 	case "compose":
 		return []string{"c"}
 	case "reply":

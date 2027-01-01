@@ -1134,11 +1134,10 @@ func TestLiveInboxQuitKeysAndCommands(t *testing.T) {
 		_ = nm
 	}
 
-	// The palette lists :q and :qa.
+	// The palette lists :q; :qa stays a working alias.
+	m, _ = press(t, m, ":", "up")
 	view := ansi.Strip(m.View().Content)
-	m, _ = press(t, m, ":")
-	view = ansi.Strip(m.View().Content)
-	for _, want := range []string{"q", "qa"} {
+	for _, want := range []string{"› q", "close this SSH session"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("command palette missing %q:\n%s", want, view)
 		}
@@ -1504,8 +1503,13 @@ func TestCommandAutocompleteOnEnter(t *testing.T) {
 		}
 		return out
 	}
-	if got := names(matchingCommands("q")); len(got) < 2 || got[0] != "q" || got[1] != "qa" {
+	if got := names(matchingCommands("q")); len(got) != 1 || got[0] != "q" {
 		t.Fatalf("matchingCommands(q) = %v", got)
+	}
+	qa := newTestLab(120, 34)
+	qa, _ = press(t, qa, ":", "q", "a", "enter")
+	if qa.modal != modalDisconnected {
+		t.Fatalf("qa alias modal = %v, want disconnected", qa.modal)
 	}
 	if got := names(matchingCommands("k")); len(got) < 1 || got[0] != "keys" {
 		t.Fatalf("matchingCommands(k) = %v", got)
@@ -1549,12 +1553,12 @@ func TestCommandPaletteArrowNavigation(t *testing.T) {
 	// On a fresh palette (no history), up wraps to the last command.
 	wrap := newTestLab(120, 34)
 	wrap, _ = press(t, wrap, ":", "up")
-	if wrap.cmdSel != len(commands)-1 {
-		t.Fatalf("after up from top cmdSel = %d, want %d", wrap.cmdSel, len(commands)-1)
+	if want := len(matchingCommands("")) - 1; wrap.cmdSel != want {
+		t.Fatalf("after up from top cmdSel = %d, want %d", wrap.cmdSel, want)
 	}
 	wrap, _ = press(t, wrap, "enter")
 	if wrap.modal != modalDisconnected {
-		t.Fatalf("lab :qa modal = %v, want disconnected", wrap.modal)
+		t.Fatalf("lab :q modal = %v, want disconnected", wrap.modal)
 	}
 
 	// Filtering resets the highlight; arrows wrap within the filtered list.
@@ -1565,16 +1569,30 @@ func TestCommandPaletteArrowNavigation(t *testing.T) {
 	if m2.cmdSel != 0 {
 		t.Fatalf("typing should reset cmdSel, got %d", m2.cmdSel)
 	}
-	m2, _ = press(t, m2, "down")
-	if m2.cmdSel != 1 {
-		t.Fatalf("down in filtered list cmdSel = %d, want 1 (qa)", m2.cmdSel)
+	if v := ansi.Strip(m2.View().Content); !strings.Contains(v, "› q") {
+		t.Fatalf("filtered highlight not on q:\n%s", v)
 	}
-	if v := ansi.Strip(m2.View().Content); !strings.Contains(v, "› qa") {
-		t.Fatalf("filtered highlight not on qa:\n%s", v)
+	m2, _ = press(t, m2, "enter")
+	if m2.modal != modalDisconnected {
+		t.Fatalf("filtered q modal = %v, want disconnected", m2.modal)
 	}
-	m2, _ = press(t, m2, "down")
-	if m2.cmdSel != 0 {
-		t.Fatalf("down should wrap to 0, got %d", m2.cmdSel)
+
+	// Arrows wrap within a filtered list with multiple matches.
+	wrapFiltered := newTestLab(120, 34)
+	wrapFiltered, _ = press(t, wrapFiltered, ":", "d", "e", "l", "e", "t", "e")
+	if wrapFiltered.cmdSel != 0 {
+		t.Fatalf("delete filter initial cmdSel = %d, want 0", wrapFiltered.cmdSel)
+	}
+	wrapFiltered, _ = press(t, wrapFiltered, "down")
+	if wrapFiltered.cmdSel != 1 {
+		t.Fatalf("delete filter down cmdSel = %d, want 1", wrapFiltered.cmdSel)
+	}
+	if v := ansi.Strip(wrapFiltered.commandModalView()); !strings.Contains(v, "› delete-thread") {
+		t.Fatalf("filtered highlight not on delete-thread:\n%s", v)
+	}
+	wrapFiltered, _ = press(t, wrapFiltered, "down")
+	if wrapFiltered.cmdSel != 0 {
+		t.Fatalf("filtered down should wrap to 0, got %d", wrapFiltered.cmdSel)
 	}
 
 	// Tab completes the highlighted command, not always the first.
@@ -1589,20 +1607,16 @@ func TestCommandPaletteArrowNavigation(t *testing.T) {
 		t.Fatalf("enter after tab modal=%v busy=%v what=%q", m3.modal, m3.busy, m3.busyWhat)
 	}
 
-	// Live session: selecting :qa with arrows and pressing enter quits.
+	// Live session: :q quits.
 	backend := &fakeInboxBackend{threads: liveThreads()}
 	live := newLiveInbox(t, backend, liveAccount(true))
 	live, _ = press(t, live, ":", "q")
 	if v := ansi.Strip(live.View().Content); !strings.Contains(v, "› q") {
 		t.Fatalf("live :q highlight missing:\n%s", v)
 	}
-	live, _ = press(t, live, "down")
-	if v := ansi.Strip(live.View().Content); !strings.Contains(v, "› qa") {
-		t.Fatalf("live down highlight missing qa:\n%s", v)
-	}
 	_, cmd := press(t, live, "enter")
 	if !cmdHasQuit(cmd) {
-		t.Fatal("live :qa + enter should quit")
+		t.Fatal("live :q + enter should quit")
 	}
 }
 

@@ -32,7 +32,7 @@ type sendDoneMsg struct {
 
 func (m Model) helpModalView() string {
 	st := m.styles
-	w := 76
+	w := 60
 	if m.width-6 < w {
 		w = m.width - 6
 	}
@@ -45,7 +45,7 @@ func (m Model) helpModalView() string {
 	b.WriteString(st.ModalTitle.Render("Keyboard shortcuts"))
 	b.WriteString("\n\n")
 	b.WriteString(m.helpColumnsView(inner))
-	b.WriteString("\n\n")
+	b.WriteString("\n")
 	b.WriteString(st.ModalHint.Render("esc close"))
 	return st.ModalBox.Width(w).Render(b.String())
 }
@@ -79,7 +79,7 @@ func (m Model) helpColumnsView(inner int) string {
 		cols = append(cols, col)
 		widths = append(widths, lipgloss.Width(col))
 	}
-	const gap = 4
+	const gap = 2
 	total := 0
 	for i, w := range widths {
 		total += w
@@ -88,7 +88,7 @@ func (m Model) helpColumnsView(inner int) string {
 		}
 	}
 	if total > inner {
-		return strings.Join(cols, "\n\n")
+		return strings.Join(cols, "\n")
 	}
 	out := cols[0]
 	for i := 1; i < len(cols); i++ {
@@ -288,12 +288,19 @@ func (m *Model) cmdHistoryStep(delta int) bool {
 	return true
 }
 
-// matchingCommands returns commands matching query, exact matches first, then
-// prefix matches, then substring matches.
+// matchingCommands returns primary commands for an empty query, otherwise
+// all commands matching query with exact matches first, then prefix matches,
+// then substring matches.
 func matchingCommands(query string) []command {
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
-		return commands
+		primary := make([]command, 0, len(commands))
+		for _, c := range commands {
+			if c.primary {
+				primary = append(primary, c)
+			}
+		}
+		return primary
 	}
 	var exact, prefix, contains []command
 	for _, c := range commands {
@@ -345,9 +352,36 @@ func resolveCommand(raw string, sel int) string {
 	return strings.Join(fields, " ")
 }
 
+const maxCommandRows = 8
+
+// commandWindow returns the visible slice of matches around sel so long
+// filtered lists stay compact instead of filling the terminal.
+func commandWindow(n, sel, max int) (start, end int) {
+	if n <= max {
+		return 0, n
+	}
+	if max < 1 {
+		max = 1
+	}
+	if sel < 0 {
+		sel = 0
+	}
+	if sel >= n {
+		sel = n - 1
+	}
+	start = sel - max/2
+	if start < 0 {
+		start = 0
+	}
+	if start+max > n {
+		start = n - max
+	}
+	return start, start + max
+}
+
 func (m Model) commandModalView() string {
 	st := m.styles
-	w := 64
+	w := 60
 	if m.width-6 < w {
 		w = m.width - 6
 	}
@@ -375,15 +409,23 @@ func (m Model) commandModalView() string {
 		if sel < 0 || sel >= len(matches) {
 			sel = 0
 		}
-		for i, c := range matches {
+		start, end := commandWindow(len(matches), sel, maxCommandRows)
+		for i := start; i < end; i++ {
+			c := matches[i]
 			name := c.name
 			desc := st.Dim.Render(c.desc)
+			line := "  " + st.IndigoText.Render(name) + "  " + desc
 			if i == sel {
-				b.WriteString(st.FuchsiaText.Bold(true).Render("› "+name) + "  " + desc)
-			} else {
-				b.WriteString("  " + st.IndigoText.Render(name) + "  " + desc)
+				line = st.FuchsiaText.Bold(true).Render("› "+name) + "  " + desc
 			}
+			if ansi.StringWidth(line) > inner {
+				line = ansi.Truncate(line, inner, "…")
+			}
+			b.WriteString(line)
 			b.WriteString("\n")
+		}
+		if len(matches) > maxCommandRows {
+			b.WriteString(st.Faint.Render(fmt.Sprintf("%d–%d of %d · type to narrow", start+1, end, len(matches))) + "\n")
 		}
 	}
 	b.WriteString(st.ModalHint.Render("↑/↓ move · tab complete · enter run · esc cancel"))
@@ -768,6 +810,9 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 		m.activity = labActivity()
 		m.activityLoaded = true
 		return m, nil
+	case "delete-thread", "delete-mail":
+		m.modal = modalNone
+		return m.deleteSelectedThread()
 	case "delete":
 		if m.liveInbox() && m.account.IsOwner {
 			m.cmdError = "the owner account can't be deleted from the TUI"

@@ -15,6 +15,7 @@ type KeyMap struct {
 	Reply       key.Binding
 	ReplyAll    key.Binding
 	Forward     key.Binding
+	Delete      key.Binding
 	NextUnread  key.Binding
 	FirstUnread key.Binding
 	ToggleRead  key.Binding
@@ -44,6 +45,7 @@ func DefaultKeyMap() KeyMap {
 		Reply:       key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "reply")),
 		ReplyAll:    key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "reply all")),
 		Forward:     key.NewBinding(key.WithKeys("f"), key.WithHelp("f", "forward")),
+		Delete:      key.NewBinding(key.WithKeys("d"), key.WithHelp("d", "delete")),
 		NextUnread:  key.NewBinding(key.WithKeys("n"), key.WithHelp("n", "next unread")),
 		FirstUnread: key.NewBinding(key.WithKeys("N"), key.WithHelp("N", "first unread")),
 		ToggleRead:  key.NewBinding(key.WithKeys("u"), key.WithHelp("u", "unread")),
@@ -55,7 +57,7 @@ func DefaultKeyMap() KeyMap {
 		Keys:        key.NewBinding(key.WithKeys(":keys"), key.WithHelp(":keys", "ssh keys on this account")),
 		Retry:       key.NewBinding(key.WithKeys(":retry"), key.WithHelp(":retry", "resend failed mail")),
 		Invite:      key.NewBinding(key.WithKeys(":invite"), key.WithHelp(":invite", "mint a 15-minute invite code")),
-		Quotes:      key.NewBinding(key.WithKeys("z"), key.WithHelp("z", "expand/collapse quoted text")),
+		Quotes:      key.NewBinding(key.WithKeys("z"), key.WithHelp("z", "quoted text")),
 		PrevMsg:     key.NewBinding(key.WithKeys("["), key.WithHelp("[", "previous message")),
 		NextMsg:     key.NewBinding(key.WithKeys("]"), key.WithHelp("]", "next message")),
 	}
@@ -69,9 +71,8 @@ func (k KeyMap) ShortHelp() []key.Binding {
 // FullHelp implements help.KeyMap for the ? overlay.
 func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
-		{k.Up, k.Down, k.Top, k.Bottom, k.Open, k.Back},
-		{k.Compose, k.Reply, k.ReplyAll, k.Forward, k.NextUnread, k.FirstUnread, k.ToggleRead, k.Search, k.Command, k.Help, k.Quit},
-		{k.Refresh, k.Retry, k.Keys, k.Invite, k.Quotes, k.PrevMsg, k.NextMsg},
+		{k.Up, k.Down, k.Open, k.Back, k.Compose, k.Reply, k.ReplyAll, k.Forward},
+		{k.Delete, k.PrevMsg, k.NextMsg, k.ToggleRead, k.Quotes, k.Search, k.Command, k.Help, k.Quit},
 	}
 }
 
@@ -81,41 +82,45 @@ func (k KeyMap) PreviewHelp() []key.Binding {
 }
 
 type command struct {
-	name string
-	desc string
+	name    string
+	desc    string
+	primary bool
 }
 
+// commands holds every palette command. Only primary commands appear before
+// the user types; filtering searches the full list so secondary tools stay
+// one keystroke away without crowding the default palette.
 var commands = []command{
-	{"compose", "write a new message"},
-	{"refresh", "sync mail from Resend"},
-	{"keys", "show SSH keys · add/remove/label"},
-	{"recovery", "generate recovery codes"},
-	{"recover", "mint a recovery code (owner)"},
-	{"users", "list accounts and keys (owner)"},
-	{"irc", "open the built-in IRC chat"},
-	{"settings", "edit profile, timezone, theme"},
-	{"activity", "show account security activity"},
-	{"delete", "permanently delete your account"},
-	{"retry", "resend failed mail"},
-	{"invite", "mint a 15-min invite (owner)"},
-	{"reply-all", "reply to everyone"},
-	{"forward", "forward selected thread"},
-	{"block", "block selected sender"},
-	{"unblock", "unblock selected sender"},
-	{"spam", "mark conversation as spam"},
-	{"spam-view", "open spam review (restore/delete/train)"},
-	{"not-spam", "restore spam to inbox"},
-	{"allow", "allow selected sender"},
-	{"unallow", "remove sender from allowlist"},
-	{"rules", "manage allow/block lists"},
-	{"raw", "show headers and raw text"},
-	{"read-all", "mark everything read"},
-	{"contacts", "people you've mailed"},
-	{"saved", "open saved searches and recent history"},
-	{"templates", "open compose templates · add/delete"},
-	{"sessions", "active SSH sessions and key usage"},
-	{"drafts", "open saved drafts"},
-	{"help", "open the help menu"},
-	{"q", "close this SSH session"},
-	{"qa", "close this SSH session"},
+	{"compose", "write a new message", true},
+	{"refresh", "sync mail from Resend", true},
+	{"keys", "SSH keys · add/remove/label", true},
+	{"irc", "open the built-in IRC chat", true},
+	{"drafts", "open saved drafts", true},
+	{"settings", "profile, timezone, theme", true},
+	{"help", "keyboard shortcuts", true},
+	{"q", "close this SSH session", true},
+	{"reply-all", "reply to everyone", false},
+	{"forward", "forward selected thread", false},
+	{"delete-thread", "delete selected conversation", false},
+	{"recovery", "generate recovery codes", false},
+	{"recover", "mint a recovery code (owner)", false},
+	{"users", "list accounts and keys (owner)", false},
+	{"activity", "account security activity", false},
+	{"delete", "permanently delete your account", false},
+	{"retry", "resend failed mail", false},
+	{"invite", "mint a 15-min invite (owner)", false},
+	{"block", "block selected sender", false},
+	{"unblock", "unblock selected sender", false},
+	{"spam", "mark conversation as spam", false},
+	{"spam-view", "review spam (restore/delete/train)", false},
+	{"not-spam", "restore spam to inbox", false},
+	{"allow", "allow selected sender", false},
+	{"unallow", "remove sender from allowlist", false},
+	{"rules", "manage allow/block lists", false},
+	{"raw", "show headers and raw text", false},
+	{"read-all", "mark everything read", false},
+	{"contacts", "people you've mailed", false},
+	{"saved", "saved searches and history", false},
+	{"templates", "compose templates", false},
+	{"sessions", "active SSH sessions", false},
 }
