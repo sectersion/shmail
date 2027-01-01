@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,10 +114,16 @@ func signHeader(id string, ts int64, body []byte, key []byte) string {
 	return "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
+var signedPostSeq atomic.Int64
+
 func signedPost(t *testing.T, h http.Handler, body []byte, ts time.Time) *httptest.ResponseRecorder {
 	t.Helper()
+	return signedPostID(t, h, body, ts, "msg_test_"+strconv.FormatInt(signedPostSeq.Add(1), 10))
+}
+
+func signedPostID(t *testing.T, h http.Handler, body []byte, ts time.Time, id string) *httptest.ResponseRecorder {
+	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/webhooks/resend", bytes.NewReader(body))
-	id := "msg_test"
 	tsStr := strconv.FormatInt(ts.Unix(), 10)
 	req.Header.Set("svix-id", id)
 	req.Header.Set("svix-timestamp", tsStr)

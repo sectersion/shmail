@@ -13,6 +13,7 @@ import (
 
 	"github.com/sectersion/shmail/internal/config"
 	"github.com/sectersion/shmail/internal/mail"
+	"github.com/sectersion/shmail/internal/presence"
 	"github.com/sectersion/shmail/internal/store"
 	"github.com/sectersion/shmail/internal/tui"
 )
@@ -97,6 +98,7 @@ func (b inboxBackend) RemoveKey(keyID string) error {
 		return errors.New("that key is already gone — try :keys again")
 	}
 	detail := "removed an SSH key"
+	fingerprint := ""
 	if keys, err := b.st.ListKeys(b.user.ID); err == nil {
 		for _, k := range keys {
 			if k.ID != id {
@@ -106,6 +108,7 @@ func (b inboxBackend) RemoveKey(keyID string) error {
 			if label == "" {
 				label = "key"
 			}
+			fingerprint = k.Fingerprint
 			detail = fmt.Sprintf("removed %s key %s (%s)", keyTypeLabel(k.KeyType), k.Fingerprint, label)
 			break
 		}
@@ -118,6 +121,9 @@ func (b inboxBackend) RemoveKey(keyID string) error {
 		return errors.New("that key is already gone — try :keys again")
 	case err != nil:
 		return errors.New("couldn't remove that key right now — try again")
+	}
+	if b.presence != nil && fingerprint != "" {
+		b.presence.RevokeByFingerprintExcept(fingerprint, b.sessionID)
 	}
 	b.logEvent("key_removed", detail)
 	return nil
@@ -304,6 +310,9 @@ func (b inboxBackend) DeleteAccount(confirm string) error {
 	case err != nil:
 		return errors.New("couldn't delete your account right now — try again")
 	}
+	if b.presence != nil {
+		b.presence.RevokeUserExcept(b.user.Username, b.sessionID)
+	}
 	return nil
 }
 
@@ -336,9 +345,10 @@ func (b inboxBackend) logEventFor(userID int64, kind, detail string) {
 
 // recoverBackend implements tui.RecoverBackend for recover@ sessions.
 type recoverBackend struct {
-	st  *store.Store
-	cfg config.Config
-	key store.KeyInput
+	st       *store.Store
+	cfg      config.Config
+	key      store.KeyInput
+	presence *presence.Registry
 }
 
 func (b recoverBackend) KeyInfo() (keyType, fingerprint string) {
@@ -357,12 +367,6 @@ func (b recoverBackend) CheckRecoverUsername(username string) error {
 	if err := mail.ValidateUsername(username); err != nil {
 		return errors.New("that doesn't look like a username — check the spelling")
 	}
-	if _, err := b.st.UserByUsername(username); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return fmt.Errorf("no account named %s — check the spelling", username)
-		}
-		return errors.New("couldn't check that account right now — try again")
-	}
 	return nil
 }
 
@@ -375,11 +379,12 @@ func (b recoverBackend) Recover(username, code string) (tui.Account, error) {
 	u, err := b.st.RedeemRecoveryCode(username, code, b.key, time.Now())
 	switch {
 	case err == nil:
+		if b.presence != nil {
+			b.presence.RevokeUserExcept(u.Username, "")
+		}
 		return tui.Account{Username: u.Username, Email: u.Username + "@" + b.cfg.Domain}, nil
-	case errors.Is(err, store.ErrNotFound):
-		return tui.Account{}, fmt.Errorf("no account named %s — check the spelling", username)
-	case errors.Is(err, store.ErrRecoveryInvalid):
-		return tui.Account{}, fmt.Errorf("that code isn't valid for %s — check it and try again", username)
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrRecoveryInvalid):
+		return tui.Account{}, errors.New("that username or recovery code isn't valid — check both and try again")
 	case errors.Is(err, store.ErrRecoveryUsed):
 		return tui.Account{}, errors.New("that recovery code has already been used — ask the owner for a new one")
 	case errors.Is(err, store.ErrKeyExists):

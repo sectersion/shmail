@@ -74,17 +74,27 @@ func normalizeMessageID(id string) string {
 // referenceMessageIDs pulls the Message-IDs out of In-Reply-To and References
 // header values, normalized to angle-bracket form.
 func referenceMessageIDs(inReplyTo, refs string) []string {
-	var out []string
+	const maxReferences = 50
+	out := make([]string, 0, maxReferences)
 	seen := map[string]bool{}
-	for _, field := range []string{inReplyTo, refs} {
-		for _, token := range strings.Fields(field) {
-			id := normalizeMessageID(token)
-			if id == "" || seen[id] {
-				continue
-			}
-			seen[id] = true
-			out = append(out, id)
+	add := func(token string) bool {
+		id := normalizeMessageID(token)
+		if id == "" || seen[id] {
+			return false
 		}
+		seen[id] = true
+		out = append(out, id)
+		return true
+	}
+	for _, token := range strings.Fields(inReplyTo) {
+		if len(out) >= maxReferences {
+			return out
+		}
+		add(token)
+	}
+	refTokens := strings.Fields(refs)
+	for i := len(refTokens) - 1; i >= 0 && len(out) < maxReferences; i-- {
+		add(refTokens[i])
 	}
 	return out
 }

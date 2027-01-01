@@ -366,12 +366,65 @@ func TestChatDirectoryMembersInvitesAndSharedChannels(t *testing.T) {
 	if err != nil || len(state.Invites) != 1 || state.Invites[0] != "maya" || len(state.Bans) != 1 || state.Bans[0] != "oliver" {
 		t.Fatalf("secret state = %+v, %v", state, err)
 	}
+	if _, err := s.JoinChatChannel(oliver, "@maya", "", now.Add(20*time.Second)); err != nil {
+		t.Fatalf("oliver DM maya: %v", err)
+	}
 	shared, err := s.SharedChatChannels(oliver, "maya")
 	if err != nil || len(shared) != 1 || shared[0] != "#general" {
 		t.Fatalf("SharedChatChannels = %v, %v", shared, err)
 	}
 	if _, err := s.SharedChatChannels(oliver, "nobody"); !errors.Is(err, ErrChatUserNotFound) {
 		t.Fatalf("unknown target err = %v", err)
+	}
+}
+
+func TestChatBanRemovesMembershipAndBlocksPosting(t *testing.T) {
+	s := openTestStore(t)
+	now := time.Unix(1700000000, 0).UTC()
+	oliver := insertUser(t, s.DB(), "oliver", true)
+	maya := insertUser(t, s.DB(), "maya", false)
+	if _, err := s.JoinChatChannel(oliver, "#general", "", now); err != nil {
+		t.Fatalf("oliver join: %v", err)
+	}
+	if _, err := s.JoinChatChannel(maya, "#general", "", now); err != nil {
+		t.Fatalf("maya join: %v", err)
+	}
+	if err := s.SetChatBan(oliver, "#general", "maya", true, now.Add(time.Second)); err != nil {
+		t.Fatalf("SetChatBan: %v", err)
+	}
+	members, err := s.ChatChannelMembers("#general")
+	if err != nil {
+		t.Fatalf("ChatChannelMembers: %v", err)
+	}
+	for _, m := range members {
+		if m.Username == "maya" {
+			t.Fatalf("banned member still in channel: %+v", members)
+		}
+	}
+	if _, err := s.PostChatMessage(maya, "#general", "msg", "still here", now.Add(2*time.Second)); !errors.Is(err, ErrChatNotMember) && !errors.Is(err, ErrChatBanned) {
+		t.Fatalf("banned post err = %v, want ErrChatNotMember or ErrChatBanned", err)
+	}
+	if _, err := s.JoinChatChannel(maya, "#general", "", now.Add(3*time.Second)); !errors.Is(err, ErrChatBanned) {
+		t.Fatalf("banned rejoin err = %v, want ErrChatBanned", err)
+	}
+}
+
+func TestChatChannelMembersForUserProtectsPrivateChannels(t *testing.T) {
+	s := openTestStore(t)
+	now := time.Unix(1700000000, 0).UTC()
+	oliver := insertUser(t, s.DB(), "oliver", true)
+	maya := insertUser(t, s.DB(), "maya", false)
+	if _, err := s.JoinChatChannel(oliver, "#secret", "", now); err != nil {
+		t.Fatalf("oliver join: %v", err)
+	}
+	if err := s.SetChatFlag(oliver, "#secret", "i", true, now); err != nil {
+		t.Fatalf("set +i: %v", err)
+	}
+	if _, err := s.ChatChannelMembersForUser(oliver, "#secret"); err != nil {
+		t.Fatalf("member ChatChannelMembersForUser: %v", err)
+	}
+	if _, err := s.ChatChannelMembersForUser(maya, "#secret"); !errors.Is(err, ErrChatNotMember) {
+		t.Fatalf("non-member ChatChannelMembersForUser err = %v, want ErrChatNotMember", err)
 	}
 }
 

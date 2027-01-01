@@ -13,6 +13,7 @@ DEST="/root/shmail/backups/$TS"
 
 ssh "${SSH_OPTS[@]}" "$HOST" bash -s -- "$DEST" <<'REMOTE'
 set -euo pipefail
+umask 077
 DEST="$1"
 if [[ -e "$DEST" ]]; then
   echo "refusing to overwrite existing backup: $DEST" >&2

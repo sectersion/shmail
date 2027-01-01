@@ -178,7 +178,7 @@ func runWhoisCommand(w io.Writer, st *store.Store, reg *presence.Registry, domai
 				break
 			}
 		}
-		if entry == nil {
+		if entry == nil || entry.InviteOnly || strings.Contains(entry.Modes, "k") {
 			return fmt.Errorf("no public channel %q", name)
 		}
 		members, err := st.ChatChannelMembers(name)
@@ -188,6 +188,14 @@ func runWhoisCommand(w io.Writer, st *store.Store, reg *presence.Registry, domai
 			}
 			return fmt.Errorf("whois: %w", err)
 		}
+		dirUsers, err := st.ListPublicDirectory()
+		if err != nil {
+			return fmt.Errorf("whois: %w", err)
+		}
+		visible := make(map[string]bool, len(dirUsers))
+		for _, u := range dirUsers {
+			visible[u.Username] = true
+		}
 		out := whoisChannelOutput{
 			Name:       entry.Name,
 			Topic:      entry.Topic,
@@ -196,6 +204,9 @@ func runWhoisCommand(w io.Writer, st *store.Store, reg *presence.Registry, domai
 			Members:    make([]whoisMemberOutput, 0, len(members)),
 		}
 		for _, m := range members {
+			if !visible[m.Username] {
+				continue
+			}
 			out.Members = append(out.Members, whoisMember(m.Username, m.Rank, reg))
 		}
 		if jsonOut {
@@ -239,12 +250,17 @@ func runWhoisCommand(w io.Writer, st *store.Store, reg *presence.Registry, domai
 	if err != nil {
 		return fmt.Errorf("whois: %w", err)
 	}
-	if jsonOut {
-		out := make([]store.ChatDirectoryEntry, 0, len(dir))
-		out = append(out, dir...)
-		return writeJSON(w, out)
+	publicDir := make([]store.ChatDirectoryEntry, 0, len(dir))
+	for _, ch := range dir {
+		if ch.InviteOnly || strings.Contains(ch.Modes, "k") {
+			continue
+		}
+		publicDir = append(publicDir, ch)
 	}
-	if len(dir) == 0 {
+	if jsonOut {
+		return writeJSON(w, publicDir)
+	}
+	if len(publicDir) == 0 {
 		_, err := fmt.Fprintln(w, "no public channels")
 		return err
 	}
@@ -252,7 +268,7 @@ func runWhoisCommand(w io.Writer, st *store.Store, reg *presence.Registry, domai
 	if _, err := fmt.Fprintln(tw, "CHANNEL\tTOPIC\tMODES\tMEMBERS"); err != nil {
 		return err
 	}
-	for _, ch := range dir {
+	for _, ch := range publicDir {
 		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%d\n", ch.Name, whoField(ch.Topic), whoField(ch.Modes), ch.MemberCount); err != nil {
 			return err
 		}

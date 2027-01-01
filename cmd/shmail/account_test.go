@@ -13,6 +13,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/sectersion/shmail/internal/mail"
+	"github.com/sectersion/shmail/internal/presence"
 	"github.com/sectersion/shmail/internal/store"
 	"github.com/sectersion/shmail/internal/tui"
 )
@@ -148,6 +149,67 @@ func TestBackendKeyManagement(t *testing.T) {
 	}
 }
 
+func TestOwnerBootstrapRequiresLoopback(t *testing.T) {
+	cfg := testConfig(t)
+	st, err := store.Open(cfg.DB)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	remote := registerBackend{st: st, cfg: cfg, remote: "203.0.113.5:2222"}
+	if err := remote.CheckInvite(""); err == nil || !strings.Contains(err.Error(), "localhost") {
+		t.Fatalf("remote bootstrap CheckInvite = %v", err)
+	}
+	if err := remote.CheckUsername("", cfg.Owner); err == nil || !strings.Contains(err.Error(), "localhost") {
+		t.Fatalf("remote bootstrap CheckUsername = %v", err)
+	}
+	if _, err := remote.Register("", cfg.Owner); err == nil || !strings.Contains(err.Error(), "localhost") {
+		t.Fatalf("remote bootstrap Register = %v", err)
+	}
+	local := registerBackend{st: st, cfg: cfg, remote: "127.0.0.1:2222"}
+	if err := local.CheckInvite(""); err != nil {
+		t.Fatalf("loopback bootstrap CheckInvite = %v", err)
+	}
+}
+
+func TestRemoveKeyRevokesMatchingSessions(t *testing.T) {
+	_, _, b := newOutboundBackend(t, nil, "")
+	signer, line := testAuthorizedKey(t, "backup@laptop")
+	if _, err := b.AddKey(line); err != nil {
+		t.Fatalf("AddKey: %v", err)
+	}
+	keys, err := b.Keys()
+	if err != nil {
+		t.Fatalf("Keys: %v", err)
+	}
+	keyID := ""
+	for _, k := range keys {
+		if k.Fingerprint == gossh.FingerprintSHA256(signer.PublicKey()) {
+			keyID = k.ID
+		}
+	}
+	if keyID == "" {
+		t.Fatalf("added key missing from Keys: %+v", keys)
+	}
+	reg := presence.New(time.Minute)
+	b.presence = reg
+	b.sessionID = reg.Add("oliver", "SHA256:owner", "127.0.0.1:1")
+	backupSession := reg.Add("oliver", gossh.FingerprintSHA256(signer.PublicKey()), "203.0.113.9:2")
+	revoked := false
+	reg.SetRevoke(backupSession, func() { revoked = true })
+	currentRevoked := false
+	reg.SetRevoke(b.sessionID, func() { currentRevoked = true })
+	if err := b.RemoveKey(keyID); err != nil {
+		t.Fatalf("RemoveKey: %v", err)
+	}
+	if !revoked || currentRevoked {
+		t.Fatalf("revoked=%v currentRevoked=%v, want backup only", revoked, currentRevoked)
+	}
+	if got := reg.UserStatus("oliver"); got.Sessions != 1 {
+		t.Fatalf("remaining sessions = %d, want 1", got.Sessions)
+	}
+}
+
 func TestBackendRecoveryAndAdmin(t *testing.T) {
 	cfg, st, b := newOutboundBackend(t, nil, "")
 	now := time.Now()
@@ -217,12 +279,19 @@ func TestBackendRecoveryAndAdmin(t *testing.T) {
 	}
 
 	newSigner, _ := testAuthorizedKey(t, "new@laptop")
-	rb := recoverBackend{st: st, cfg: cfg, key: keyInputFromSSH(newSigner.PublicKey())}
+	reg := presence.New(time.Minute)
+	oldSession := reg.Add("maya", "SHA256:old", "203.0.113.7:2200")
+	oldRevoked := false
+	reg.SetRevoke(oldSession, func() { oldRevoked = true })
+	rb := recoverBackend{st: st, cfg: cfg, key: keyInputFromSSH(newSigner.PublicKey()), presence: reg}
 	if err := rb.CheckRecoverUsername("maya"); err != nil {
 		t.Fatalf("CheckRecoverUsername maya: %v", err)
 	}
-	if err := rb.CheckRecoverUsername("nobody"); err == nil || !strings.Contains(err.Error(), "no account named") {
-		t.Fatalf("CheckRecoverUsername missing = %v", err)
+	if err := rb.CheckRecoverUsername("nobody"); err != nil {
+		t.Fatalf("CheckRecoverUsername should not reveal missing accounts: %v", err)
+	}
+	if _, err := rb.Recover("nobody", "AAAA-2222-3333"); err == nil || !strings.Contains(err.Error(), "isn't valid") {
+		t.Fatalf("Recover missing account = %v", err)
 	}
 	if err := rb.CheckRecoverUsername("bad name"); err == nil {
 		t.Fatal("CheckRecoverUsername invalid should fail")
@@ -239,6 +308,9 @@ func TestBackendRecoveryAndAdmin(t *testing.T) {
 	}
 	if acct.Username != "maya" || acct.Email != "maya@"+cfg.Domain {
 		t.Fatalf("recovered account = %+v", acct)
+	}
+	if !oldRevoked || reg.UserStatus("maya").Sessions != 0 {
+		t.Fatalf("recovery did not revoke existing sessions: revoked=%v status=%+v", oldRevoked, reg.UserStatus("maya"))
 	}
 	fp := gossh.FingerprintSHA256(newSigner.PublicKey())
 	if ok, _ := st.KeyBelongsTo("maya", fp); !ok {

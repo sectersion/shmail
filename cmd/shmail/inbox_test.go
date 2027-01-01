@@ -356,6 +356,28 @@ func TestRetryKeepsDisplayNameAndSignature(t *testing.T) {
 	}
 }
 
+func TestSendRecipientCapAndSanitization(t *testing.T) {
+	rc := newResendCapture(t)
+	_, _, b := newOutboundBackend(t, rc, "re_live_key")
+	var many []string
+	for i := 0; i < maxRecipientsPerMessage+1; i++ {
+		many = append(many, fmt.Sprintf("friend%d@example.com", i))
+	}
+	if _, err := b.Send(tui.SendRequest{Mode: "new", To: strings.Join(many, ", "), Subject: "hi", Body: "body"}); err == nil || !strings.Contains(err.Error(), "too many recipients") {
+		t.Fatalf("oversized recipient list err = %v", err)
+	}
+	if _, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hi\x1b[31m", Body: "body\x1b[31m\x07"}); err != nil {
+		t.Fatalf("Send sanitized: %v", err)
+	}
+	payload := rc.lastSend()
+	if subj, _ := payload["subject"].(string); strings.ContainsAny(subj, "\x1b\x07") {
+		t.Fatalf("subject was not sanitized: %q", subj)
+	}
+	if text, _ := payload["text"].(string); strings.ContainsAny(text, "\x1b\x07") {
+		t.Fatalf("body was not sanitized: %q", text)
+	}
+}
+
 func TestSendCCBCCAndReplyAll(t *testing.T) {
 	rc := newResendCapture(t)
 	_, st, b := newOutboundBackend(t, rc, "re_live_key")

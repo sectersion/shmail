@@ -185,6 +185,37 @@ func (s *testSession) waitExit() {
 	}
 }
 
+type failingSigner struct {
+	pub gossh.PublicKey
+}
+
+func (f failingSigner) PublicKey() gossh.PublicKey { return f.pub }
+
+func (f failingSigner) Sign(io.Reader, []byte) (*gossh.Signature, error) {
+	return nil, errors.New("no private key")
+}
+
+func TestUnsignedPublicKeyQueryDoesNotTouchLastUsed(t *testing.T) {
+	cfg, st, addr := newTestServer(t)
+	signer, fp := newClientKey(t)
+	owner, err := st.RegisterOwner(cfg.Owner, cfg.Owner, testKeyInput(fp), time.Now())
+	if err != nil {
+		t.Fatalf("RegisterOwner: %v", err)
+	}
+	client, err := gossh.Dial("tcp", addr, clientConfig(cfg.Owner, failingSigner{pub: signer.PublicKey()}))
+	if err == nil {
+		_ = client.Close()
+		t.Fatal("dial with failing signer unexpectedly succeeded")
+	}
+	keys, err := st.ListKeys(owner.ID)
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("ListKeys = %+v, %v", keys, err)
+	}
+	if keys[0].LastUsedAt != nil {
+		t.Fatalf("unsigned public-key query updated last_used_at: %v", *keys[0].LastUsedAt)
+	}
+}
+
 func TestRegisterWithInviteThenLogin(t *testing.T) {
 	cfg, st, addr := newTestServer(t)
 	owner, err := st.RegisterOwner(cfg.Owner, cfg.Owner, testKeyInput("SHA256:owner"), time.Now())

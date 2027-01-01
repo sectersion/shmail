@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sectersion/shmail/internal/mail"
 	"github.com/sectersion/shmail/internal/store"
 	"github.com/sectersion/shmail/internal/tui"
 )
@@ -244,7 +245,7 @@ func (b inboxBackend) ChatDirectory() ([]tui.ChatDirectoryEntry, error) {
 
 func (b inboxBackend) ChatWho(channel string) ([]tui.ChatMember, error) {
 	b.TouchPresence()
-	members, err := b.st.ChatChannelMembers(channel)
+	members, err := b.st.ChatChannelMembersForUser(b.user.ID, channel)
 	if err != nil {
 		return nil, chatFriendlyErr(err)
 	}
@@ -286,6 +287,10 @@ func (b inboxBackend) chatMemberFromStore(m store.ChatMember) tui.ChatMember {
 func (b inboxBackend) ChatAway(message string) error {
 	if b.presence == nil || b.sessionID == "" {
 		return errors.New("presence is unavailable")
+	}
+	message = strings.TrimSpace(mail.SanitizeHeader(message))
+	if len([]rune(message)) > 120 {
+		return errors.New("away message is too long (max 120 characters)")
 	}
 	b.presence.SetAway(b.sessionID, message)
 	return nil

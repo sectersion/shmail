@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sectersion/shmail/internal/mail"
 )
 
 // DefaultIdleAfter is how long a session must go without input before it is
@@ -144,6 +146,52 @@ func (r *Registry) Revoke(id string) bool {
 	return true
 }
 
+// RevokeByFingerprintExcept disconnects live sessions authenticated with fp,
+// skipping exceptID (the session performing the action). It returns how many
+// sessions were removed.
+func (r *Registry) RevokeByFingerprintExcept(fp, exceptID string) int {
+	fp = strings.TrimSpace(fp)
+	if fp == "" {
+		return 0
+	}
+	return r.revokeMatching(func(e *entry) bool {
+		return e.id != exceptID && e.fingerprint == fp
+	})
+}
+
+// RevokeUserExcept disconnects every live session for username except
+// exceptID. It returns how many sessions were removed.
+func (r *Registry) RevokeUserExcept(username, exceptID string) int {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return 0
+	}
+	return r.revokeMatching(func(e *entry) bool {
+		return e.id != exceptID && e.username == username
+	})
+}
+
+func (r *Registry) revokeMatching(match func(*entry) bool) int {
+	r.mu.Lock()
+	var fns []func()
+	count := 0
+	for id, e := range r.sessions {
+		if !match(e) {
+			continue
+		}
+		delete(r.sessions, id)
+		count++
+		if e.revoke != nil {
+			fns = append(fns, e.revoke)
+		}
+	}
+	r.mu.Unlock()
+	for _, fn := range fns {
+		fn()
+	}
+	return count
+}
+
 // Touch records activity for a session.
 func (r *Registry) Touch(id string) {
 	if id == "" {
@@ -157,11 +205,16 @@ func (r *Registry) Touch(id string) {
 	r.mu.Unlock()
 }
 
-// SetAway sets or clears a session's away message.
+// SetAway sets or clears a session's away message. Away text is sanitized and
+// capped so it is safe to render in every TUI and public endpoint.
 func (r *Registry) SetAway(id, message string) {
+	message = strings.TrimSpace(mail.SanitizeHeader(message))
+	if runes := []rune(message); len(runes) > 120 {
+		message = strings.TrimSpace(string(runes[:120]))
+	}
 	r.mu.Lock()
 	if e, ok := r.sessions[id]; ok {
-		e.away = strings.TrimSpace(message)
+		e.away = message
 	}
 	r.mu.Unlock()
 }

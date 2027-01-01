@@ -7,6 +7,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/sectersion/shmail/internal/mail"
 	"github.com/sectersion/shmail/internal/presence"
 	"github.com/sectersion/shmail/internal/store"
 )
@@ -118,7 +119,7 @@ func runWhoFilteredCommand(w io.Writer, reg *presence.Registry, visible map[stri
 }
 
 func whoField(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = strings.Join(strings.Fields(mail.SanitizeHeader(s)), " ")
 	if s == "" {
 		return "-"
 	}

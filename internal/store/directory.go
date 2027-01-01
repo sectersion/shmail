@@ -21,7 +21,7 @@ func (s *Store) ListPublicDirectory() ([]PublicUser, error) {
 		`SELECT u.username, COALESCE(c.name, '')
 		 FROM users u
 		 LEFT JOIN chat_members m ON m.user_id = u.id
-		 LEFT JOIN chat_channels c ON c.id = m.channel_id AND c.kind = 'channel'
+		 LEFT JOIN chat_channels c ON c.id = m.channel_id AND c.kind = 'channel' AND c.invite_only = 0 AND c.channel_key = ''
 		 WHERE u.directory_visible = 1
 		 ORDER BY u.username, c.name`,
 	)
@@ -72,7 +72,7 @@ func (s *Store) PublicUserByName(username string) (PublicUser, error) {
 		`SELECT c.name FROM chat_channels c
 		 JOIN chat_members m ON m.channel_id = c.id
 		 JOIN users u ON u.id = m.user_id
-		 WHERE u.username = ? AND c.kind = 'channel' ORDER BY c.name`,
+		 WHERE u.username = ? AND c.kind = 'channel' AND c.invite_only = 0 AND c.channel_key = '' ORDER BY c.name`,
 		username,
 	)
 	if err != nil {

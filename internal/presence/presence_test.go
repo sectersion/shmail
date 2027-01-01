@@ -1,6 +1,7 @@
 package presence
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -44,6 +45,52 @@ func TestRegistryTracksSessionsIdleAndAway(t *testing.T) {
 	users := r.Users()
 	if len(users) != 1 || users[0].Username != "maya" {
 		t.Fatalf("Users = %+v", users)
+	}
+}
+
+func TestSetAwaySanitizesAndCaps(t *testing.T) {
+	r := New(time.Minute)
+	id := r.Add("oliver", "SHA256:one", "127.0.0.1:2200")
+	r.SetAway(id, "lunch\x1b[31mPWN\x1b[0m\x07\u202e")
+	got := r.UserStatus("oliver").Away
+	if got != "lunchPWN" {
+		t.Fatalf("sanitized away = %q, want lunchPWN", got)
+	}
+	if strings.ContainsAny(got, "\x1b\x07") || strings.ContainsRune(got, '\u202e') {
+		t.Fatalf("away still contains control characters: %q", got)
+	}
+	r.SetAway(id, strings.Repeat("x", 200))
+	if got := r.UserStatus("oliver").Away; len([]rune(got)) != 120 {
+		t.Fatalf("long away length = %d, want 120", len([]rune(got)))
+	}
+}
+
+func TestRevokeByFingerprintAndUser(t *testing.T) {
+	r := New(time.Minute)
+	first := r.Add("oliver", "SHA256:one", "203.0.113.1:2200")
+	second := r.Add("oliver", "SHA256:two", "203.0.113.2:2200")
+	other := r.Add("maya", "SHA256:one", "203.0.113.3:2200")
+	var revoked []string
+	r.SetRevoke(first, func() { revoked = append(revoked, "first") })
+	r.SetRevoke(second, func() { revoked = append(revoked, "second") })
+	r.SetRevoke(other, func() { revoked = append(revoked, "other") })
+	if n := r.RevokeByFingerprintExcept("SHA256:one", first); n != 1 {
+		t.Fatalf("RevokeByFingerprintExcept = %d, want 1", n)
+	}
+	if len(revoked) != 1 || revoked[0] != "other" {
+		t.Fatalf("revoked after fingerprint = %v", revoked)
+	}
+	if n := r.RevokeUserExcept("oliver", first); n != 1 {
+		t.Fatalf("RevokeUserExcept = %d, want 1", n)
+	}
+	if len(revoked) != 2 || revoked[1] != "second" {
+		t.Fatalf("revoked after user = %v", revoked)
+	}
+	if got := r.UserStatus("oliver"); got.Sessions != 1 {
+		t.Fatalf("remaining oliver sessions = %d, want 1", got.Sessions)
+	}
+	if got := r.UserStatus("maya"); got.Sessions != 0 {
+		t.Fatalf("maya sessions = %d, want 0", got.Sessions)
 	}
 }
 

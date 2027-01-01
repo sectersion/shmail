@@ -88,7 +88,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 				return false
 			}
 			fp := gossh.FingerprintSHA256(key)
-			if user == RegisterUser || user == RecoverUser || user == WhoUser || user == StatusUser || user == HelpUser || user == FingerUser || user == WhoisUser {
+			if isPublicUser(user) {
 				return true
 			}
 			ok, err := st.KeyBelongsTo(user, fp)
@@ -98,12 +98,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 				RecordAuthIncident(ip, user, fp, "auth lookup failed", false)
 				return false
 			}
-			if ok {
-				limiter.RecordAuthSuccess(ip)
-				if err := st.TouchKeyLastUsed(user, fp, time.Now()); err != nil {
-					logger.Error("update ssh key last used failed", "user", user, "err", err)
-				}
-			} else {
+			if !ok {
 				blocked := limiter.RecordAuthFailure(ip)
 				if blocked {
 					logger.Warn("ssh auth failures triggered temporary block", "remote", ip)
@@ -154,10 +149,14 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 				return tea.NewProgram(m, all...)
 			}),
 			commandMiddleware(st, cfg, commands),
+			recordAuthSuccessMiddleware(st, limiter, logger),
 		),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create ssh server: %w", err)
+	}
+	if err := os.Chmod(hostKey, 0o600); err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("secure ssh host key permissions: %w", err)
 	}
 	srv.ConnCallback = func(_ ssh.Context, conn net.Conn) net.Conn {
 		if !limiter.AllowConn(remoteHost(conn.RemoteAddr())) {
@@ -168,6 +167,35 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 		return conn
 	}
 	return srv, nil
+}
+
+func isPublicUser(user string) bool {
+	switch user {
+	case RegisterUser, RecoverUser, WhoUser, StatusUser, HelpUser, FingerUser, WhoisUser:
+		return true
+	}
+	return false
+}
+
+// recordAuthSuccessMiddleware runs only after SSH has verified the client's
+// signature, so unsigned public-key queries cannot reset the failure limiter
+// or spoof a key's last-used timestamp.
+func recordAuthSuccessMiddleware(st *store.Store, limiter *ConnLimiter, logger *slog.Logger) wish.Middleware {
+	return func(next ssh.Handler) ssh.Handler {
+		return func(s ssh.Session) {
+			user := s.User()
+			if !isPublicUser(user) {
+				if key := s.PublicKey(); key != nil {
+					fp := gossh.FingerprintSHA256(key)
+					limiter.RecordAuthSuccess(remoteHost(s.RemoteAddr()))
+					if err := st.TouchKeyLastUsed(user, fp, time.Now()); err != nil {
+						logger.Error("update ssh key last used failed", "user", user, "err", err)
+					}
+				}
+			}
+			next(s)
+		}
+	}
 }
 
 func commandMiddleware(st *store.Store, cfg config.Config, handler CommandHandler) wish.Middleware {

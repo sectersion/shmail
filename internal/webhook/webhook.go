@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sectersion/shmail/internal/mail"
@@ -43,7 +44,9 @@ type Config struct {
 
 // Handler serves the Resend email.received webhook.
 type Handler struct {
-	cfg Config
+	cfg  Config
+	mu   sync.Mutex
+	seen map[string]time.Time
 }
 
 // NewHandler builds the webhook handler.
@@ -99,6 +102,42 @@ func (h *Handler) now() time.Time {
 	return time.Now()
 }
 
+// seenBefore reports whether this svix-id was already accepted inside the
+// signature tolerance window. markSeen records it only after the event has
+// been handled, so a transient failure can still be retried by Resend.
+func (h *Handler) seenBefore(id string, now time.Time) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.seen == nil {
+		h.seen = make(map[string]time.Time)
+	}
+	cutoff := now.Add(-2 * resend.DefaultWebhookTolerance)
+	for key, at := range h.seen {
+		if at.Before(cutoff) {
+			delete(h.seen, key)
+		}
+	}
+	_, ok := h.seen[id]
+	return ok
+}
+
+func (h *Handler) markSeen(id string, now time.Time) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	h.mu.Lock()
+	if h.seen == nil {
+		h.seen = make(map[string]time.Time)
+	}
+	h.seen[id] = now
+	h.mu.Unlock()
+}
+
 // ServeHTTP implements http.Handler.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -116,19 +155,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not read body", http.StatusBadRequest)
 		return
 	}
-	if err := resend.VerifyWebhook(h.cfg.Secret, r.Header, body, h.now(), resend.DefaultWebhookTolerance); err != nil {
+	now := h.now()
+	if err := resend.VerifyWebhook(h.cfg.Secret, r.Header, body, now, resend.DefaultWebhookTolerance); err != nil {
 		h.logger().Warn("resend webhook signature rejected", "err", err)
 		http.Error(w, "invalid signature", http.StatusUnauthorized)
 		return
 	}
-
 	var evt eventEnvelope
 	if err := json.Unmarshal(body, &evt); err != nil {
 		http.Error(w, "invalid payload", http.StatusBadRequest)
 		return
 	}
 	if evt.Type != "email.received" {
-		h.handleDeliveryEvent(w, evt)
+		h.handleDeliveryEvent(w, evt, r.Header.Get("svix-id"), now)
 		return
 	}
 	emailID := strings.TrimSpace(evt.Data.EmailID)
@@ -267,10 +306,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // handleDeliveryEvent records Resend delivery events for outbound mail. The
 // same webhook endpoint can be subscribed to delivered, bounced, complained,
 // delivery_delayed, and failed events in addition to email.received.
-func (h *Handler) handleDeliveryEvent(w http.ResponseWriter, evt eventEnvelope) {
+func (h *Handler) handleDeliveryEvent(w http.ResponseWriter, evt eventEnvelope, svixID string, now time.Time) {
 	status, ok := deliveryStatus(evt.Type)
 	if !ok {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
+		return
+	}
+	if h.seenBefore(svixID, now) {
+		h.logger().Info("resend delivery replay ignored", "svix_id", strings.TrimSpace(svixID))
+		writeJSON(w, http.StatusOK, map[string]string{"status": "duplicate"})
 		return
 	}
 	emailID := strings.TrimSpace(evt.Data.EmailID)
@@ -279,8 +323,12 @@ func (h *Handler) handleDeliveryEvent(w http.ResponseWriter, evt eventEnvelope) 
 		return
 	}
 	detail := deliveryDetail(evt.Data, status)
+	if r := []rune(detail); len(r) > 500 {
+		detail = strings.TrimSpace(string(r[:500])) + "…"
+	}
 	if err := h.cfg.Store.UpdateDelivery(emailID, status, detail); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			h.markSeen(svixID, now)
 			h.logger().Info("resend delivery event ignored: unknown email", "email_id", emailID, "type", evt.Type)
 			writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
 			return
@@ -289,6 +337,7 @@ func (h *Handler) handleDeliveryEvent(w http.ResponseWriter, evt eventEnvelope) 
 		http.Error(w, "could not store delivery event", http.StatusInternalServerError)
 		return
 	}
+	h.markSeen(svixID, now)
 	h.logger().Info("recorded delivery event", "email_id", emailID, "type", evt.Type, "status", status)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "recorded"})
 }

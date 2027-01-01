@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -18,6 +19,20 @@ func inboundReq(userID int64, resendID, subject string, at time.Time) InboundReq
 		BodyText:        "hello from the outside",
 		BodyHTML:        "<p>hello from the outside</p>",
 		ReceivedAt:      at,
+	}
+}
+
+func TestReferenceMessageIDsCapped(t *testing.T) {
+	refs := ""
+	for i := 0; i < 100; i++ {
+		refs += "<r" + strconv.Itoa(i) + "@x> "
+	}
+	ids := referenceMessageIDs("<reply@x>", refs)
+	if len(ids) != 50 {
+		t.Fatalf("reference count = %d, want 50", len(ids))
+	}
+	if ids[0] != "<reply@x>" {
+		t.Fatalf("first reference = %q, want in-reply-to", ids[0])
 	}
 }
 

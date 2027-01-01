@@ -48,6 +48,13 @@ func Open(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if path != ":memory:" {
+		for _, name := range []string{path, path + "-wal", path + "-shm"} {
+			if _, err := os.Stat(name); err == nil {
+				_ = os.Chmod(name, 0o600)
+			}
+		}
+	}
 	return &Store{db: db, path: path}, nil
 }
 

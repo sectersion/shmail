@@ -63,9 +63,13 @@ fi
 echo "==> activate"
 ssh "${SSH_OPTS[@]}" "$HOST" bash -s -- "$REMOTE_DIR" "$LOCAL_SHA" <<'REMOTE'
 set -euo pipefail
+umask 077
 DIR="$1"
 WANT="$2"
 cd "$DIR"
+if [[ -f "$DIR/.env" ]]; then
+  chmod 600 "$DIR/.env"
+fi
 gzip -dc shmail.new.gz > shmail.new
 rm -f shmail.new.gz
 GOT="$(sha256sum shmail.new | awk '{print $1}')"

@@ -67,20 +67,62 @@ const activeOutbound = `direction = 'out' AND status IN ('queued', 'sent')`
 // time for scheduled mail, otherwise its creation time.
 const outboundSendTime = `CASE WHEN scheduled_at > 0 THEN scheduled_at ELSE created_at END`
 
-// checkSendLimits counts queued and sent outbound messages inside the daily
-// (UTC) and per-minute windows containing at and returns a RateLimitError when
-// a cap is hit. Scheduled messages count against the window they are scheduled
-// for, so the worker can send them without rechecking later.
-func checkSendLimits(q dbtx, userID int64, limits SendLimits, at time.Time) error {
-	return checkSendLimitsExcluding(q, userID, limits, at, 0)
+// messageRecipientCount counts every To/Cc/Bcc recipient on a stored message.
+func messageRecipientCount(m Message) int {
+	n := len(m.ToAddrs) + len(m.CCAddrs) + len(m.BCCAddrs)
+	if n < 1 {
+		return 1
+	}
+	return n
 }
 
-func checkSendLimitsExcluding(q dbtx, userID int64, limits SendLimits, at time.Time, excludeID int64) error {
+func requestRecipientCount(req OutboundRequest) int {
+	n := len(req.ToAddrs) + len(req.CCAddrs) + len(req.BCCAddrs)
+	if n < 1 {
+		return 1
+	}
+	return n
+}
+
+func countSendUnits(q dbtx, query string, args ...any) (int, error) {
+	rows, err := q.Query(query, args...)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	total := 0
+	for rows.Next() {
+		var to, cc, bcc string
+		if err := rows.Scan(&to, &cc, &bcc); err != nil {
+			return 0, err
+		}
+		total += len(decodeList(to)) + len(decodeList(cc)) + len(decodeList(bcc))
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// checkSendLimits counts queued and sent outbound mail inside the daily (UTC)
+// and per-minute windows containing at. Daily and global budgets count
+// recipients (one message with several recipients uses several slots), while
+// the per-minute limit counts messages. Scheduled messages count against the
+// window they are scheduled for, so the worker can send them without
+// rechecking later.
+func checkSendLimits(q dbtx, userID int64, limits SendLimits, at time.Time, pending int) error {
+	return checkSendLimitsExcluding(q, userID, limits, at, 0, pending)
+}
+
+func checkSendLimitsExcluding(q dbtx, userID int64, limits SendLimits, at time.Time, excludeID int64, pending int) error {
 	utc := at.UTC()
 	dayStart := time.Date(utc.Year(), utc.Month(), utc.Day(), 0, 0, 0, 0, time.UTC)
 	dayEnd := dayStart.Add(24 * time.Hour)
 	minuteEnd := utc.Unix()
 	minuteStart := utc.Add(-time.Minute).Unix()
+	if pending < 1 {
+		pending = 1
+	}
 
 	count := func(query string, args ...any) (int, error) {
 		var n int
@@ -89,12 +131,12 @@ func checkSendLimitsExcluding(q dbtx, userID int64, limits SendLimits, at time.T
 	}
 
 	if limits.PerUserDay > 0 {
-		n, err := count(`SELECT COUNT(*) FROM messages WHERE user_id = ? AND `+activeOutbound+` AND `+outboundSendTime+` >= ? AND `+outboundSendTime+` < ? AND id <> ?`,
+		n, err := countSendUnits(q, `SELECT to_addrs, cc_addrs, bcc_addrs FROM messages WHERE user_id = ? AND `+activeOutbound+` AND `+outboundSendTime+` >= ? AND `+outboundSendTime+` < ? AND id <> ?`,
 			userID, dayStart.Unix(), dayEnd.Unix(), excludeID)
 		if err != nil {
 			return fmt.Errorf("count daily sends: %w", err)
 		}
-		if n >= limits.PerUserDay {
+		if n+pending > limits.PerUserDay {
 			return &RateLimitError{Scope: "user-day", Limit: limits.PerUserDay, RetryAfter: dayEnd.Sub(utc)}
 		}
 	}
@@ -118,12 +160,12 @@ func checkSendLimitsExcluding(q dbtx, userID int64, limits SendLimits, at time.T
 		}
 	}
 	if limits.GlobalDay > 0 {
-		n, err := count(`SELECT COUNT(*) FROM messages WHERE `+activeOutbound+` AND `+outboundSendTime+` >= ? AND `+outboundSendTime+` < ? AND id <> ?`,
+		n, err := countSendUnits(q, `SELECT to_addrs, cc_addrs, bcc_addrs FROM messages WHERE `+activeOutbound+` AND `+outboundSendTime+` >= ? AND `+outboundSendTime+` < ? AND id <> ?`,
 			dayStart.Unix(), dayEnd.Unix(), excludeID)
 		if err != nil {
 			return fmt.Errorf("count global sends: %w", err)
 		}
-		if n >= limits.GlobalDay {
+		if n+pending > limits.GlobalDay {
 			return &RateLimitError{Scope: "global-day", Limit: limits.GlobalDay, RetryAfter: dayEnd.Sub(utc)}
 		}
 	}
@@ -189,7 +231,7 @@ func (s *Store) reserveOutboundAt(req OutboundRequest, limits SendLimits, now, s
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := checkSendLimitsExcluding(tx, req.UserID, limits, sendAt, 0); err != nil {
+	if err := checkSendLimitsExcluding(tx, req.UserID, limits, sendAt, 0, requestRecipientCount(req)); err != nil {
 		return Message{}, Thread{}, err
 	}
 
@@ -445,10 +487,6 @@ func (s *Store) ReserveRetry(messageID, userID int64, limits SendLimits, now tim
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := checkSendLimits(tx, userID, limits, now); err != nil {
-		return Message{}, err
-	}
-
 	m, err := scanMessage(tx.QueryRow(
 		`SELECT `+messageColumns+` FROM messages
 		 WHERE id = ? AND user_id = ? AND direction = 'out' AND status = 'failed'`,
@@ -458,6 +496,9 @@ func (s *Store) ReserveRetry(messageID, userID int64, limits SendLimits, now tim
 	}
 	if err != nil {
 		return Message{}, fmt.Errorf("lookup failed message: %w", err)
+	}
+	if err := checkSendLimits(tx, userID, limits, now, messageRecipientCount(m)); err != nil {
+		return Message{}, err
 	}
 
 	created := now.Unix()
@@ -605,7 +646,7 @@ func (s *Store) RescheduleScheduledOutbound(messageID, userID int64, limits Send
 	if err != nil {
 		return Message{}, fmt.Errorf("lookup scheduled message: %w", err)
 	}
-	if err := checkSendLimitsExcluding(tx, userID, limits, sendAt, messageID); err != nil {
+	if err := checkSendLimitsExcluding(tx, userID, limits, sendAt, messageID, messageRecipientCount(m)); err != nil {
 		return Message{}, err
 	}
 	res, err := tx.Exec(
@@ -682,17 +723,21 @@ func (s *Store) SendUsage(userID int64, now time.Time) (SendUsage, error) {
 	dayEnd := dayStart.Add(24 * time.Hour)
 	minuteStart := utc.Add(-time.Minute)
 	var u SendUsage
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE user_id = ? AND `+activeOutbound+` AND `+outboundSendTime+` >= ? AND `+outboundSendTime+` < ?`,
-		userID, dayStart.Unix(), dayEnd.Unix()).Scan(&u.UserDay); err != nil {
-		return SendUsage{}, fmt.Errorf("count daily sends: %w", err)
-	}
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE user_id = ? AND `+activeOutbound+` AND `+outboundSendTime+` >= ? AND `+outboundSendTime+` <= ?`,
 		userID, minuteStart.Unix(), utc.Unix()).Scan(&u.UserMinute); err != nil {
 		return SendUsage{}, fmt.Errorf("count minute sends: %w", err)
 	}
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE `+activeOutbound+` AND `+outboundSendTime+` >= ? AND `+outboundSendTime+` < ?`,
-		dayStart.Unix(), dayEnd.Unix()).Scan(&u.GlobalDay); err != nil {
+	day, err := countSendUnits(s.db, `SELECT to_addrs, cc_addrs, bcc_addrs FROM messages WHERE user_id = ? AND `+activeOutbound+` AND `+outboundSendTime+` >= ? AND `+outboundSendTime+` < ?`,
+		userID, dayStart.Unix(), dayEnd.Unix())
+	if err != nil {
+		return SendUsage{}, fmt.Errorf("count daily sends: %w", err)
+	}
+	u.UserDay = day
+	global, err := countSendUnits(s.db, `SELECT to_addrs, cc_addrs, bcc_addrs FROM messages WHERE `+activeOutbound+` AND `+outboundSendTime+` >= ? AND `+outboundSendTime+` < ?`,
+		dayStart.Unix(), dayEnd.Unix())
+	if err != nil {
 		return SendUsage{}, fmt.Errorf("count global sends: %w", err)
 	}
+	u.GlobalDay = global
 	return u, nil
 }

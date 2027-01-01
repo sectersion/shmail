@@ -196,6 +196,31 @@ func TestSendRateLimits(t *testing.T) {
 	}
 }
 
+func TestSendLimitsCountRecipients(t *testing.T) {
+	s := openTestStore(t)
+	uid := insertUser(t, s.DB(), "oliver", true)
+	now := time.Unix(1700000000, 0).UTC()
+	limits := SendLimits{PerUserDay: 4, PerUserMin: 3, GlobalDay: 10}
+	first := outboundReq(uid, "group")
+	first.ToAddrs = []string{"a@example.com", "b@example.com"}
+	first.CCAddrs = []string{"c@example.com"}
+	if _, _, err := s.ReserveOutbound(first, limits, now); err != nil {
+		t.Fatalf("first reserve: %v", err)
+	}
+	usage, err := s.SendUsage(uid, now)
+	if err != nil || usage.UserDay != 3 || usage.GlobalDay != 3 {
+		t.Fatalf("usage after 3-recipient send = %+v, %v", usage, err)
+	}
+	if _, _, err := s.ReserveOutbound(outboundReq(uid, "single"), limits, now.Add(time.Minute)); err != nil {
+		t.Fatalf("second reserve: %v", err)
+	}
+	_, _, err = s.ReserveOutbound(outboundReq(uid, "over"), limits, now.Add(2*time.Minute))
+	var rl *RateLimitError
+	if !errors.As(err, &rl) || rl.Scope != "user-day" {
+		t.Fatalf("recipient day limit err = %v, want user-day RateLimitError", err)
+	}
+}
+
 func TestFailedSendsDoNotCountAndRetryReserves(t *testing.T) {
 	s := openTestStore(t)
 	uid := insertUser(t, s.DB(), "oliver", true)

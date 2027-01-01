@@ -98,6 +98,23 @@ func TestWebhookRecordsDeliveryEvents(t *testing.T) {
 	}
 }
 
+func TestWebhookDeliveryReplayIsIgnored(t *testing.T) {
+	h, st, owner := newWebhookFixture(t, nil, testSecret)
+	msg := seedOutboundMessage(t, st, owner, "email_out_replay")
+	rec := signedPostID(t, h, deliveryEventPayload("email.delivered", "email_out_replay", nil), webhookNow, "msg_replay_1")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"recorded"`) {
+		t.Fatalf("delivered response = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = signedPostID(t, h, deliveryEventPayload("email.delivery_delayed", "email_out_replay", nil), webhookNow, "msg_replay_1")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"duplicate"`) {
+		t.Fatalf("replayed response = %d %s", rec.Code, rec.Body.String())
+	}
+	got, err := st.LastThreadMessage(owner.ID, msg.ThreadID)
+	if err != nil || got.DeliveryStatus != "delivered" {
+		t.Fatalf("delivery after replay = %q, %v", got.DeliveryStatus, err)
+	}
+}
+
 func TestWebhookDeliveryEventUnknownEmailIsIgnored(t *testing.T) {
 	h, _, _ := newWebhookFixture(t, nil, testSecret)
 	rec := signedPost(t, h, deliveryEventPayload("email.delivered", "email_missing", nil), webhookNow)

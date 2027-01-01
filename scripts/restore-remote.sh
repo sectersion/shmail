@@ -23,6 +23,7 @@ fi
 
 ssh "${SSH_OPTS[@]}" "$HOST" bash -s -- "$BACKUP" <<'REMOTE'
 set -euo pipefail
+umask 077
 BACKUP="$1"
 if [[ ! -f "$BACKUP/shmail.db" || ! -f "$BACKUP/shmail" ]]; then
   echo "backup is missing shmail.db or shmail binary: $BACKUP" >&2
@@ -48,6 +49,7 @@ done
 cp "$BACKUP/shmail" /root/shmail/shmail
 chmod 755 /root/shmail/shmail
 cp "$BACKUP/shmail.db" /root/shmail/data/shmail.db
+chmod 600 /root/shmail/data/shmail.db
 rm -f /root/shmail/data/shmail.db-wal /root/shmail/data/shmail.db-shm
 systemctl start shmail
 sleep 2

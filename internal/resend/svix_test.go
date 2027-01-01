@@ -105,6 +105,14 @@ func TestVerifyWebhookRejections(t *testing.T) {
 		}
 	})
 
+	t.Run("far-future timestamp", func(t *testing.T) {
+		ts := int64(1) << 62
+		headers := webhookHeaders(testWebhookSecret, "msg_1", ts, payload)
+		if err := VerifyWebhook(testWebhookSecret, headers, payload, now, 5*time.Minute); !errors.Is(err, ErrWebhookTimestamp) {
+			t.Fatalf("err = %v, want ErrWebhookTimestamp", err)
+		}
+	})
+
 	t.Run("malformed timestamp", func(t *testing.T) {
 		headers := webhookHeaders(testWebhookSecret, "msg_1", now.Unix(), payload)
 		headers.Set("svix-timestamp", "yesterday")

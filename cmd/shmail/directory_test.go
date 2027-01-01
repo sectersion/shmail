@@ -34,6 +34,12 @@ func TestPublicFingerAndWhoisEndpoints(t *testing.T) {
 	if err := st.SetChatFlag(owner.ID, "#general", "m", true, now.Add(3*time.Second)); err != nil {
 		t.Fatalf("set mode: %v", err)
 	}
+	if _, err := st.JoinChatChannel(owner.ID, "#secret", "", now.Add(4*time.Second)); err != nil {
+		t.Fatalf("join secret: %v", err)
+	}
+	if err := st.SetChatFlag(owner.ID, "#secret", "i", true, now.Add(5*time.Second)); err != nil {
+		t.Fatalf("set secret mode: %v", err)
+	}
 	activePresence.Add("oliver", "SHA256:owner", "203.0.113.1:2222")
 	activePresence.Add("maya", "SHA256:maya", "203.0.113.2:2222")
 
@@ -83,6 +89,9 @@ func TestPublicFingerAndWhoisEndpoints(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("whois output missing %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "#secret") {
+		t.Fatalf("private channel listed in public whois directory:\n%s", out)
 	}
 	out, errOut, code = runSSHCommand(t, addr, "whois", anon, "#general", "")
 	if code != 0 || errOut != "" {
@@ -139,6 +148,17 @@ func TestPublicFingerAndWhoisEndpoints(t *testing.T) {
 	out, errOut, code = runSSHCommand(t, addr, "whois", anon, "#missing", "")
 	if code == 0 || !strings.Contains(errOut, "no public channel") {
 		t.Fatalf("missing channel exit=%d stderr=%q out=%q", code, errOut, out)
+	}
+	out, errOut, code = runSSHCommand(t, addr, "whois", anon, "#secret", "")
+	if code == 0 || !strings.Contains(errOut, "no public channel") {
+		t.Fatalf("private channel exit=%d stderr=%q out=%q", code, errOut, out)
+	}
+	out, errOut, code = runSSHCommand(t, addr, "whois", anon, "#general", "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("whois #general after opt-out exit=%d stderr=%q", code, errOut)
+	}
+	if strings.Contains(out, "maya") || !strings.Contains(out, "oliver") {
+		t.Fatalf("whois #general should omit hidden maya and keep oliver:\n%s", out)
 	}
 	// whois channel members are still visible for public channels, while who@
 	// omits the hidden account's live presence.

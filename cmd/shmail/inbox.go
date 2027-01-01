@@ -20,8 +20,9 @@ import (
 )
 
 const (
-	perUserDayLimit = 10
-	perUserMinLimit = 3
+	perUserDayLimit         = 10
+	perUserMinLimit         = 3
+	maxRecipientsPerMessage = 10
 )
 
 var errNoResendKey = errors.New("Resend isn't configured on this server — set RESEND_API_KEY")
@@ -210,8 +211,11 @@ func (b inboxBackend) buildOutboundRequest(req tui.SendRequest) (store.OutboundR
 	if err != nil {
 		return store.OutboundRequest{}, nil, errors.New("Bcc: " + err.Error())
 	}
-	subject := strings.TrimSpace(req.Subject)
-	body := strings.TrimSpace(req.Body)
+	if total := len(toAddrs) + len(ccAddrs) + len(bccAddrs); total > maxRecipientsPerMessage {
+		return store.OutboundRequest{}, nil, fmt.Errorf("too many recipients — max %d per message", maxRecipientsPerMessage)
+	}
+	subject := strings.TrimSpace(mail.SanitizeHeader(req.Subject))
+	body := strings.TrimSpace(mail.SanitizeText(req.Body))
 	if subject == "" {
 		return store.OutboundRequest{}, nil, errors.New("add a subject")
 	}
@@ -222,7 +226,7 @@ func (b inboxBackend) buildOutboundRequest(req tui.SendRequest) (store.OutboundR
 	if err != nil {
 		return store.OutboundRequest{}, nil, errors.New("couldn't load account settings right now — try again")
 	}
-	fromName := settings.DisplayName
+	fromName := mail.SanitizeHeader(settings.DisplayName)
 	if fromName == "" {
 		fromName = b.user.Username
 	}
@@ -596,6 +600,9 @@ func parseRecipientField(raw string) ([]string, error) {
 	}
 	if len(out) == 0 {
 		return nil, errors.New("that doesn't look like an email address")
+	}
+	if len(out) > maxRecipientsPerMessage {
+		return nil, fmt.Errorf("too many recipients — max %d per message", maxRecipientsPerMessage)
 	}
 	return out, nil
 }

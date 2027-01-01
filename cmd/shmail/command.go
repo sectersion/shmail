@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -132,8 +133,20 @@ func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 	if addr := s.RemoteAddr(); addr != nil {
 		remote = addr.String()
 	}
-	sessionID := activePresence.Add(u.Username, "", remote)
+	fp := ""
+	if key := s.PublicKey(); key != nil {
+		fp = gossh.FingerprintSHA256(key)
+	}
+	sessionID := activePresence.Add(u.Username, fp, remote)
+	activePresence.SetRevoke(sessionID, func() { _ = s.Close() })
 	defer activePresence.Remove(sessionID)
+	loginDetail := "signed in via command mode"
+	if fp != "" {
+		loginDetail += " with " + shortFingerprint(fp)
+	}
+	if err := st.AddAccountEvent(u.ID, "login", loginDetail, u.Username, time.Now()); err != nil {
+		slog.Default().Error("record command login event", "user", u.Username, "err", err)
+	}
 	backend := inboxBackend{
 		st:        st,
 		user:      u,

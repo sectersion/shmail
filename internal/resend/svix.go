@@ -50,11 +50,12 @@ func VerifyWebhook(secret string, headers http.Header, payload []byte, now time.
 	if err != nil {
 		return ErrWebhookTimestamp
 	}
-	drift := now.Sub(time.Unix(ts, 0))
-	if drift < 0 {
-		drift = -drift
+	window := int64(tolerance / time.Second)
+	if tolerance%time.Second != 0 {
+		window++
 	}
-	if drift > tolerance {
+	nowUnix := now.Unix()
+	if ts < nowUnix-window || ts > nowUnix+window {
 		return ErrWebhookTimestamp
 	}
 

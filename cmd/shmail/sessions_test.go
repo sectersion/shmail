@@ -1,9 +1,12 @@
 package main
 
 import (
+	"io"
 	"strings"
 	"testing"
 	"time"
+
+	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/sectersion/shmail/internal/presence"
 )
@@ -69,6 +72,54 @@ func TestBackendSessionsAndRevoke(t *testing.T) {
 	}
 	if err := noPresence.RevokeSession("x"); err == nil || !strings.Contains(err.Error(), "unavailable") {
 		t.Fatalf("no presence revoke error = %v", err)
+	}
+}
+
+func TestRevokeClosesLiveCommandSession(t *testing.T) {
+	cfg, st, addr := newTestServer(t)
+	signer, fp := newClientKey(t)
+	if _, err := st.RegisterOwner(cfg.Owner, cfg.Owner, testKeyInput(fp), time.Now()); err != nil {
+		t.Fatalf("RegisterOwner: %v", err)
+	}
+	client, err := gossh.Dial("tcp", addr, clientConfig(cfg.Owner, signer))
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	sess, err := client.NewSession()
+	if err != nil {
+		t.Fatalf("new session: %v", err)
+	}
+	inR, inW := io.Pipe()
+	t.Cleanup(func() { _ = inW.Close(); _ = inR.Close() })
+	sess.Stdin = inR
+	done := make(chan error, 1)
+	go func() { done <- sess.Run("import") }()
+	var id string
+	deadline := time.Now().Add(3 * time.Second)
+	for id == "" {
+		for _, info := range activePresence.List() {
+			if info.Username == cfg.Owner && info.Fingerprint == fp {
+				id = info.ID
+			}
+		}
+		if id == "" {
+			if time.Now().After(deadline) {
+				t.Fatalf("command session never registered: %+v", activePresence.List())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if !activePresence.Revoke(id) {
+		t.Fatal("Revoke returned false")
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("command session did not close after revoke")
+	}
+	if got := activePresence.UserStatus(cfg.Owner).Sessions; got != 0 {
+		t.Fatalf("sessions after revoke = %d, want 0", got)
 	}
 }
 

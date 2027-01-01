@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -178,11 +179,15 @@ func seedDemoChat(st *store.Store, cfg config.Config, logger *slog.Logger) {
 // recovery wizard, and everyone else to their signed-in inbox.
 func sessionHandler(s ssh.Session, st *store.Store, cfg config.Config) (tea.Model, []tea.ProgramOption) {
 	if s.User() == sshserver.RegisterUser {
-		backend := registerBackend{st: st, cfg: cfg, key: keyInputFromSSH(s.PublicKey())}
+		remote := ""
+		if addr := s.RemoteAddr(); addr != nil {
+			remote = addr.String()
+		}
+		backend := registerBackend{st: st, cfg: cfg, key: keyInputFromSSH(s.PublicKey()), remote: remote}
 		return tui.NewRegisterSession(backend), nil
 	}
 	if s.User() == sshserver.RecoverUser {
-		backend := recoverBackend{st: st, cfg: cfg, key: keyInputFromSSH(s.PublicKey())}
+		backend := recoverBackend{st: st, cfg: cfg, key: keyInputFromSSH(s.PublicKey()), presence: activePresence}
 		return tui.NewRecoverSession(backend), nil
 	}
 	u, err := st.UserByUsername(s.User())
@@ -260,9 +265,32 @@ func keyInputFromSSH(key ssh.PublicKey) store.KeyInput {
 
 // registerBackend implements tui.RegisterBackend on top of the store.
 type registerBackend struct {
-	st  *store.Store
-	cfg config.Config
-	key store.KeyInput
+	st     *store.Store
+	cfg    config.Config
+	key    store.KeyInput
+	remote string
+}
+
+func isLoopbackRemote(addr string) bool {
+	if strings.TrimSpace(addr) == "" {
+		return true
+	}
+	host := addr
+	if h, _, err := net.SplitHostPort(addr); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	return strings.EqualFold(host, "localhost")
+}
+
+func (b registerBackend) bootstrapAllowed() error {
+	if isLoopbackRemote(b.remote) {
+		return nil
+	}
+	return errors.New("first-owner setup is only available from localhost — create the owner account locally or pre-seed the database")
 }
 
 func (b registerBackend) KeyInfo() (keyType, fingerprint string) {
@@ -280,7 +308,7 @@ func (b registerBackend) CheckInvite(code string) error {
 			return errors.New("couldn't reach the server right now — try again")
 		}
 		if n == 0 {
-			return nil
+			return b.bootstrapAllowed()
 		}
 		return errors.New("an invite code is required")
 	}
@@ -301,6 +329,9 @@ func (b registerBackend) CheckUsername(code, username string) error {
 		}
 		if n != 0 {
 			return errors.New("an invite code is required")
+		}
+		if err := b.bootstrapAllowed(); err != nil {
+			return err
 		}
 		if username != b.cfg.Owner {
 			return fmt.Errorf("the first account must be the owner username (%s)", b.cfg.Owner)
@@ -330,6 +361,9 @@ func (b registerBackend) Register(code, username string) (tui.Account, error) {
 		err error
 	)
 	if code == "" {
+		if err := b.bootstrapAllowed(); err != nil {
+			return tui.Account{}, err
+		}
 		u, err = b.st.RegisterOwner(b.cfg.Owner, username, b.key, now)
 	} else {
 		u, err = b.st.RegisterWithInvite(code, username, b.key, now)

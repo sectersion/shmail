@@ -210,6 +210,15 @@ func TestChatBackendAway(t *testing.T) {
 	if info, _ := b.ChatWhois("oliver"); info.Away != "" {
 		t.Fatalf("away not cleared: %+v", info)
 	}
+	if err := b.ChatAway("lunch\x1b[31mPWN\x1b[0m"); err != nil {
+		t.Fatalf("ChatAway sanitized: %v", err)
+	}
+	if info, _ := b.ChatWhois("oliver"); info.Away != "lunchPWN" || strings.ContainsAny(info.Away, "\x1b") {
+		t.Fatalf("ChatAway sanitized value = %q", info.Away)
+	}
+	if err := b.ChatAway(strings.Repeat("x", 121)); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("ChatAway long err = %v", err)
+	}
 
 	noPresence := inboxBackend{st: st, user: b.user, cfg: b.cfg}
 	if err := noPresence.ChatAway("x"); err == nil || !strings.Contains(err.Error(), "presence") {

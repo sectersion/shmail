@@ -19,6 +19,12 @@ func TestPublicDirectoryAndVisibilityOptOut(t *testing.T) {
 	if _, err := s.JoinChatChannel(oliver, "#general", "", now); err != nil {
 		t.Fatalf("JoinChatChannel oliver: %v", err)
 	}
+	if _, err := s.JoinChatChannel(maya, "#secret", "", now); err != nil {
+		t.Fatalf("JoinChatChannel secret: %v", err)
+	}
+	if err := s.SetChatFlag(maya, "#secret", "i", true, now); err != nil {
+		t.Fatalf("SetChatFlag secret: %v", err)
+	}
 
 	dir, err := s.ListPublicDirectory()
 	if err != nil || len(dir) != 2 {

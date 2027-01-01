@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/sectersion/shmail/internal/mail"
 )
 
 // Invite is an owner-minted single-use registration code.
@@ -79,6 +81,10 @@ func (s *Store) CheckInvite(code string, now time.Time) error {
 // invite, inserts the user, and enrolls their public key. If any step fails
 // the invite is left untouched.
 func (s *Store) RegisterWithInvite(code, username string, k KeyInput, now time.Time) (User, error) {
+	username = mail.NormalizeUsername(username)
+	if err := mail.ValidateUsername(username); err != nil {
+		return User{}, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return User{}, fmt.Errorf("begin register: %w", err)
@@ -127,6 +133,8 @@ func (s *Store) RegisterWithInvite(code, username string, k KeyInput, now time.T
 // bootstrap. It fails with ErrOwnerExists if any account already exists and
 // with ErrOwnerName if username is not the configured owner username.
 func (s *Store) RegisterOwner(ownerUsername, username string, k KeyInput, now time.Time) (User, error) {
+	ownerUsername = mail.NormalizeUsername(ownerUsername)
+	username = mail.NormalizeUsername(username)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return User{}, fmt.Errorf("begin owner register: %w", err)
@@ -142,6 +150,9 @@ func (s *Store) RegisterOwner(ownerUsername, username string, k KeyInput, now ti
 	}
 	if username != ownerUsername {
 		return User{}, ErrOwnerName
+	}
+	if err := mail.ValidateUsername(username); err != nil {
+		return User{}, err
 	}
 
 	res, err := tx.Exec(`INSERT INTO users (username, is_owner, created_at) VALUES (?, 1, ?)`, username, now.Unix())

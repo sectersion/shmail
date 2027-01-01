@@ -1038,8 +1038,8 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 		return m, m.chatDMCmd(target, text)
 	}
 	if cmd == "/away" {
-		message := strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
-		if len(message) > 120 {
+		message := strings.TrimSpace(shmail.SanitizeHeader(strings.TrimPrefix(line, fields[0])))
+		if len([]rune(message)) > 120 {
 			m.chat.err = "away message is too long (max 120 characters)"
 			return m, nil
 		}

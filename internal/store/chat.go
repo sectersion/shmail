@@ -852,6 +852,17 @@ func (s *Store) postChatMessage(userID int64, rawName, kind, body string, replyT
 	if err != nil {
 		return ChatMessage{}, err
 	}
+	username, err := chatUsername(tx, userID)
+	if err != nil {
+		return ChatMessage{}, err
+	}
+	banned, err := chatIsBanned(tx, ch.ID, username)
+	if err != nil {
+		return ChatMessage{}, err
+	}
+	if banned {
+		return ChatMessage{}, ErrChatBanned
+	}
 	if ch.Moderated && rank < ChatRankVoice {
 		return ChatMessage{}, ErrChatModerated
 	}
@@ -881,10 +892,6 @@ func (s *Store) postChatMessage(userID int64, rawName, kind, body string, replyT
 		if replyDeleted > 0 {
 			return ChatMessage{}, errors.New("can't reply to a deleted message")
 		}
-	}
-	username, err := chatUsername(tx, userID)
-	if err != nil {
-		return ChatMessage{}, err
 	}
 	res, err := tx.Exec(
 		`INSERT INTO chat_messages (channel_id, user_id, kind, body, created_at, reply_to_id) VALUES (?, ?, ?, ?, ?, ?)`,
@@ -1112,6 +1119,35 @@ func (s *Store) SetChatBan(userID int64, rawName, mask string, banned bool, now 
 			ch.ID, mask, userID, now.Unix(),
 		); err != nil {
 			return fmt.Errorf("set chat ban: %w", err)
+		}
+		rows, err := tx.Query(
+			`SELECT m.user_id, u.username FROM chat_members m JOIN users u ON u.id = m.user_id WHERE m.channel_id = ?`,
+			ch.ID,
+		)
+		if err != nil {
+			return fmt.Errorf("list members for ban: %w", err)
+		}
+		var remove []int64
+		for rows.Next() {
+			var uid int64
+			var memberName string
+			if err := rows.Scan(&uid, &memberName); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan member for ban: %w", err)
+			}
+			if chatMaskMatches(mask, memberName) {
+				remove = append(remove, uid)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("iterate members for ban: %w", err)
+		}
+		_ = rows.Close()
+		for _, uid := range remove {
+			if _, err := tx.Exec(`DELETE FROM chat_members WHERE channel_id = ? AND user_id = ?`, ch.ID, uid); err != nil {
+				return fmt.Errorf("remove banned member: %w", err)
+			}
 		}
 		msg = "* " + username + " banned " + mask
 	} else {
@@ -1458,7 +1494,9 @@ func (s *Store) ListChatDirectory() ([]ChatDirectoryEntry, error) {
 }
 
 // ChatChannelMembers returns a channel's members without requiring the caller
-// to be a member (used by /who and the directory).
+// to be a member (used by the public directory endpoint). Callers that act on
+// behalf of a signed-in user should use ChatChannelMembersForUser so private
+// channels stay member-only.
 func (s *Store) ChatChannelMembers(rawName string) ([]ChatMember, error) {
 	name, err := NormalizeChatChannelName(rawName)
 	if err != nil {
@@ -1468,11 +1506,41 @@ func (s *Store) ChatChannelMembers(rawName string) ([]ChatMember, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.chatChannelMembersByID(ch.ID)
+}
+
+// ChatChannelMembersForUser returns a channel's members for a signed-in user,
+// refusing non-members access to invite-only or keyed channels.
+func (s *Store) ChatChannelMembersForUser(userID int64, rawName string) ([]ChatMember, error) {
+	if isDMName(rawName) {
+		ch, err := chatChannelForUser(s.db, userID, rawName, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		return s.chatChannelMembersByID(ch.ID)
+	}
+	name, err := NormalizeChatChannelName(rawName)
+	if err != nil {
+		return nil, err
+	}
+	ch, err := chatChannelByName(s.db, name)
+	if err != nil {
+		return nil, err
+	}
+	if ch.InviteOnly || ch.Key != "" {
+		if _, err := chatMemberRank(s.db, ch.ID, userID); err != nil {
+			return nil, err
+		}
+	}
+	return s.chatChannelMembersByID(ch.ID)
+}
+
+func (s *Store) chatChannelMembersByID(channelID int64) ([]ChatMember, error) {
 	rows, err := s.db.Query(
 		`SELECT m.user_id, u.username, m.rank, m.joined_at
 		 FROM chat_members m JOIN users u ON u.id = m.user_id
 		 WHERE m.channel_id = ? ORDER BY m.rank DESC, u.username`,
-		ch.ID,
+		channelID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list chat members: %w", err)
@@ -1508,7 +1576,7 @@ func (s *Store) SharedChatChannels(viewerID int64, targetUsername string) ([]str
 		 JOIN chat_members a ON a.channel_id = c.id AND a.user_id = ?
 		 JOIN chat_members b ON b.channel_id = c.id
 		 JOIN users u ON u.id = b.user_id
-		 WHERE u.username = ? ORDER BY c.name`,
+		 WHERE c.kind = 'channel' AND u.username = ? ORDER BY c.name`,
 		viewerID, username,
 	)
 	if err != nil {
