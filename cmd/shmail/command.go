@@ -38,6 +38,7 @@ usage:
   ssh <user>@shmail.vaultless.dev -p 2222 "chat list|send|log|who|export ... [--json]"
   ssh <user>@shmail.vaultless.dev -p 2222 "audit [--json]"
   ssh status@shmail.vaultless.dev -p 2222 "status [--json]"
+  ssh who@shmail.vaultless.dev -p 2222 "who [--json]"
   ssh help@shmail.vaultless.dev -p 2222
 
 search   list matching threads with their ids
@@ -53,7 +54,7 @@ retry    resend a failed outbound message
 schedule list, cancel, or reschedule future sends (UTC)
 chat     list/send/log/who/export chat channels and DMs (see chat help)
 audit    owner-only read-only snapshot: send budget, sessions, auth incidents, events
-who      list who is online right now (also: ssh who@shmail.vaultless.dev -p 2222)
+who      list who is online right now (also: ssh who@shmail.vaultless.dev -p 2222 "who [--json]")
 status@  read-only service status and send budget (enrolled keys also see mailbox summary)
 help@    how to reach shmail over SSH and command mode
 finger@  public user directory with presence (respects directory opt-out)
@@ -64,13 +65,14 @@ whois@   public channel directory and visible-user lookups
 func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 	args := s.Command()
 	if s.User() == sshserver.WhoUser {
-		if len(args) == 0 || args[0] == "who" || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-			if err := runWhoDirectoryCommand(s, activePresence, st); err != nil {
+		jsonOut, rest := takeJSONFlag(args)
+		if len(rest) == 0 || (len(rest) == 1 && strings.EqualFold(rest[0], "who")) || (len(rest) == 1 && (rest[0] == "help" || rest[0] == "-h" || rest[0] == "--help")) {
+			if err := runWhoDirectoryCommand(s, activePresence, st, jsonOut); err != nil {
 				commandFail(s, err)
 			}
 			return
 		}
-		commandFail(s, fmt.Errorf("unknown command %q — try 'who'", args[0]))
+		commandFail(s, fmt.Errorf("unknown command %q — try 'who' or 'who --json'", rest[0]))
 		return
 	}
 	if s.User() == sshserver.FingerUser {
@@ -164,7 +166,8 @@ func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 	case "audit":
 		err = runAuditCommand(s, backend, args[1:])
 	case "who":
-		err = runWhoDirectoryCommand(s, activePresence, st)
+		jsonOut, _ := takeJSONFlag(args[1:])
+		err = runWhoDirectoryCommand(s, activePresence, st, jsonOut)
 	default:
 		err = fmt.Errorf("unknown command %q — try 'help'", args[0])
 	}

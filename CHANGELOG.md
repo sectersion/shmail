@@ -33,7 +33,7 @@ All notable changes to shmail. The project is deployed continuously to Hack Club
 - Live presence registry for `who@`, chat online/idle/away markers, and session revocation.
 
 ### Public endpoints and command mode
-- Public read-only SSH endpoints `who@`, `finger@`, `whois@`, `status@`, and `help@`; directory endpoints respect the account opt-out.
+- Public read-only SSH endpoints `who@`, `finger@`, `whois@`, `status@`, and `help@`; directory endpoints respect the account opt-out and `who`/`who@` support `--json`.
 - Non-interactive command mode: `search`, `read`, `send` (including `--at`), `export`/`mbox`, `import`, `raw`, `status`, `contacts`, `rules`, `retry`, `schedule list|cancel|reschedule`, `chat list|send|log|who|export`, `audit` (owner only), and `who`, with `--json` output where useful.
 
 ### Operations and quality

@@ -11,16 +11,29 @@ import (
 	"github.com/sectersion/shmail/internal/store"
 )
 
+// whoOutput is one account's live presence as JSON.
+type whoOutput struct {
+	Username    string    `json:"username"`
+	Status      string    `json:"status"`
+	Idle        bool      `json:"idle"`
+	IdleSeconds int64     `json:"idle_seconds,omitempty"`
+	Away        string    `json:"away,omitempty"`
+	Channels    []string  `json:"channels"`
+	ConnectedAt time.Time `json:"connected_at"`
+	Sessions    int       `json:"sessions"`
+}
+
 // runWhoCommand prints the live presence directory: one row per connected
 // account, with idle state, away message, chat channels, and session count.
 func runWhoCommand(w io.Writer, reg *presence.Registry) error {
-	return runWhoFilteredCommand(w, reg, nil)
+	return runWhoFilteredCommand(w, reg, nil, false)
 }
 
-// runWhoDirectoryCommand applies the public directory opt-out to who@.
-func runWhoDirectoryCommand(w io.Writer, reg *presence.Registry, st *store.Store) error {
+// runWhoDirectoryCommand applies the public directory opt-out to who@ and
+// supports --json output.
+func runWhoDirectoryCommand(w io.Writer, reg *presence.Registry, st *store.Store, jsonOut bool) error {
 	if st == nil {
-		return runWhoFilteredCommand(w, reg, nil)
+		return runWhoFilteredCommand(w, reg, nil, jsonOut)
 	}
 	dir, err := st.ListPublicDirectory()
 	if err != nil {
@@ -30,23 +43,44 @@ func runWhoDirectoryCommand(w io.Writer, reg *presence.Registry, st *store.Store
 	for _, u := range dir {
 		visible[u.Username] = true
 	}
-	return runWhoFilteredCommand(w, reg, visible)
+	return runWhoFilteredCommand(w, reg, visible, jsonOut)
 }
 
-func runWhoFilteredCommand(w io.Writer, reg *presence.Registry, visible map[string]bool) error {
+func whoEntries(reg *presence.Registry, visible map[string]bool) []whoOutput {
+	out := make([]whoOutput, 0)
 	if reg == nil {
-		_, err := fmt.Fprintln(w, "no one is online")
-		return err
+		return out
 	}
-	all := reg.Users()
-	users := make([]presence.User, 0, len(all))
-	for _, u := range all {
+	for _, u := range reg.Users() {
 		if visible != nil && !visible[u.Username] {
 			continue
 		}
-		users = append(users, u)
+		entry := whoOutput{
+			Username:    u.Username,
+			Status:      "online",
+			Channels:    append([]string{}, u.Channels...),
+			ConnectedAt: u.ConnectedAt.UTC(),
+			Sessions:    u.Sessions,
+		}
+		if u.Idle {
+			entry.Status = "idle"
+			entry.Idle = true
+			entry.IdleSeconds = int64(u.IdleFor / time.Second)
+		}
+		if u.Away != "" {
+			entry.Away = u.Away
+		}
+		out = append(out, entry)
 	}
-	if len(users) == 0 {
+	return out
+}
+
+func runWhoFilteredCommand(w io.Writer, reg *presence.Registry, visible map[string]bool, jsonOut bool) error {
+	entries := whoEntries(reg, visible)
+	if jsonOut {
+		return writeJSON(w, entries)
+	}
+	if len(entries) == 0 {
 		_, err := fmt.Fprintln(w, "no one is online")
 		return err
 	}
@@ -54,26 +88,24 @@ func runWhoFilteredCommand(w io.Writer, reg *presence.Registry, visible map[stri
 	if _, err := fmt.Fprintln(tw, "USER\tSTATUS\tIDLE\tAWAY\tCHANNEL\tCONNECTED\tSESSIONS"); err != nil {
 		return err
 	}
-	for _, u := range users {
-		status := "online"
+	for _, entry := range entries {
 		idle := "0s"
-		if u.Idle {
-			status = "idle"
-			idle = formatPresenceDuration(u.IdleFor)
+		if entry.Idle {
+			idle = formatPresenceDuration(time.Duration(entry.IdleSeconds) * time.Second)
 		}
-		away := whoField(u.Away)
+		away := whoField(entry.Away)
 		channel := "-"
-		if len(u.Channels) > 0 {
-			channel = whoField(strings.Join(u.Channels, ","))
+		if len(entry.Channels) > 0 {
+			channel = whoField(strings.Join(entry.Channels, ","))
 		}
 		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d\n",
-			whoField(u.Username),
-			status,
+			whoField(entry.Username),
+			entry.Status,
 			idle,
 			away,
 			channel,
-			u.ConnectedAt.UTC().Format("2006-01-02 15:04 UTC"),
-			u.Sessions,
+			entry.ConnectedAt.UTC().Format("2006-01-02 15:04 UTC"),
+			entry.Sessions,
 		); err != nil {
 			return err
 		}

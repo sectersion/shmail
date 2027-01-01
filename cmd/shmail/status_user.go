@@ -150,7 +150,7 @@ start:
   ssh recover@%s -p %s         enroll a new key with a recovery code
 
 public:
-  ssh who@%s -p %s             who is online right now
+  ssh who@%s -p %s             who is online right now (add "who --json" for JSON)
   ssh status@%s -p %s          read-only service status and send budget
   ssh status@%s -p %s "status --json"   same status as JSON
   ssh finger@%s -p %s          public user directory and presence

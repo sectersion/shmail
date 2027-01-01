@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +35,29 @@ func TestWhoCommandOutput(t *testing.T) {
 	if len(lines) != 3 {
 		t.Fatalf("who output lines = %d:\n%s", len(lines), got)
 	}
+
+	out.Reset()
+	if err := runWhoDirectoryCommand(&out, reg, nil, true); err != nil {
+		t.Fatalf("runWhoDirectoryCommand json: %v", err)
+	}
+	var entries []whoOutput
+	if err := json.Unmarshal(out.Bytes(), &entries); err != nil {
+		t.Fatalf("who json: %v\n%s", err, out.String())
+	}
+	if len(entries) != 2 {
+		t.Fatalf("who json entries = %d: %+v", len(entries), entries)
+	}
+	byName := map[string]whoOutput{}
+	for _, entry := range entries {
+		byName[entry.Username] = entry
+	}
+	oliverOut, mayaOut := byName["oliver"], byName["maya"]
+	if oliverOut.Status != "online" || oliverOut.Sessions != 2 || len(oliverOut.Channels) != 1 || oliverOut.Channels[0] != "#general" || oliverOut.ConnectedAt.IsZero() {
+		t.Fatalf("oliver who json = %+v", oliverOut)
+	}
+	if mayaOut.Status != "idle" || !mayaOut.Idle || mayaOut.IdleSeconds != 180 || mayaOut.Away != "lunch" {
+		t.Fatalf("maya who json = %+v", mayaOut)
+	}
 }
 
 func TestWhoCommandEmpty(t *testing.T) {
@@ -43,6 +67,13 @@ func TestWhoCommandEmpty(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "no one is online") {
 		t.Fatalf("empty output = %q", out.String())
+	}
+	out.Reset()
+	if err := runWhoDirectoryCommand(&out, nil, nil, true); err != nil {
+		t.Fatalf("runWhoDirectoryCommand json nil: %v", err)
+	}
+	if strings.TrimSpace(out.String()) != "[]" {
+		t.Fatalf("empty json output = %q, want []", out.String())
 	}
 }
 
@@ -86,5 +117,29 @@ func TestSSHWhoEndpointAndRegisteredWho(t *testing.T) {
 	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "who", "")
 	if code != 0 || errOut != "" || !strings.Contains(out, cfg.Owner) {
 		t.Fatalf("registered who exit=%d stderr=%q out=%q", code, errOut, out)
+	}
+
+	out, errOut, code = runSSHCommand(t, addr, "who", whoSigner, "who --json", "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("who@ json exit=%d stderr=%q", code, errOut)
+	}
+	var whoJSON []whoOutput
+	if err := json.Unmarshal([]byte(out), &whoJSON); err != nil {
+		t.Fatalf("who@ json: %v\n%s", err, out)
+	}
+	if len(whoJSON) != 1 || whoJSON[0].Username != cfg.Owner || whoJSON[0].Status != "online" {
+		t.Fatalf("who@ json = %+v", whoJSON)
+	}
+
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "who --json", "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("registered who --json exit=%d stderr=%q", code, errOut)
+	}
+	var registeredWhoJSON []whoOutput
+	if err := json.Unmarshal([]byte(out), &registeredWhoJSON); err != nil {
+		t.Fatalf("registered who --json: %v\n%s", err, out)
+	}
+	if len(registeredWhoJSON) != 1 || registeredWhoJSON[0].Username != cfg.Owner {
+		t.Fatalf("registered who --json = %+v", registeredWhoJSON)
 	}
 }
