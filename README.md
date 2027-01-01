@@ -134,7 +134,7 @@ Configuration is environment-only: `SHMAIL_DOMAIN`, `SHMAIL_OWNER`, `SHMAIL_DB`,
 
 - [docs/plan.md](docs/plan.md) — product plan: scope, non-goals, architecture, data model, auth, recovery, TUI, milestones, risks, testing
 - [docs/roadmap.md](docs/roadmap.md) — build log and remaining ship checklist
-- [docs/backlog.md](docs/backlog.md) — feature backlog and suggested overnight batches
+- [docs/backlog.md](docs/backlog.md) — massive overnight backlog with a 6-hour execution plan and 50+ deep projects
 - [docs/clanker-submission.md](docs/clanker-submission.md) — ready-to-paste Clanker submission copy and checklist
 - [AGENTS.md](AGENTS.md) — repo guide for coding agents and contributors
 
