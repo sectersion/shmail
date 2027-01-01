@@ -219,6 +219,17 @@ func TestRegisterWithInviteThenLogin(t *testing.T) {
 	if ok, err := st.KeyBelongsTo("maya", fp); err != nil || !ok {
 		t.Fatalf("maya key enrolled = %v, %v", ok, err)
 	}
+	welcome, err := st.ListUserMessages(u.ID)
+	if err != nil || len(welcome) != 1 {
+		t.Fatalf("welcome messages = %+v, %v", welcome, err)
+	}
+	if welcome[0].FromAddr != "shmail@"+cfg.Domain || welcome[0].Subject != "You're in — shmail" || !strings.Contains(welcome[0].BodyText, "ssh maya@"+cfg.Domain) {
+		t.Fatalf("welcome message = %+v", welcome[0])
+	}
+	threads, err := st.ListThreads(u.ID)
+	if err != nil || len(threads) != 1 || threads[0].UnreadCount != 1 {
+		t.Fatalf("welcome thread = %+v, %v", threads, err)
+	}
 	if err := st.CheckInvite(code, time.Now()); !errors.Is(err, store.ErrInviteUsed) {
 		t.Fatalf("invite after registration = %v, want ErrInviteUsed", err)
 	}
