@@ -197,6 +197,7 @@ func (b inboxBackend) chatStateFromStore(state store.ChatChannelState) tui.ChatS
 		},
 		Bans:    state.Bans,
 		Invites: state.Invites,
+		HasMore: state.HasMore,
 	}
 	for _, m := range state.Members {
 		out.Members = append(out.Members, b.chatMemberFromStore(m))
@@ -282,6 +283,22 @@ func (b inboxBackend) ChatEdit(messageID int64, body string) error {
 
 func (b inboxBackend) ChatDelete(messageID int64) error {
 	return chatFriendlyErr(b.st.DeleteChatMessage(b.user.ID, messageID, time.Now()))
+}
+
+func (b inboxBackend) ChatOlder(channel string, beforeID int64) ([]tui.ChatMessage, bool, error) {
+	b.TouchPresence()
+	msgs, hasMore, err := b.st.ChatMessagesBefore(b.user.ID, channel, beforeID, 100)
+	if err != nil {
+		return nil, false, chatFriendlyErr(err)
+	}
+	out := make([]tui.ChatMessage, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, tui.ChatMessage{
+			ID: m.ID, Username: m.Username, Kind: m.Kind, Body: m.Body, CreatedAt: m.CreatedAt,
+			EditedAt: m.EditedAt, DeletedAt: m.DeletedAt,
+		})
+	}
+	return out, hasMore, nil
 }
 
 func (b inboxBackend) ChatExport(channel string) (tui.ChatExport, error) {

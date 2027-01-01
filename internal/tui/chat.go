@@ -134,6 +134,7 @@ type ChatState struct {
 	Messages []ChatMessage
 	Bans     []string
 	Invites  []string
+	HasMore  bool
 }
 
 // ChatBackend is the self-contained IRC-style chat service behind the TUI.
@@ -155,6 +156,7 @@ type ChatBackend interface {
 	ChatExport(channel string) (ChatExport, error)
 	ChatEdit(messageID int64, body string) error
 	ChatDelete(messageID int64) error
+	ChatOlder(channel string, beforeID int64) ([]ChatMessage, bool, error)
 }
 
 type chatState struct {
@@ -235,6 +237,13 @@ type chatExportMsg struct {
 	channel string
 	export  ChatExport
 	err     error
+}
+
+type chatOlderMsg struct {
+	channel  string
+	messages []ChatMessage
+	hasMore  bool
+	err      error
 }
 
 func newChatState(st Styles) chatState {
@@ -373,6 +382,17 @@ func (m Model) chatWhoisCmd(username string) tea.Cmd {
 		}
 		info, err := backend.ChatWhois(username)
 		return chatWhoisMsg{username: username, info: info, err: err}
+	}
+}
+
+func (m Model) chatOlderCmd(channel string, beforeID int64) tea.Cmd {
+	backend := m.chatBackend
+	return func() tea.Msg {
+		if backend == nil {
+			return chatOlderMsg{channel: channel, err: errors.New("chat is unavailable")}
+		}
+		msgs, hasMore, err := backend.ChatOlder(channel, beforeID)
+		return chatOlderMsg{channel: channel, messages: msgs, hasMore: hasMore, err: err}
 	}
 }
 
@@ -570,6 +590,33 @@ func (m Model) finishChatWho(msg chatWhoMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) finishChatOlder(msg chatOlderMsg) (tea.Model, tea.Cmd) {
+	if msg.channel != m.chat.active {
+		return m, nil
+	}
+	if msg.err != nil {
+		m.chat.err = msg.err.Error()
+		return m, nil
+	}
+	m.chat.err = ""
+	if len(msg.messages) == 0 {
+		m.chat.state.HasMore = false
+		m.chatNotice("no older messages")
+		return m, nil
+	}
+	oldOffset := m.chat.viewport.YOffset()
+	oldLines := strings.Count(m.chatMessagesView(m.chatMessagesWidth()), "\n")
+	m.chat.state.Messages = append(msg.messages, m.chat.state.Messages...)
+	m.chat.state.HasMore = msg.hasMore
+	m.chat.follow = false
+	newLines := strings.Count(m.chatMessagesView(m.chatMessagesWidth()), "\n")
+	m.chat.viewport.SetContent(m.chatMessagesView(m.chatMessagesWidth()))
+	if delta := newLines - oldLines; delta > 0 {
+		m.chat.viewport.SetYOffset(oldOffset + delta)
+	}
+	return m, nil
+}
+
 func (m Model) finishChatExport(msg chatExportMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		m.chat.err = msg.err.Error()
@@ -747,6 +794,9 @@ func (m Model) handleChatKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "pgup":
+		if m.chat.searchQuery == "" && !m.chat.directoryView && m.chat.exportView == "" && m.chat.state.HasMore && len(m.chat.state.Messages) > 0 && m.chat.viewport.AtTop() {
+			return m, m.chatOlderCmd(m.chat.active, m.chat.state.Messages[0].ID)
+		}
 		m.chat.follow = false
 		m.chat.viewport.ScrollUp(5)
 		return m, nil
@@ -823,7 +873,7 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 		return m, m.closeChat()
 	}
 	if cmd == "/help" {
-		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /who [#channel] · /whois <nick> · /query <nick> · /msg <nick> <text> · /edit <id> <text> · /delete <id> · /info · /search <query> · /export [#channel] · /quit")
+		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /who [#channel] · /whois <nick> · /query <nick> · /msg <nick> <text> · /edit <id> <text> · /delete <id> · /more · /info · /search <query> · /export [#channel] · /quit")
 		return m, nil
 	}
 	if cmd == "/search" {
@@ -911,6 +961,12 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 	switch cmd {
 	case "/part":
 		return m, m.chatPartCmd(m.chat.active)
+	case "/more":
+		if len(m.chat.state.Messages) == 0 || !m.chat.state.HasMore {
+			m.chatNotice("no older messages")
+			return m, nil
+		}
+		return m, m.chatOlderCmd(m.chat.active, m.chat.state.Messages[0].ID)
 	case "/edit", "/delete":
 		if len(fields) < 2 {
 			m.chat.err = "usage: " + cmd + " <message-id>"

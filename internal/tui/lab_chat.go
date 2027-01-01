@@ -258,3 +258,17 @@ func (b *labChatBackend) ChatDelete(messageID int64) error {
 	}
 	return errors.New("message not found")
 }
+
+func (b *labChatBackend) ChatOlder(channel string, beforeID int64) ([]ChatMessage, bool, error) {
+	st, ok := b.states[channel]
+	if !ok {
+		return nil, false, errors.New("channel not found")
+	}
+	var out []ChatMessage
+	for _, m := range st.Messages {
+		if m.ID < beforeID {
+			out = append(out, m)
+		}
+	}
+	return out, false, nil
+}

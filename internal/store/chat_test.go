@@ -560,3 +560,64 @@ func TestChatRateLimitAndDuplicateSuppression(t *testing.T) {
 		t.Fatalf("same message after window: %v", err)
 	}
 }
+
+func TestChatHistoryPagination(t *testing.T) {
+	s := openTestStore(t)
+	now := time.Unix(1700000000, 0).UTC()
+	oliver := insertUser(t, s.DB(), "oliver", true)
+	maya := insertUser(t, s.DB(), "maya", false)
+	state, err := s.JoinChatChannel(oliver, "#general", "", now)
+	if err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	chID := state.Channel.ID
+	for i := 0; i < 130; i++ {
+		if _, err := s.DB().Exec(
+			`INSERT INTO chat_messages (channel_id, user_id, kind, body, created_at) VALUES (?, ?, 'msg', ?, ?)`,
+			chID, oliver, fmt.Sprintf("history %d", i), now.Unix()+int64(i+1),
+		); err != nil {
+			t.Fatalf("insert history %d: %v", i, err)
+		}
+	}
+	latest, err := s.ChatChannelState(oliver, "#general")
+	if err != nil {
+		t.Fatalf("state: %v", err)
+	}
+	if len(latest.Messages) != 100 || !latest.HasMore {
+		t.Fatalf("latest page len=%d hasMore=%v", len(latest.Messages), latest.HasMore)
+	}
+	seen := map[int64]bool{}
+	for _, m := range latest.Messages {
+		seen[m.ID] = true
+	}
+	before := latest.Messages[0].ID
+	gotOlder := 0
+	pages := 0
+	for {
+		page, hasMore, err := s.ChatMessagesBefore(oliver, "#general", before, 10)
+		if err != nil {
+			t.Fatalf("page %d: %v", pages, err)
+		}
+		pages++
+		if len(page) == 0 {
+			break
+		}
+		for _, m := range page {
+			if seen[m.ID] {
+				t.Fatalf("duplicate message %d across pages", m.ID)
+			}
+			seen[m.ID] = true
+			gotOlder++
+		}
+		before = page[0].ID
+		if !hasMore {
+			break
+		}
+	}
+	if gotOlder != 31 || pages != 4 {
+		t.Fatalf("older messages=%d pages=%d, want 31 across 4 pages", gotOlder, pages)
+	}
+	if _, _, err := s.ChatMessagesBefore(maya, "#general", latest.Messages[0].ID, 10); !errors.Is(err, ErrChatNotMember) {
+		t.Fatalf("non-member older page err = %v", err)
+	}
+}

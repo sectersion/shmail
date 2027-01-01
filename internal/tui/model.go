@@ -405,6 +405,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case chatExportMsg:
 		return m.finishChatExport(msg)
 
+	case chatOlderMsg:
+		return m.finishChatOlder(msg)
+
 	case chatTickMsg:
 		if msg.seq != m.chat.seq || m.screen != screenChat || m.chatBackend == nil {
 			return m, nil

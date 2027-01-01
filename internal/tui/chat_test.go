@@ -21,6 +21,8 @@ type fakeChatBackend struct {
 	whoMembers []ChatMember
 	whois      ChatUserInfo
 	export     ChatExport
+	older      []ChatMessage
+	olderMore  bool
 }
 
 func (f *fakeChatBackend) note(s string) { f.calls = append(f.calls, s) }
@@ -151,6 +153,14 @@ func (f *fakeChatBackend) ChatEdit(messageID int64, body string) error {
 		}
 	}
 	return nil
+}
+
+func (f *fakeChatBackend) ChatOlder(channel string, beforeID int64) ([]ChatMessage, bool, error) {
+	f.note(fmt.Sprintf("older %s %d", channel, beforeID))
+	if f.err != nil {
+		return nil, false, f.err
+	}
+	return f.older, f.olderMore, nil
 }
 
 func (f *fakeChatBackend) ChatDelete(messageID int64) error {
@@ -585,5 +595,47 @@ func TestChatEditDeleteCommands(t *testing.T) {
 	view = ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "[message deleted]") || strings.Contains(view, "updated text") {
 		t.Fatalf("deleted message view:\n%s", view)
+	}
+}
+
+func TestChatHistoryPaginationUI(t *testing.T) {
+	m, fake := newChatTestModel(t)
+	fake.state.Messages = []ChatMessage{
+		{ID: 100, Username: "oliver", Kind: "system", Body: "oliver created #general"},
+		{ID: 101, Username: "maya", Kind: "msg", Body: "latest message"},
+	}
+	fake.state.HasMore = true
+	fake.older = []ChatMessage{{ID: 99, Username: "maya", Kind: "msg", Body: "older message"}}
+	fake.olderMore = true
+	m, cmd := press(t, m, ":", "i", "r", "c", "enter")
+	m = settleCmd(t, m, cmd)
+
+	m.chat.input.SetValue("/more")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "older #general 100") {
+		t.Fatalf("calls = %v", fake.calls)
+	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "older message") || !strings.Contains(view, "latest message") {
+		t.Fatalf("older page not merged:\n%s", view)
+	}
+	if len(m.chat.state.Messages) != 3 || !m.chat.state.HasMore {
+		t.Fatalf("state after older page = len %d hasMore %v", len(m.chat.state.Messages), m.chat.state.HasMore)
+	}
+
+	// Scrolling to the top and pressing pgup loads the next older page.
+	m.chat.viewport.GotoTop()
+	fake.older = []ChatMessage{{ID: 98, Username: "arjun", Kind: "msg", Body: "oldest message"}}
+	fake.olderMore = false
+	m, cmd = press(t, m, "pgup")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "older #general 99") {
+		t.Fatalf("pgup calls = %v", fake.calls)
+	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "oldest message") {
+		t.Fatalf("oldest page missing:\n%s", view)
+	}
+	if len(m.chat.state.Messages) != 4 || m.chat.state.HasMore {
+		t.Fatalf("state after final page = len %d hasMore %v", len(m.chat.state.Messages), m.chat.state.HasMore)
 	}
 }

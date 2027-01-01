@@ -118,6 +118,7 @@ type ChatChannelState struct {
 	Messages []ChatMessage
 	Bans     []string
 	Invites  []string
+	HasMore  bool
 }
 
 // ChatRankPrefix returns the IRC-style prefix for a rank.
@@ -676,7 +677,7 @@ func (s *Store) ChatChannelState(userID int64, rawName string) (ChatChannelState
 	msgRows, err := s.db.Query(
 		`SELECT m.id, m.channel_id, m.user_id, u.username, m.kind, m.body, m.created_at, m.edited_at, m.deleted_at
 		 FROM chat_messages m JOIN users u ON u.id = m.user_id
-		 WHERE m.channel_id = ? ORDER BY m.id DESC LIMIT 100`,
+		 WHERE m.channel_id = ? ORDER BY m.id DESC LIMIT 101`,
 		ch.ID,
 	)
 	if err != nil {
@@ -706,6 +707,10 @@ func (s *Store) ChatChannelState(userID int64, rawName string) (ChatChannelState
 		return ChatChannelState{}, fmt.Errorf("iterate chat messages: %w", err)
 	}
 	_ = msgRows.Close()
+	if len(state.Messages) > 100 {
+		state.Messages = state.Messages[:100]
+		state.HasMore = true
+	}
 	for i, j := 0, len(state.Messages)-1; i < j; i, j = i+1, j-1 {
 		state.Messages[i], state.Messages[j] = state.Messages[j], state.Messages[i]
 	}
@@ -1701,4 +1706,75 @@ func checkChatPostLimits(tx *sql.Tx, userID, channelID int64, body string, now t
 		return ErrChatDuplicate
 	}
 	return nil
+}
+
+// ChatMessagesBefore loads an older page of chat history for a member. It
+// returns messages in ascending id order and whether an even older page exists.
+func (s *Store) ChatMessagesBefore(userID int64, rawName string, beforeID int64, limit int) ([]ChatMessage, bool, error) {
+	var ch ChatChannel
+	var err error
+	if isDMName(rawName) {
+		ch, err = chatChannelForUser(s.db, userID, rawName, time.Now())
+	} else {
+		var name string
+		name, err = NormalizeChatChannelName(rawName)
+		if err == nil {
+			ch, err = chatChannelByName(s.db, name)
+		}
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if _, err := chatMemberRank(s.db, ch.ID, userID); err != nil {
+		return nil, false, err
+	}
+	if beforeID <= 0 {
+		return nil, false, nil
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	rows, err := s.db.Query(
+		`SELECT m.id, m.channel_id, m.user_id, u.username, m.kind, m.body, m.created_at, m.edited_at, m.deleted_at
+		 FROM chat_messages m JOIN users u ON u.id = m.user_id
+		 WHERE m.channel_id = ? AND m.id < ? ORDER BY m.id DESC LIMIT ?`,
+		ch.ID, beforeID, limit+1,
+	)
+	if err != nil {
+		return nil, false, fmt.Errorf("load older chat messages: %w", err)
+	}
+	defer rows.Close()
+	var out []ChatMessage
+	for rows.Next() {
+		var (
+			m               ChatMessage
+			created, edited int64
+			deleted         int64
+		)
+		if err := rows.Scan(&m.ID, &m.ChannelID, &m.UserID, &m.Username, &m.Kind, &m.Body, &created, &edited, &deleted); err != nil {
+			return nil, false, fmt.Errorf("scan older chat message: %w", err)
+		}
+		m.CreatedAt = fromUnix(created)
+		if edited > 0 {
+			m.EditedAt = fromUnix(edited)
+		}
+		if deleted > 0 {
+			m.DeletedAt = fromUnix(deleted)
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("iterate older chat messages: %w", err)
+	}
+	hasMore := len(out) > limit
+	if hasMore {
+		out = out[:limit]
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, hasMore, nil
 }

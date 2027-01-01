@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -270,4 +271,34 @@ func TestChatBackendEditDelete(t *testing.T) {
 		t.Fatalf("edit deleted err = %v", err)
 	}
 	_ = st
+}
+
+func TestChatBackendOlderPages(t *testing.T) {
+	_, st, b := newOutboundBackend(t, nil, "")
+	state, err := b.ChatChannels()
+	if err != nil || len(state) == 0 {
+		t.Fatalf("ChatChannels = %+v, %v", state, err)
+	}
+	cs, err := b.ChatState("#general")
+	if err != nil {
+		t.Fatalf("ChatState: %v", err)
+	}
+	chID := int64(1)
+	now := time.Now().Unix()
+	for i := 0; i < 110; i++ {
+		if _, err := st.DB().Exec(
+			`INSERT INTO chat_messages (channel_id, user_id, kind, body, created_at) VALUES (?, ?, 'msg', ?, ?)`,
+			chID, b.user.ID, fmt.Sprintf("page history %d", i), now+int64(i),
+		); err != nil {
+			t.Fatalf("insert history: %v", err)
+		}
+	}
+	cs, err = b.ChatState("#general")
+	if err != nil || !cs.HasMore || len(cs.Messages) != 100 {
+		t.Fatalf("state hasMore=%v len=%d err=%v", cs.HasMore, len(cs.Messages), err)
+	}
+	older, hasMore, err := b.ChatOlder("#general", cs.Messages[0].ID)
+	if err != nil || len(older) == 0 || hasMore {
+		t.Fatalf("ChatOlder = len %d hasMore %v err %v", len(older), hasMore, err)
+	}
 }
