@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -65,11 +66,17 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 		return nil, fmt.Errorf("create host key directory: %w", err)
 	}
 
+	limiter := NewConnLimiter(DefaultConnLimitConfig())
 	srv, err := wish.NewServer(
 		wish.WithAddress(cfg.SSHAddr),
 		wish.WithHostKeyPath(hostKey),
 		wish.WithPublicKeyAuth(func(ctx ssh.Context, key ssh.PublicKey) bool {
 			user := ctx.User()
+			ip := remoteHost(ctx.RemoteAddr())
+			if limiter.Blocked(ip) {
+				logger.Warn("ssh auth rejected: address temporarily blocked", "user", user, "remote", ip)
+				return false
+			}
 			fp := gossh.FingerprintSHA256(key)
 			if user == RegisterUser || user == RecoverUser || user == WhoUser || user == StatusUser || user == HelpUser {
 				return true
@@ -77,19 +84,36 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 			ok, err := st.KeyBelongsTo(user, fp)
 			if err != nil {
 				logger.Error("ssh auth lookup failed", "user", user, "err", err)
+				limiter.RecordAuthFailure(ip)
 				return false
 			}
 			if ok {
+				limiter.RecordAuthSuccess(ip)
 				if err := st.TouchKeyLastUsed(user, fp, time.Now()); err != nil {
 					logger.Error("update ssh key last used failed", "user", user, "err", err)
 				}
 			} else {
+				if limiter.RecordAuthFailure(ip) {
+					logger.Warn("ssh auth failures triggered temporary block", "remote", ip)
+				}
 				logger.Info("ssh auth rejected unknown key", "user", user, "fingerprint", fp, "remote", ctx.RemoteAddr())
 			}
 			return ok
 		}),
-		wish.WithPasswordAuth(func(ssh.Context, string) bool { return false }),
-		wish.WithKeyboardInteractiveAuth(func(ssh.Context, gossh.KeyboardInteractiveChallenge) bool { return false }),
+		wish.WithPasswordAuth(func(ctx ssh.Context, _ string) bool {
+			ip := remoteHost(ctx.RemoteAddr())
+			if limiter.RecordAuthFailure(ip) {
+				logger.Warn("ssh auth failures triggered temporary block", "remote", ip)
+			}
+			return false
+		}),
+		wish.WithKeyboardInteractiveAuth(func(ctx ssh.Context, _ gossh.KeyboardInteractiveChallenge) bool {
+			ip := remoteHost(ctx.RemoteAddr())
+			if limiter.RecordAuthFailure(ip) {
+				logger.Warn("ssh auth failures triggered temporary block", "remote", ip)
+			}
+			return false
+		}),
 		wish.WithMiddleware(
 			wishbtea.MiddlewareWithProgramHandler(func(s ssh.Session) *tea.Program {
 				m, opts := handler(s, st, cfg)
@@ -117,6 +141,13 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create ssh server: %w", err)
+	}
+	srv.ConnCallback = func(_ ssh.Context, conn net.Conn) net.Conn {
+		if !limiter.AllowConn(remoteHost(conn.RemoteAddr())) {
+			logger.Warn("ssh connection rate limited", "remote", conn.RemoteAddr())
+			return nil
+		}
+		return conn
 	}
 	return srv, nil
 }

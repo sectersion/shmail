@@ -55,7 +55,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 
 - [ ] **Persistent outbound send queue worker** — 4–6 h. Background worker drains queued messages, retries with exponential backoff, recovers after crash, avoids double-send, updates delivery state; extensive store + fake-Resend tests; deploy supervised.
 - [ ] **Scheduled send** — 2–3 h. Compose a future UTC time; worker sends when due; cancel/reschedule; depends on queue worker.
-- [ ] **SSH connection rate limiter** — 1–2 h. Throttle repeated auth failures/connections with Wish ratelimiter or custom middleware; tests.
+- [x] **SSH connection rate limiter** — 1–2 h. Throttle repeated auth failures/connections with Wish ratelimiter or custom middleware; tests.
 - [ ] **Owner audit console** — 1.5–2 h. Global send budget, active sessions, recent account events, suspicious auth failures; read-only modal/command.
 - [x] **Backup/restore tooling** — 2 h. Owner command or documented script for SQLite backup, verify integrity, restore drill; never overwrite backups.
 - [ ] **Fuzz/property tests** — 2–3 h. Fuzz sanitizer, search parser, chat command parser, webhook signature/payload, mbox import; add CI targets if fast.

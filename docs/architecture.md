@@ -46,6 +46,7 @@ The only HTTP route is `/webhooks/resend`. Everything users touch is SSH. The bi
 - The authenticated account determines the outbound `From` address. Display name and signature are user settings; the address is never client-supplied.
 - Live sessions are tracked in `internal/presence` for `who@`, chat online/idle/away markers, and `:sessions`. Revoking another session invokes its disconnect callback; the registry is process-local and resets on restart.
 - Outbound rate limits: 10/day and 3/min per user plus a global `SHMAIL_DAILY_SEND_BUDGET` (default 60/day). Inbound and outbound share Resend's free quota.
+- SSH abuse protection: per-IP connection limit (30/minute) and a temporary 10-minute block after 8 failed authentication attempts within 5 minutes, enforced before and during the SSH handshake. Limiter state is in memory and resets on restart.
 - Recovery codes are shown once and stored only as SHA-256 hashes. Invites are single-use with a 15-minute TTL and owner-only minting.
 
 ## Data model
