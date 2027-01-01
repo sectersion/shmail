@@ -161,7 +161,7 @@ Configuration is environment-only: `SHMAIL_DOMAIN`, `SHMAIL_OWNER`, `SHMAIL_DB`,
 - Cloudflare AAAA `shmail.vaultless.dev` points at the Nest container IPv6 (DNS-only); SSH listens on `:2222`.
 - Nest's domain proxy terminates TLS and forwards the Resend webhook to the private HTTP listener (`10.60.5.8:8789`); the webhook URL is `https://shmail.oliverbigbee.hackclub.app/webhooks/resend`. The container's own Caddy config is not used for shmail.
 - The SSH host key and SQLite database live together in `SHMAIL_DB`'s directory.
-- Backups: Nest takes nightly container backups; before each deploy, take a timestamped copy of `/root/shmail/shmail` and a consistent SQLite backup of `/root/shmail/data/shmail.db` into a fresh `/root/shmail/backups/<UTC timestamp>/` directory, then swap the binary and restart `shmail.service`.
+- Backups and deploys: `scripts/backup-remote.sh` creates a fresh timestamped `/root/shmail/backups/<UTC timestamp>/` with a consistent, integrity-checked SQLite backup and the current binary; `scripts/deploy.sh` runs gofmt/vet/tests, builds, backs up, uploads, verifies sha256, swaps the binary, and checks migrations, listeners, and webhook responses; `scripts/restore-remote.sh <backup> --yes` restores a matching binary + DB pair after saving the current state. See [docs/runbook.md](docs/runbook.md) for backup, restore, and migration drills.
 
 ## Docs
 
@@ -170,6 +170,7 @@ Configuration is environment-only: `SHMAIL_DOMAIN`, `SHMAIL_OWNER`, `SHMAIL_DB`,
 - [docs/backlog.md](docs/backlog.md) — massive overnight backlog with a 6-hour execution plan and 50+ deep projects
 - [docs/clanker-submission.md](docs/clanker-submission.md) — ready-to-paste Clanker submission copy and checklist
 - [docs/architecture.md](docs/architecture.md) — package map, data flow, schema/migration notes, and security boundaries
+- [docs/runbook.md](docs/runbook.md) — deploy, backup, restore, rollback, and migration/index drill procedures
 - [AGENTS.md](AGENTS.md) — repo guide for coding agents and contributors
 
 Built for [Hack Club Clanker](https://clanker.hackclub.com/).

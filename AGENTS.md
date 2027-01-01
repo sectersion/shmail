@@ -82,4 +82,5 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o shm
 - [docs/architecture.md](docs/architecture.md) — current package map, data flow, schema/migrations, and security boundaries.
 - [docs/roadmap.md](docs/roadmap.md) — milestones and remaining ship checklist.
 - [docs/backlog.md](docs/backlog.md) — extended backlog and execution notes.
+- [docs/runbook.md](docs/runbook.md) — deploy, backup, restore, rollback, and migration/index drill procedures.
 - [docs/clanker-submission.md](docs/clanker-submission.md) — ready-to-paste Clanker submission copy and checklist.

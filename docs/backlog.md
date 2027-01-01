@@ -57,12 +57,12 @@ If the run has more time, continue with the **Deep projects** below in priority 
 - [ ] **Scheduled send** — 2–3 h. Compose a future UTC time; worker sends when due; cancel/reschedule; depends on queue worker.
 - [ ] **SSH connection rate limiter** — 1–2 h. Throttle repeated auth failures/connections with Wish ratelimiter or custom middleware; tests.
 - [ ] **Owner audit console** — 1.5–2 h. Global send budget, active sessions, recent account events, suspicious auth failures; read-only modal/command.
-- [ ] **Backup/restore tooling** — 2 h. Owner command or documented script for SQLite backup, verify integrity, restore drill; never overwrite backups.
+- [x] **Backup/restore tooling** — 2 h. Owner command or documented script for SQLite backup, verify integrity, restore drill; never overwrite backups.
 - [ ] **Fuzz/property tests** — 2–3 h. Fuzz sanitizer, search parser, chat command parser, webhook signature/payload, mbox import; add CI targets if fast.
 - [ ] **Multi-session integration tests** — 2–3 h. Two SSH clients chat, presence, unread, reconnect, poll convergence; race-safe registry.
-- [ ] **Deploy/release script** — 1–2 h. Makefile or script: test, vet, Linux build, backup, deploy, verify migration/listeners/webhook; release artifact.
+- [x] **Deploy/release script** — 1–2 h. Makefile or script: test, vet, Linux build, backup, deploy, verify migration/listeners/webhook; release artifact.
 - [ ] **Config validation/docs** — 1 h. Every env var documented in `.env.example`/README; startup validation tests.
-- [ ] **Migration/backup drill docs** — 1 h. Runbook for rolling back a bad migration, restoring DB, checking FTS/chat indexes.
+- [x] **Migration/backup drill docs** — 1 h. Runbook for rolling back a bad migration, restoring DB, checking FTS/chat indexes.
 
 ### SSH-native / unconventional
 

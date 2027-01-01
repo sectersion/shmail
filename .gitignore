@@ -5,3 +5,4 @@ design/*.html
 data/
 *.db
 *.db-*
+dist/
