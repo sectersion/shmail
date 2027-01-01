@@ -36,6 +36,7 @@ usage:
   ssh <user>@shmail.vaultless.dev -p 2222 "retry <message-id>"
   ssh <user>@shmail.vaultless.dev -p 2222 "schedule list [--json] | cancel <id> | reschedule <id> "YYYY-MM-DD HH:MM""
   ssh <user>@shmail.vaultless.dev -p 2222 "chat list|send|log|who|export ... [--json]"
+  ssh <user>@shmail.vaultless.dev -p 2222 "audit [--json]"
   ssh status@shmail.vaultless.dev -p 2222 [--json]
   ssh help@shmail.vaultless.dev -p 2222
 
@@ -51,6 +52,7 @@ rules    show allowlist and blocklist entries
 retry    resend a failed outbound message
 schedule list, cancel, or reschedule future sends (UTC)
 chat     list/send/log/who/export chat channels and DMs (see chat help)
+audit    owner-only read-only snapshot: send budget, sessions, auth incidents, events
 who      list who is online right now (also: ssh who@shmail.vaultless.dev -p 2222)
 status@  read-only service status and send budget (enrolled keys also see mailbox summary)
 help@    how to reach shmail over SSH and command mode
@@ -159,6 +161,8 @@ func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 		err = runScheduleCommand(s, backend, args[1:])
 	case "chat":
 		err = runChatCommand(s, backend, args[1:])
+	case "audit":
+		err = runAuditCommand(s, backend, args[1:])
 	case "who":
 		err = runWhoDirectoryCommand(s, activePresence, st)
 	default:

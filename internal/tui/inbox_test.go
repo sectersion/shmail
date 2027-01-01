@@ -46,6 +46,9 @@ type fakeInboxBackend struct {
 	activity           []ActivityInfo
 	activityErr        error
 	activityCalls      int
+	audit              AuditInfo
+	auditErr           error
+	auditCalls         int
 	deleteCalls        []string
 	deleteErr          error
 	lastAddedKeyResult SSHKeyInfo
@@ -740,6 +743,14 @@ func (f *fakeInboxBackend) Activity() ([]ActivityInfo, error) {
 		return nil, f.activityErr
 	}
 	return append([]ActivityInfo(nil), f.activity...), nil
+}
+
+func (f *fakeInboxBackend) OwnerAudit() (AuditInfo, error) {
+	f.auditCalls++
+	if f.auditErr != nil {
+		return AuditInfo{}, f.auditErr
+	}
+	return f.audit, nil
 }
 
 func (f *fakeInboxBackend) DeleteAccount(confirm string) error {

@@ -779,6 +779,28 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 		m.deleteErr = ""
 		m.deleteInput.SetValue("")
 		return m, m.deleteInput.Focus()
+	case "audit":
+		if m.liveInbox() {
+			if !m.account.IsOwner {
+				m.cmdError = "owner only — only the server owner can open the audit console"
+				m.modal = modalCommand
+				return m, m.cmdInput.Focus()
+			}
+			m.modal = modalAudit
+			m.auditLoaded = false
+			m.auditErr = ""
+			if cmd := m.loadAuditCmd(); cmd != nil {
+				return m, cmd
+			}
+			m.audit = AuditInfo{}
+			m.auditLoaded = true
+			return m, nil
+		}
+		m.audit = labAudit()
+		m.auditLoaded = true
+		m.auditErr = ""
+		m.modal = modalAudit
+		return m, nil
 	case "users":
 		if m.liveInbox() {
 			if !m.account.IsOwner {

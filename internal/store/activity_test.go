@@ -63,6 +63,39 @@ func TestAccountEvents(t *testing.T) {
 	}
 }
 
+func TestListRecentAccountEvents(t *testing.T) {
+	s := openTestStore(t)
+	now := time.Unix(1700000000, 0).UTC()
+	owner, err := s.RegisterOwner("oliver", "oliver", testKey("SHA256:oliver"), now)
+	if err != nil {
+		t.Fatalf("RegisterOwner: %v", err)
+	}
+	maya, err := s.CreateUser("maya", false, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if err := s.AddAccountEvent(maya.ID, "login", "signed in with ed25519", "maya", now.Add(2*time.Minute)); err != nil {
+		t.Fatalf("AddAccountEvent maya: %v", err)
+	}
+	if err := s.AddAccountEvent(owner.ID, "key_added", "added key laptop", "oliver", now.Add(3*time.Minute)); err != nil {
+		t.Fatalf("AddAccountEvent owner: %v", err)
+	}
+	events, err := s.ListRecentAccountEvents(0)
+	if err != nil {
+		t.Fatalf("ListRecentAccountEvents: %v", err)
+	}
+	if len(events) != 3 {
+		t.Fatalf("events = %+v, want 3", events)
+	}
+	if events[0].Username != "oliver" || events[0].Kind != "key_added" || events[1].Username != "maya" || events[1].Kind != "login" || events[2].Username != "oliver" || events[2].Kind != "account_created" {
+		t.Fatalf("ordered events = %+v", events)
+	}
+	limited, err := s.ListRecentAccountEvents(1)
+	if err != nil || len(limited) != 1 || limited[0].Kind != "key_added" {
+		t.Fatalf("limited events = %+v, %v", limited, err)
+	}
+}
+
 func TestRegisterWithInviteRecordsEvent(t *testing.T) {
 	s := openTestStore(t)
 	now := time.Unix(1700000000, 0).UTC()

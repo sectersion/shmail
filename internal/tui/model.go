@@ -55,6 +55,7 @@ const (
 	modalDraftHistory
 	modalSchedule
 	modalScheduled
+	modalAudit
 )
 
 type focusKind int
@@ -181,6 +182,9 @@ type Model struct {
 	activityLoaded    bool
 	activityErr       string
 	activityFilter    string
+	audit             AuditInfo
+	auditLoaded       bool
+	auditErr          string
 	deleteInput       textinput.Model
 	deleteBusy        bool
 	deleteErr         string
@@ -392,6 +396,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case activityLoadedMsg:
 		return m.finishActivityLoaded(msg)
+
+	case auditLoadedMsg:
+		return m.finishAuditLoaded(msg)
 
 	case accountDeletedMsg:
 		return m.finishAccountDeleted(msg)
@@ -895,6 +902,8 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.updateSettingsKey(msg)
 	case modalActivity:
 		return m.updateActivityKey(msg)
+	case modalAudit:
+		return m.updateAuditKey(msg)
 	case modalDeleteAccount:
 		return m.updateDeleteAccountKey(msg)
 	case modalSavedSearches:
@@ -1202,6 +1211,8 @@ func (m Model) inboxView() string {
 		base = overlayCenter(base, m.settingsModalView(), m.width, m.height)
 	case modalActivity:
 		base = overlayCenter(base, m.activityModalView(), m.width, m.height)
+	case modalAudit:
+		base = overlayCenter(base, m.auditModalView(), m.width, m.height)
 	case modalDeleteAccount:
 		base = overlayCenter(base, m.deleteAccountModalView(), m.width, m.height)
 	}

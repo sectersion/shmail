@@ -83,6 +83,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 			ip := remoteHost(ctx.RemoteAddr())
 			if limiter.Blocked(ip) {
 				logger.Warn("ssh auth rejected: address temporarily blocked", "user", user, "remote", ip)
+				RecordAuthIncident(ip, user, gossh.FingerprintSHA256(key), "blocked address", true)
 				return false
 			}
 			fp := gossh.FingerprintSHA256(key)
@@ -93,6 +94,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 			if err != nil {
 				logger.Error("ssh auth lookup failed", "user", user, "err", err)
 				limiter.RecordAuthFailure(ip)
+				RecordAuthIncident(ip, user, fp, "auth lookup failed", false)
 				return false
 			}
 			if ok {
@@ -101,25 +103,31 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 					logger.Error("update ssh key last used failed", "user", user, "err", err)
 				}
 			} else {
-				if limiter.RecordAuthFailure(ip) {
+				blocked := limiter.RecordAuthFailure(ip)
+				if blocked {
 					logger.Warn("ssh auth failures triggered temporary block", "remote", ip)
 				}
+				RecordAuthIncident(ip, user, fp, "unknown key", blocked)
 				logger.Info("ssh auth rejected unknown key", "user", user, "fingerprint", fp, "remote", ctx.RemoteAddr())
 			}
 			return ok
 		}),
 		wish.WithPasswordAuth(func(ctx ssh.Context, _ string) bool {
 			ip := remoteHost(ctx.RemoteAddr())
-			if limiter.RecordAuthFailure(ip) {
+			blocked := limiter.RecordAuthFailure(ip)
+			if blocked {
 				logger.Warn("ssh auth failures triggered temporary block", "remote", ip)
 			}
+			RecordAuthIncident(ip, ctx.User(), "", "password auth refused", blocked)
 			return false
 		}),
 		wish.WithKeyboardInteractiveAuth(func(ctx ssh.Context, _ gossh.KeyboardInteractiveChallenge) bool {
 			ip := remoteHost(ctx.RemoteAddr())
-			if limiter.RecordAuthFailure(ip) {
+			blocked := limiter.RecordAuthFailure(ip)
+			if blocked {
 				logger.Warn("ssh auth failures triggered temporary block", "remote", ip)
 			}
+			RecordAuthIncident(ip, ctx.User(), "", "keyboard-interactive refused", blocked)
 			return false
 		}),
 		wish.WithMiddleware(
@@ -153,6 +161,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 	srv.ConnCallback = func(_ ssh.Context, conn net.Conn) net.Conn {
 		if !limiter.AllowConn(remoteHost(conn.RemoteAddr())) {
 			logger.Warn("ssh connection rate limited", "remote", conn.RemoteAddr())
+			RecordAuthIncident(remoteHost(conn.RemoteAddr()), "", "", "connection rate limited", false)
 			return nil
 		}
 		return conn
