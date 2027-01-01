@@ -100,6 +100,10 @@ python3 -c "import sqlite3; src=sqlite3.connect('$TMP/shmail.db'); dst=sqlite3.c
 python3 -c "import sqlite3; c=sqlite3.connect('$TMP/backup.db'); print(c.execute('PRAGMA integrity_check').fetchone()[0])"
 ```
 
+## Vulnerability scan
+
+After dependency or Go toolchain changes, run `go run golang.org/x/vuln/cmd/govulncheck@latest ./...` and confirm it reports `No vulnerabilities found`. `go.mod` pins Go 1.26.12 so the deployed binary includes the current standard-library security fixes.
+
 ## Troubleshooting
 
 - **Service won't start:** `journalctl -u shmail -n 100 --no-pager`. Check that `/root/shmail/.env` exists and has the expected keys without printing values. Config validation fails fast on bad env values.
