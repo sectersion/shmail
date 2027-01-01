@@ -58,6 +58,7 @@ type Message struct {
 	Attempts        int
 	NextAttemptAt   time.Time
 	IdempotencyKey  string
+	ScheduledAt     time.Time
 }
 
 // dbtx is the query surface shared by *sql.DB and *sql.Tx.
@@ -326,7 +327,7 @@ func escapeLike(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
-const messageColumns = `id, thread_id, user_id, direction, message_id_header, in_reply_to, refs, from_name, from_addr, to_addrs, cc_addrs, bcc_addrs, subject, body_text, body_html, snippet, created_at, status, resend_id, error_text, delivery_status, delivery_error, is_spam, spam_score, spam_reason, attempts, next_attempt_at, idempotency_key`
+const messageColumns = `id, thread_id, user_id, direction, message_id_header, in_reply_to, refs, from_name, from_addr, to_addrs, cc_addrs, bcc_addrs, subject, body_text, body_html, snippet, created_at, status, resend_id, error_text, delivery_status, delivery_error, is_spam, spam_score, spam_reason, attempts, next_attempt_at, idempotency_key, scheduled_at`
 
 func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 	var (
@@ -335,12 +336,13 @@ func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 		created     int64
 		isSpam      int
 		nextAttempt int64
+		scheduled   int64
 	)
 	if err := row.Scan(&m.ID, &m.ThreadID, &m.UserID, &m.Direction, &m.MessageIDHeader,
 		&m.InReplyTo, &m.Refs, &m.FromName, &m.FromAddr, &to, &cc, &bcc, &m.Subject,
 		&m.BodyText, &m.BodyHTML, &m.Snippet, &created, &m.Status, &m.ResendID, &m.ErrorText,
 		&m.DeliveryStatus, &m.DeliveryError, &isSpam, &m.SpamScore, &m.SpamReason,
-		&m.Attempts, &nextAttempt, &m.IdempotencyKey); err != nil {
+		&m.Attempts, &nextAttempt, &m.IdempotencyKey, &scheduled); err != nil {
 		return Message{}, err
 	}
 	m.ToAddrs = decodeList(to)
@@ -350,6 +352,9 @@ func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 	m.IsSpam = isSpam != 0
 	if nextAttempt > 0 {
 		m.NextAttemptAt = fromUnix(nextAttempt)
+	}
+	if scheduled > 0 {
+		m.ScheduledAt = fromUnix(scheduled)
 	}
 	return m, nil
 }
@@ -579,6 +584,10 @@ func insertMessage(q dbtx, m Message) (Message, error) {
 	if !m.NextAttemptAt.IsZero() {
 		nextAttempt = m.NextAttemptAt.Unix()
 	}
+	scheduledAt := int64(0)
+	if !m.ScheduledAt.IsZero() {
+		scheduledAt = m.ScheduledAt.Unix()
+	}
 	isSpam := 0
 	if m.IsSpam {
 		isSpam = 1
@@ -587,13 +596,13 @@ func insertMessage(q dbtx, m Message) (Message, error) {
 		`INSERT INTO messages (thread_id, user_id, direction, message_id_header, in_reply_to, refs,
 		   from_name, from_addr, to_addrs, cc_addrs, bcc_addrs, subject, body_text, body_html, snippet,
 		   created_at, status, resend_id, error_text, delivery_status, delivery_error,
-		   is_spam, spam_score, spam_reason, attempts, next_attempt_at, idempotency_key)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   is_spam, spam_score, spam_reason, attempts, next_attempt_at, idempotency_key, scheduled_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ThreadID, m.UserID, m.Direction, m.MessageIDHeader, m.InReplyTo, m.Refs,
 		m.FromName, m.FromAddr, encodeList(m.ToAddrs), encodeList(m.CCAddrs), encodeList(m.BCCAddrs), m.Subject,
 		m.BodyText, m.BodyHTML, m.Snippet, created, m.Status, m.ResendID, m.ErrorText,
 		m.DeliveryStatus, m.DeliveryError, isSpam, m.SpamScore, m.SpamReason,
-		m.Attempts, nextAttempt, m.IdempotencyKey,
+		m.Attempts, nextAttempt, m.IdempotencyKey, scheduledAt,
 	)
 	if err != nil {
 		if isForeignKeyErr(err) {

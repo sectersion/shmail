@@ -60,14 +60,27 @@ func uniqueStrings(items []string) []string {
 	return out
 }
 
+// activeOutbound matches outbound messages that still hold a send slot.
+const activeOutbound = `direction = 'out' AND status IN ('queued', 'sent')`
+
+// outboundSendTime is when a message counts against send limits: the planned
+// time for scheduled mail, otherwise its creation time.
+const outboundSendTime = `CASE WHEN scheduled_at > 0 THEN scheduled_at ELSE created_at END`
+
 // checkSendLimits counts queued and sent outbound messages inside the daily
-// (UTC) and per-minute windows and returns a RateLimitError when a cap is hit.
-func checkSendLimits(q dbtx, userID int64, limits SendLimits, now time.Time) error {
-	utc := now.UTC()
+// (UTC) and per-minute windows containing at and returns a RateLimitError when
+// a cap is hit. Scheduled messages count against the window they are scheduled
+// for, so the worker can send them without rechecking later.
+func checkSendLimits(q dbtx, userID int64, limits SendLimits, at time.Time) error {
+	return checkSendLimitsExcluding(q, userID, limits, at, 0)
+}
+
+func checkSendLimitsExcluding(q dbtx, userID int64, limits SendLimits, at time.Time, excludeID int64) error {
+	utc := at.UTC()
 	dayStart := time.Date(utc.Year(), utc.Month(), utc.Day(), 0, 0, 0, 0, time.UTC)
-	dayReset := dayStart.Add(24 * time.Hour)
-	minuteStart := utc.Add(-time.Minute)
-	const active = `direction = 'out' AND status IN ('queued', 'sent')`
+	dayEnd := dayStart.Add(24 * time.Hour)
+	minuteEnd := utc.Unix()
+	minuteStart := utc.Add(-time.Minute).Unix()
 
 	count := func(query string, args ...any) (int, error) {
 		var n int
@@ -76,26 +89,26 @@ func checkSendLimits(q dbtx, userID int64, limits SendLimits, now time.Time) err
 	}
 
 	if limits.PerUserDay > 0 {
-		n, err := count(`SELECT COUNT(*) FROM messages WHERE user_id = ? AND `+active+` AND created_at >= ?`,
-			userID, dayStart.Unix())
+		n, err := count(`SELECT COUNT(*) FROM messages WHERE user_id = ? AND `+activeOutbound+` AND `+outboundSendTime+` >= ? AND `+outboundSendTime+` < ? AND id <> ?`,
+			userID, dayStart.Unix(), dayEnd.Unix(), excludeID)
 		if err != nil {
 			return fmt.Errorf("count daily sends: %w", err)
 		}
 		if n >= limits.PerUserDay {
-			return &RateLimitError{Scope: "user-day", Limit: limits.PerUserDay, RetryAfter: dayReset.Sub(utc)}
+			return &RateLimitError{Scope: "user-day", Limit: limits.PerUserDay, RetryAfter: dayEnd.Sub(utc)}
 		}
 	}
 	if limits.PerUserMin > 0 {
-		n, err := count(`SELECT COUNT(*) FROM messages WHERE user_id = ? AND `+active+` AND created_at >= ?`,
-			userID, minuteStart.Unix())
+		n, err := count(`SELECT COUNT(*) FROM messages WHERE user_id = ? AND `+activeOutbound+` AND `+outboundSendTime+` >= ? AND `+outboundSendTime+` <= ? AND id <> ?`,
+			userID, minuteStart, minuteEnd, excludeID)
 		if err != nil {
 			return fmt.Errorf("count minute sends: %w", err)
 		}
 		if n >= limits.PerUserMin {
 			retry := time.Minute
 			var oldest sql.NullInt64
-			if err := q.QueryRow(`SELECT MIN(created_at) FROM messages WHERE user_id = ? AND `+active+` AND created_at >= ?`,
-				userID, minuteStart.Unix()).Scan(&oldest); err == nil && oldest.Valid {
+			if err := q.QueryRow(`SELECT MIN(`+outboundSendTime+`) FROM messages WHERE user_id = ? AND `+activeOutbound+` AND `+outboundSendTime+` >= ? AND `+outboundSendTime+` <= ? AND id <> ?`,
+				userID, minuteStart, minuteEnd, excludeID).Scan(&oldest); err == nil && oldest.Valid {
 				retry = time.Unix(oldest.Int64, 0).Add(time.Minute).Sub(utc)
 				if retry < 0 {
 					retry = 0
@@ -105,13 +118,13 @@ func checkSendLimits(q dbtx, userID int64, limits SendLimits, now time.Time) err
 		}
 	}
 	if limits.GlobalDay > 0 {
-		n, err := count(`SELECT COUNT(*) FROM messages WHERE `+active+` AND created_at >= ?`,
-			dayStart.Unix())
+		n, err := count(`SELECT COUNT(*) FROM messages WHERE `+activeOutbound+` AND `+outboundSendTime+` >= ? AND `+outboundSendTime+` < ? AND id <> ?`,
+			dayStart.Unix(), dayEnd.Unix(), excludeID)
 		if err != nil {
 			return fmt.Errorf("count global sends: %w", err)
 		}
 		if n >= limits.GlobalDay {
-			return &RateLimitError{Scope: "global-day", Limit: limits.GlobalDay, RetryAfter: dayReset.Sub(utc)}
+			return &RateLimitError{Scope: "global-day", Limit: limits.GlobalDay, RetryAfter: dayEnd.Sub(utc)}
 		}
 	}
 	return nil
@@ -155,13 +168,28 @@ func (s *Store) LastThreadMessage(userID, threadID int64) (Message, error) {
 // message and its thread. The row gets a stable idempotency key and a short
 // grace period so the interactive send path can attempt delivery first.
 func (s *Store) ReserveOutbound(req OutboundRequest, limits SendLimits, now time.Time) (Message, Thread, error) {
+	return s.reserveOutboundAt(req, limits, now, now, false)
+}
+
+// ReserveScheduledOutbound records a message to be sent by the background
+// worker at sendAt. It reserves rate-limit slots in the sendAt window rather
+// than now, so scheduling for tomorrow does not consume today's budget.
+func (s *Store) ReserveScheduledOutbound(req OutboundRequest, limits SendLimits, now, sendAt time.Time) (Message, Thread, error) {
+	sendAt = sendAt.UTC().Truncate(time.Second)
+	if !sendAt.After(now) {
+		return Message{}, Thread{}, errors.New("scheduled send time must be in the future")
+	}
+	return s.reserveOutboundAt(req, limits, now, sendAt, true)
+}
+
+func (s *Store) reserveOutboundAt(req OutboundRequest, limits SendLimits, now, sendAt time.Time, scheduled bool) (Message, Thread, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return Message{}, Thread{}, fmt.Errorf("begin reserve outbound: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := checkSendLimits(tx, req.UserID, limits, now); err != nil {
+	if err := checkSendLimitsExcluding(tx, req.UserID, limits, sendAt, 0); err != nil {
 		return Message{}, Thread{}, err
 	}
 
@@ -179,7 +207,7 @@ func (s *Store) ReserveOutbound(req OutboundRequest, limits SendLimits, now time
 		}
 	}
 
-	msg, err := insertMessage(tx, Message{
+	msg := Message{
 		ThreadID:        th.ID,
 		UserID:          req.UserID,
 		Direction:       "out",
@@ -196,7 +224,12 @@ func (s *Store) ReserveOutbound(req OutboundRequest, limits SendLimits, now time
 		CreatedAt:       now,
 		Status:          "queued",
 		NextAttemptAt:   now.Add(OutboundReserveGrace),
-	})
+	}
+	if scheduled {
+		msg.NextAttemptAt = sendAt
+		msg.ScheduledAt = sendAt
+	}
+	msg, err = insertMessage(tx, msg)
 	if err != nil {
 		return Message{}, Thread{}, err
 	}
@@ -433,7 +466,7 @@ func (s *Store) ReserveRetry(messageID, userID int64, limits SendLimits, now tim
 	if _, err := tx.Exec(
 		`UPDATE messages
 		 SET status = 'queued', error_text = '', resend_id = '', created_at = ?,
-		     attempts = 0, next_attempt_at = ?, idempotency_key = ?
+		     attempts = 0, next_attempt_at = ?, idempotency_key = ?, scheduled_at = 0
 		 WHERE id = ?`,
 		created, nextAttempt.Unix(), key, messageID,
 	); err != nil {
@@ -455,7 +488,183 @@ func (s *Store) ReserveRetry(messageID, userID int64, limits SendLimits, now tim
 	m.Attempts = 0
 	m.NextAttemptAt = nextAttempt
 	m.IdempotencyKey = key
+	m.ScheduledAt = time.Time{}
 	return m, nil
+}
+
+// ListScheduledOutbound returns the user's pending scheduled messages ordered
+// by their planned send time.
+func (s *Store) ListScheduledOutbound(userID int64) ([]Message, error) {
+	rows, err := s.db.Query(
+		`SELECT `+messageColumns+` FROM messages
+		 WHERE user_id = ? AND direction = 'out' AND status = 'queued' AND scheduled_at > 0
+		 ORDER BY scheduled_at, id`,
+		userID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list scheduled outbound: %w", err)
+	}
+	defer rows.Close()
+	var out []Message
+	for rows.Next() {
+		m, err := scanMessage(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan scheduled outbound: %w", err)
+		}
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate scheduled outbound: %w", err)
+	}
+	return out, nil
+}
+
+// CancelScheduledOutbound deletes a scheduled message that the worker has not
+// attempted yet and repairs its thread counters. Messages already claimed by
+// the worker are locked and return ErrNotFound.
+func (s *Store) CancelScheduledOutbound(messageID, userID int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin cancel scheduled: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var threadID int64
+	err = tx.QueryRow(
+		`SELECT thread_id FROM messages
+		 WHERE id = ? AND user_id = ? AND direction = 'out' AND status = 'queued'
+		   AND scheduled_at > 0 AND attempts = 0`,
+		messageID, userID,
+	).Scan(&threadID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lookup scheduled message: %w", err)
+	}
+	res, err := tx.Exec(
+		`DELETE FROM messages
+		 WHERE id = ? AND user_id = ? AND direction = 'out' AND status = 'queued'
+		   AND scheduled_at > 0 AND attempts = 0`,
+		messageID, userID,
+	)
+	if err != nil {
+		return fmt.Errorf("delete scheduled message: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("delete scheduled message: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	var remaining int
+	var last int64
+	if err := tx.QueryRow(`SELECT COUNT(*), COALESCE(MAX(created_at), 0) FROM messages WHERE thread_id = ?`, threadID).Scan(&remaining, &last); err != nil {
+		return fmt.Errorf("count thread after cancel: %w", err)
+	}
+	if remaining == 0 {
+		if _, err := tx.Exec(`DELETE FROM threads WHERE id = ?`, threadID); err != nil {
+			return fmt.Errorf("delete empty thread after cancel: %w", err)
+		}
+	} else {
+		if _, err := tx.Exec(`UPDATE threads SET message_count = ?, last_message_at = ? WHERE id = ?`, remaining, last, threadID); err != nil {
+			return fmt.Errorf("update thread after cancel: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit cancel scheduled: %w", err)
+	}
+	return nil
+}
+
+// RescheduleScheduledOutbound moves an unattempted scheduled message to a new
+// sendAt, checking rate limits in the new window and excluding the message
+// itself from the count. The message moves to the newest position in its
+// thread.
+func (s *Store) RescheduleScheduledOutbound(messageID, userID int64, limits SendLimits, now, sendAt time.Time) (Message, error) {
+	sendAt = sendAt.UTC().Truncate(time.Second)
+	if !sendAt.After(now) {
+		return Message{}, errors.New("scheduled send time must be in the future")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Message{}, fmt.Errorf("begin reschedule: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	m, err := scanMessage(tx.QueryRow(
+		`SELECT `+messageColumns+` FROM messages
+		 WHERE id = ? AND user_id = ? AND direction = 'out' AND status = 'queued'
+		   AND scheduled_at > 0 AND attempts = 0`,
+		messageID, userID,
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Message{}, ErrNotFound
+	}
+	if err != nil {
+		return Message{}, fmt.Errorf("lookup scheduled message: %w", err)
+	}
+	if err := checkSendLimitsExcluding(tx, userID, limits, sendAt, messageID); err != nil {
+		return Message{}, err
+	}
+	res, err := tx.Exec(
+		`UPDATE messages
+		 SET scheduled_at = ?, next_attempt_at = ?, created_at = ?, error_text = ''
+		 WHERE id = ? AND user_id = ? AND direction = 'out' AND status = 'queued'
+		   AND scheduled_at > 0 AND attempts = 0`,
+		sendAt.Unix(), sendAt.Unix(), now.Unix(), messageID, userID,
+	)
+	if err != nil {
+		return Message{}, fmt.Errorf("reschedule message: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return Message{}, fmt.Errorf("reschedule message: %w", err)
+	}
+	if n == 0 {
+		return Message{}, ErrNotFound
+	}
+	if _, err := tx.Exec(
+		`UPDATE threads SET last_message_at = CASE WHEN ? > last_message_at THEN ? ELSE last_message_at END WHERE id = ?`,
+		now.Unix(), now.Unix(), m.ThreadID,
+	); err != nil {
+		return Message{}, fmt.Errorf("update thread on reschedule: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Message{}, fmt.Errorf("commit reschedule: %w", err)
+	}
+	m.ScheduledAt = sendAt
+	m.NextAttemptAt = sendAt
+	m.CreatedAt = fromUnix(now.Unix())
+	m.ErrorText = ""
+	return m, nil
+}
+
+// MarkScheduledSent moves a sent scheduled message's timestamp to its actual
+// send time and bumps its thread so it sorts as newly sent.
+func (s *Store) MarkScheduledSent(messageID, threadID int64, sentAt time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin mark scheduled sent: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(
+		`UPDATE messages SET created_at = ? WHERE id = ? AND status = 'sent' AND scheduled_at > 0`,
+		sentAt.Unix(), messageID,
+	); err != nil {
+		return fmt.Errorf("update scheduled message timestamp: %w", err)
+	}
+	if _, err := tx.Exec(
+		`UPDATE threads SET last_message_at = CASE WHEN ? > last_message_at THEN ? ELSE last_message_at END WHERE id = ?`,
+		sentAt.Unix(), sentAt.Unix(), threadID,
+	); err != nil {
+		return fmt.Errorf("bump thread after scheduled send: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit mark scheduled sent: %w", err)
+	}
+	return nil
 }
 
 // SendUsage is the current outbound send count for a user and the global
@@ -470,16 +679,19 @@ type SendUsage struct {
 func (s *Store) SendUsage(userID int64, now time.Time) (SendUsage, error) {
 	utc := now.UTC()
 	dayStart := time.Date(utc.Year(), utc.Month(), utc.Day(), 0, 0, 0, 0, time.UTC)
+	dayEnd := dayStart.Add(24 * time.Hour)
 	minuteStart := utc.Add(-time.Minute)
-	const active = `direction = 'out' AND status IN ('queued', 'sent')`
 	var u SendUsage
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE user_id = ? AND `+active+` AND created_at >= ?`, userID, dayStart.Unix()).Scan(&u.UserDay); err != nil {
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE user_id = ? AND `+activeOutbound+` AND `+outboundSendTime+` >= ? AND `+outboundSendTime+` < ?`,
+		userID, dayStart.Unix(), dayEnd.Unix()).Scan(&u.UserDay); err != nil {
 		return SendUsage{}, fmt.Errorf("count daily sends: %w", err)
 	}
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE user_id = ? AND `+active+` AND created_at >= ?`, userID, minuteStart.Unix()).Scan(&u.UserMinute); err != nil {
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE user_id = ? AND `+activeOutbound+` AND `+outboundSendTime+` >= ? AND `+outboundSendTime+` <= ?`,
+		userID, minuteStart.Unix(), utc.Unix()).Scan(&u.UserMinute); err != nil {
 		return SendUsage{}, fmt.Errorf("count minute sends: %w", err)
 	}
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE `+active+` AND created_at >= ?`, dayStart.Unix()).Scan(&u.GlobalDay); err != nil {
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE `+activeOutbound+` AND `+outboundSendTime+` >= ? AND `+outboundSendTime+` < ?`,
+		dayStart.Unix(), dayEnd.Unix()).Scan(&u.GlobalDay); err != nil {
 		return SendUsage{}, fmt.Errorf("count global sends: %w", err)
 	}
 	return u, nil

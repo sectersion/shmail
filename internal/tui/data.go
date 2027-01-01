@@ -1,6 +1,9 @@
 package tui
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 const (
 	Domain   = "shmail.vaultless.dev"
@@ -41,6 +44,7 @@ type Message struct {
 	Raw           string
 	SpamScore     int
 	SpamReason    string
+	ScheduledAt   time.Time
 }
 
 // Thread is a conversation. Sent threads have To set; incoming threads do not.

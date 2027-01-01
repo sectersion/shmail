@@ -57,6 +57,22 @@ type fakeInboxBackend struct {
 	retryOutcome SendOutcome
 	onRetry      func(string) (SendOutcome, error)
 
+	scheduled            []ScheduledMessageInfo
+	scheduleCalls        []SendRequest
+	scheduleTimes        []time.Time
+	scheduleErr          error
+	onSchedule           func(SendRequest, time.Time) (SendOutcome, error)
+	scheduledCalls       int
+	scheduledErr         error
+	onScheduled          func() ([]ScheduledMessageInfo, error)
+	cancelScheduledCalls []string
+	cancelScheduledErr   error
+	onCancelScheduled    func(string) error
+	rescheduleCalls      []string
+	rescheduleTimes      []time.Time
+	rescheduleErr        error
+	onReschedule         func(string, time.Time) error
+
 	loadCalls  int
 	lastQuery  string
 	unreadCall []string
@@ -146,6 +162,77 @@ func (f *fakeInboxBackend) Retry(messageID string) (SendOutcome, error) {
 		out.To = "maya@chen.dev"
 	}
 	return out, nil
+}
+
+func (f *fakeInboxBackend) ScheduleSend(req SendRequest, sendAt time.Time) (SendOutcome, error) {
+	f.scheduleCalls = append(f.scheduleCalls, req)
+	f.scheduleTimes = append(f.scheduleTimes, sendAt)
+	if f.onSchedule != nil {
+		return f.onSchedule(req, sendAt)
+	}
+	if f.scheduleErr != nil {
+		return SendOutcome{}, f.scheduleErr
+	}
+	out := f.sendOutcome
+	if out.MessageID == "" {
+		out.MessageID = fmt.Sprintf("m%d", len(f.sendCalls)+len(f.scheduleCalls))
+	}
+	if out.To == "" {
+		out.To = req.To
+	}
+	if out.ThreadID == "" {
+		out.ThreadID = "s1"
+	}
+	f.scheduled = append(f.scheduled, ScheduledMessageInfo{
+		ID: out.MessageID, ThreadID: out.ThreadID, To: req.To, Subject: req.Subject, SendAt: sendAt,
+	})
+	return out, nil
+}
+
+func (f *fakeInboxBackend) Scheduled() ([]ScheduledMessageInfo, error) {
+	f.scheduledCalls++
+	if f.onScheduled != nil {
+		return f.onScheduled()
+	}
+	if f.scheduledErr != nil {
+		return nil, f.scheduledErr
+	}
+	return append([]ScheduledMessageInfo(nil), f.scheduled...), nil
+}
+
+func (f *fakeInboxBackend) CancelScheduled(messageID string) error {
+	f.cancelScheduledCalls = append(f.cancelScheduledCalls, messageID)
+	if f.onCancelScheduled != nil {
+		return f.onCancelScheduled(messageID)
+	}
+	if f.cancelScheduledErr != nil {
+		return f.cancelScheduledErr
+	}
+	out := f.scheduled[:0]
+	for _, it := range f.scheduled {
+		if it.ID != messageID {
+			out = append(out, it)
+		}
+	}
+	f.scheduled = out
+	return nil
+}
+
+func (f *fakeInboxBackend) Reschedule(messageID string, sendAt time.Time) error {
+	f.rescheduleCalls = append(f.rescheduleCalls, messageID)
+	f.rescheduleTimes = append(f.rescheduleTimes, sendAt)
+	if f.onReschedule != nil {
+		return f.onReschedule(messageID, sendAt)
+	}
+	if f.rescheduleErr != nil {
+		return f.rescheduleErr
+	}
+	for i := range f.scheduled {
+		if f.scheduled[i].ID == messageID {
+			f.scheduled[i].SendAt = sendAt
+		}
+	}
+	return nil
 }
 
 func (f *fakeInboxBackend) BlockSender(addr string, blocked bool) error {

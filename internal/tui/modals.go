@@ -547,6 +547,19 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 	case "contacts":
 		m.modal = modalNone
 		return m.openContacts()
+	case "scheduled", "schedule":
+		m.modal = modalScheduled
+		m.scheduledSel = 0
+		m.scheduledErr = ""
+		m.scheduledLoaded = false
+		if m.liveInbox() {
+			if cmd := m.loadScheduledCmd(); cmd != nil {
+				return m, cmd
+			}
+		}
+		m.scheduledLoaded = true
+		m.scheduled = nil
+		return m, nil
 	case "drafts":
 		m.modal = modalDrafts
 		m.draftSel = 0

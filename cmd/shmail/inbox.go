@@ -124,6 +124,7 @@ func (b inboxBackend) LoadThreads(query string) ([]tui.Thread, error) {
 				Raw:           rawMessageText(m, loc),
 				SpamScore:     m.SpamScore,
 				SpamReason:    m.SpamReason,
+				ScheduledAt:   m.ScheduledAt,
 			})
 		}
 		out = append(out, ut)
@@ -187,35 +188,35 @@ func (b inboxBackend) Keys() ([]tui.SSHKeyInfo, error) {
 	return out, nil
 }
 
-// Send stores the message as queued and delivers it through Resend. The
-// outbound From is always the signed-in user's own address.
-func (b inboxBackend) Send(req tui.SendRequest) (tui.SendOutcome, error) {
+// buildOutboundRequest validates a compose/send request and builds the stored
+// outbound message, applying the user's signature and reply threading headers.
+func (b inboxBackend) buildOutboundRequest(req tui.SendRequest) (store.OutboundRequest, []string, error) {
 	toAddrs, err := parseRecipientField(req.To)
 	if err != nil {
-		return tui.SendOutcome{}, err
+		return store.OutboundRequest{}, nil, err
 	}
 	if len(toAddrs) == 0 {
-		return tui.SendOutcome{}, errors.New("add a recipient")
+		return store.OutboundRequest{}, nil, errors.New("add a recipient")
 	}
 	ccAddrs, err := parseRecipientField(req.CC)
 	if err != nil {
-		return tui.SendOutcome{}, errors.New("Cc: " + err.Error())
+		return store.OutboundRequest{}, nil, errors.New("Cc: " + err.Error())
 	}
 	bccAddrs, err := parseRecipientField(req.BCC)
 	if err != nil {
-		return tui.SendOutcome{}, errors.New("Bcc: " + err.Error())
+		return store.OutboundRequest{}, nil, errors.New("Bcc: " + err.Error())
 	}
 	subject := strings.TrimSpace(req.Subject)
 	body := strings.TrimSpace(req.Body)
 	if subject == "" {
-		return tui.SendOutcome{}, errors.New("add a subject")
+		return store.OutboundRequest{}, nil, errors.New("add a subject")
 	}
 	if body == "" {
-		return tui.SendOutcome{}, errors.New("write a message first")
+		return store.OutboundRequest{}, nil, errors.New("write a message first")
 	}
 	settings, err := b.st.GetUserSettings(b.user.ID)
 	if err != nil {
-		return tui.SendOutcome{}, errors.New("couldn't load account settings right now — try again")
+		return store.OutboundRequest{}, nil, errors.New("couldn't load account settings right now — try again")
 	}
 	fromName := settings.DisplayName
 	if fromName == "" {
@@ -238,7 +239,7 @@ func (b inboxBackend) Send(req tui.SendRequest) (tui.SendOutcome, error) {
 	if req.Mode == "reply" || req.Mode == "reply-all" {
 		tid, err := strconv.ParseInt(req.ThreadID, 10, 64)
 		if err != nil {
-			return tui.SendOutcome{}, errors.New("that thread is gone — try :refresh")
+			return store.OutboundRequest{}, nil, errors.New("that thread is gone — try :refresh")
 		}
 		outReq.ThreadID = tid
 		last, err := b.st.LastThreadMessage(b.user.ID, tid)
@@ -246,12 +247,21 @@ func (b inboxBackend) Send(req tui.SendRequest) (tui.SendOutcome, error) {
 		case err == nil:
 			applyReplyHeaders(&outReq, last)
 		case errors.Is(err, store.ErrNotFound):
-			return tui.SendOutcome{}, errors.New("that thread is gone — try :refresh")
+			return store.OutboundRequest{}, nil, errors.New("that thread is gone — try :refresh")
 		default:
-			return tui.SendOutcome{}, errors.New("couldn't load that thread — try :refresh")
+			return store.OutboundRequest{}, nil, errors.New("couldn't load that thread — try :refresh")
 		}
 	}
+	return outReq, toAddrs, nil
+}
 
+// Send stores the message as queued and delivers it through Resend. The
+// outbound From is always the signed-in user's own address.
+func (b inboxBackend) Send(req tui.SendRequest) (tui.SendOutcome, error) {
+	outReq, toAddrs, err := b.buildOutboundRequest(req)
+	if err != nil {
+		return tui.SendOutcome{}, err
+	}
 	if !b.mailer.Configured() {
 		return tui.SendOutcome{}, errNoResendKey
 	}
@@ -282,6 +292,115 @@ func (b inboxBackend) Send(req tui.SendRequest) (tui.SendOutcome, error) {
 		out.Queued = true
 	}
 	return out, nil
+}
+
+// ScheduleSend stores a message for the background worker to send at sendAt.
+func (b inboxBackend) ScheduleSend(req tui.SendRequest, sendAt time.Time) (tui.SendOutcome, error) {
+	outReq, toAddrs, err := b.buildOutboundRequest(req)
+	if err != nil {
+		return tui.SendOutcome{}, err
+	}
+	if !b.mailer.Configured() {
+		return tui.SendOutcome{}, errNoResendKey
+	}
+	now := time.Now()
+	sendAt = sendAt.UTC().Truncate(time.Second)
+	if !sendAt.After(now) {
+		return tui.SendOutcome{}, errors.New("pick a time in the future (UTC)")
+	}
+	msg, th, err := b.st.ReserveScheduledOutbound(outReq, b.limits, now, sendAt)
+	if err != nil {
+		var rl *store.RateLimitError
+		switch {
+		case errors.As(err, &rl):
+			return tui.SendOutcome{}, friendlyScheduleErr(err)
+		case errors.Is(err, store.ErrNotFound):
+			return tui.SendOutcome{}, errors.New("that thread is gone — try :refresh")
+		default:
+			return tui.SendOutcome{}, errors.New("couldn't schedule your message — try again")
+		}
+	}
+	return tui.SendOutcome{
+		MessageID: strconv.FormatInt(msg.ID, 10),
+		ThreadID:  strconv.FormatInt(th.ID, 10),
+		To:        strings.Join(toAddrs, ", "),
+	}, nil
+}
+
+// Scheduled lists the account's pending scheduled messages.
+func (b inboxBackend) Scheduled() ([]tui.ScheduledMessageInfo, error) {
+	msgs, err := b.st.ListScheduledOutbound(b.user.ID)
+	if err != nil {
+		return nil, errors.New("couldn't load scheduled messages — try again")
+	}
+	out := make([]tui.ScheduledMessageInfo, 0, len(msgs))
+	for _, m := range msgs {
+		out = append(out, tui.ScheduledMessageInfo{
+			ID:       strconv.FormatInt(m.ID, 10),
+			ThreadID: strconv.FormatInt(m.ThreadID, 10),
+			To:       strings.Join(m.ToAddrs, ", "),
+			Subject:  m.Subject,
+			SendAt:   m.ScheduledAt,
+			Attempts: m.Attempts,
+		})
+	}
+	return out, nil
+}
+
+// CancelScheduled removes an unattempted scheduled message.
+func (b inboxBackend) CancelScheduled(messageID string) error {
+	id, err := strconv.ParseInt(messageID, 10, 64)
+	if err != nil {
+		return errors.New("that scheduled message can't be changed — try :scheduled")
+	}
+	if err := b.st.CancelScheduledOutbound(id, b.user.ID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errors.New("that scheduled message can't be cancelled — it's already sending or gone")
+		}
+		return errors.New("couldn't cancel that scheduled message — try again")
+	}
+	return nil
+}
+
+// Reschedule moves an unattempted scheduled message to a new send time.
+func (b inboxBackend) Reschedule(messageID string, sendAt time.Time) error {
+	id, err := strconv.ParseInt(messageID, 10, 64)
+	if err != nil {
+		return errors.New("that scheduled message can't be changed — try :scheduled")
+	}
+	now := time.Now()
+	sendAt = sendAt.UTC().Truncate(time.Second)
+	if !sendAt.After(now) {
+		return errors.New("pick a time in the future (UTC)")
+	}
+	if _, err := b.st.RescheduleScheduledOutbound(id, b.user.ID, b.limits, now, sendAt); err != nil {
+		var rl *store.RateLimitError
+		switch {
+		case errors.As(err, &rl):
+			return friendlyScheduleErr(err)
+		case errors.Is(err, store.ErrNotFound):
+			return errors.New("that scheduled message can't be changed — it's already sending or gone")
+		default:
+			return errors.New("couldn't reschedule that message — try again")
+		}
+	}
+	return nil
+}
+
+// friendlyScheduleErr explains why a scheduled send slot is unavailable.
+func friendlyScheduleErr(err error) error {
+	var rl *store.RateLimitError
+	if errors.As(err, &rl) {
+		switch rl.Scope {
+		case "user-day":
+			return fmt.Errorf("you've already scheduled %d messages for that day — pick another time", rl.Limit)
+		case "user-minute":
+			return errors.New("that minute is full — pick another time")
+		case "global-day":
+			return errors.New("the server's send budget is full for that day — pick another time")
+		}
+	}
+	return friendlySendErr(err)
 }
 
 // Retry resends a failed outbound message, reusing its stored row.

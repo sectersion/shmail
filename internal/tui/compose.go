@@ -514,6 +514,16 @@ func (m Model) updateComposeKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.templatesLoaded = true
 		m.templates = nil
 		return m, nil
+	case "ctrl+g":
+		if !m.liveInbox() {
+			cs.err = "scheduling needs a live session"
+			return m, nil
+		}
+		if _, ok := m.scheduleStore(); !ok {
+			cs.err = "scheduling isn't available here"
+			return m, nil
+		}
+		return m.openSchedulePrompt("", false)
 	case "ctrl+d":
 		return m.sendCompose()
 	case "tab":
@@ -548,7 +558,9 @@ func (m Model) updateComposeKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (m Model) sendCompose() (tea.Model, tea.Cmd) {
+// composeRequest validates the compose fields and builds the send request.
+// On validation failure it returns an error message and the field to focus.
+func (m Model) composeRequest() (SendRequest, string, string, int) {
 	cs := &m.compose
 	toRaw := strings.TrimSpace(cs.to.Value())
 	ccRaw := strings.TrimSpace(cs.cc.Value())
@@ -559,61 +571,58 @@ func (m Model) sendCompose() (tea.Model, tea.Cmd) {
 	toAddrs, err := parseRecipientList(toRaw)
 	switch {
 	case err != nil:
-		cs.err = err.Error()
-		cs.focus = composeFocusTo
-		return m, m.focusComposeField()
+		return SendRequest{}, "", err.Error(), composeFocusTo
 	case len(toAddrs) == 0:
-		cs.err = "add a recipient"
-		cs.focus = composeFocusTo
-		return m, m.focusComposeField()
+		return SendRequest{}, "", "add a recipient", composeFocusTo
 	}
 	ccAddrs, err := parseRecipientList(ccRaw)
 	if err != nil {
-		cs.err = "Cc: " + err.Error()
-		cs.focus = composeFocusCC
-		return m, m.focusComposeField()
+		return SendRequest{}, "", "Cc: " + err.Error(), composeFocusCC
 	}
 	bccAddrs, err := parseRecipientList(bccRaw)
 	if err != nil {
-		cs.err = "Bcc: " + err.Error()
-		cs.focus = composeFocusBCC
-		return m, m.focusComposeField()
+		return SendRequest{}, "", "Bcc: " + err.Error(), composeFocusBCC
 	}
 	switch {
 	case subject == "":
-		cs.err = "add a subject"
-		cs.focus = composeFocusSubject
-		return m, m.focusComposeField()
+		return SendRequest{}, "", "add a subject", composeFocusSubject
 	case body == "":
-		cs.err = "write a message first"
-		cs.focus = composeFocusBody
-		return m, m.focusComposeField()
+		return SendRequest{}, "", "write a message first", composeFocusBody
 	}
-
 	to := strings.Join(toAddrs, ", ")
 	cc := strings.Join(ccAddrs, ", ")
 	bcc := strings.Join(bccAddrs, ", ")
+	return SendRequest{Mode: cs.mode, ThreadID: cs.threadID, To: to, CC: cc, BCC: bcc, Subject: subject, Body: body}, to, "", -1
+}
+
+func (m Model) sendCompose() (tea.Model, tea.Cmd) {
+	cs := &m.compose
+	req, _, errText, focus := m.composeRequest()
+	if errText != "" {
+		cs.err = errText
+		cs.focus = focus
+		return m, m.focusComposeField()
+	}
 	cs.sending = true
 	cs.err = ""
 	m.busy = true
 	m.busyWhat = "send"
 	if m.liveInbox() {
 		retryID := ""
-		if cs.retryDraft(to, cc, bcc, subject, body) {
+		if cs.retryDraft(req.To, req.CC, req.BCC, req.Subject, req.Body) {
 			retryID = cs.retryID
 		}
-		req := SendRequest{Mode: cs.mode, ThreadID: cs.threadID, To: to, CC: cc, BCC: bcc, Subject: subject, Body: body}
 		return m, tea.Batch(m.spinner.Tick, m.sendMailCmd(req, retryID))
 	}
 	done := tea.Tick(850*time.Millisecond, func(time.Time) tea.Msg {
 		return sendDoneMsg{
-			mode:     cs.mode,
-			threadID: cs.threadID,
-			to:       to,
-			cc:       cc,
-			bcc:      bcc,
-			subject:  subject,
-			body:     body,
+			mode:     req.Mode,
+			threadID: req.ThreadID,
+			to:       req.To,
+			cc:       req.CC,
+			bcc:      req.BCC,
+			subject:  req.Subject,
+			body:     req.Body,
 		}
 	})
 	return m, tea.Batch(m.spinner.Tick, done)
@@ -754,14 +763,14 @@ func (m Model) composeModalView() string {
 		b.WriteString(st.Spinner.Render("  " + m.spinner.View() + " sending via Resend…"))
 		b.WriteString("\n")
 	}
-	hint := "tab next field · ctrl+d send · esc cancel"
+	hint := "tab next field · ctrl+d send · ctrl+g schedule · esc cancel"
 	switch cs.mode {
 	case "reply":
-		hint = "tab next field · ctrl+d send reply · esc cancel"
+		hint = "tab next field · ctrl+d send reply · ctrl+g schedule · esc cancel"
 	case "reply-all":
-		hint = "tab next field · ctrl+d send reply all · esc cancel"
+		hint = "tab next field · ctrl+d send reply all · ctrl+g schedule · esc cancel"
 	case "forward":
-		hint = "tab next field · ctrl+d send forward · esc cancel"
+		hint = "tab next field · ctrl+d send forward · ctrl+g schedule · esc cancel"
 	}
 	to, cc, bcc, subject, body := composeDraftValues(cs)
 	if !cs.sending && cs.retryDraft(to, cc, bcc, subject, body) {

@@ -92,6 +92,24 @@ type SavedSearchInfo struct {
 	Query string
 }
 
+// ScheduledMessageInfo is one pending scheduled outbound message.
+type ScheduledMessageInfo struct {
+	ID       string
+	ThreadID string
+	To       string
+	Subject  string
+	SendAt   time.Time
+	Attempts int
+}
+
+// ScheduleStore adds scheduled send management for backends that support it.
+type ScheduleStore interface {
+	ScheduleSend(req SendRequest, sendAt time.Time) (SendOutcome, error)
+	Scheduled() ([]ScheduledMessageInfo, error)
+	CancelScheduled(messageID string) error
+	Reschedule(messageID string, sendAt time.Time) error
+}
+
 // TemplateStore persists reusable compose bodies for an account. Backends
 // without template support simply omit it.
 type TemplateStore interface {

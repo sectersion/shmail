@@ -26,7 +26,7 @@ const commandUsage = `shmail command mode
 usage:
   ssh <user>@shmail.vaultless.dev -p 2222 "search [--json] [query]"
   ssh <user>@shmail.vaultless.dev -p 2222 "read [--json] <thread-id>"
-  ssh <user>@shmail.vaultless.dev -p 2222 "send --to <addr> [--cc <addr>] [--bcc <addr>] --subject <subject>" < message.txt
+  ssh <user>@shmail.vaultless.dev -p 2222 "send --to <addr> [--cc <addr>] [--bcc <addr>] --subject <subject> [--at "YYYY-MM-DD HH:MM"]" < message.txt
   ssh <user>@shmail.vaultless.dev -p 2222 "export [--json] [query]" > inbox.mbox
   ssh <user>@shmail.vaultless.dev -p 2222 "import [--json]" < inbox.mbox
   ssh <user>@shmail.vaultless.dev -p 2222 "raw <thread-id>"
@@ -34,13 +34,14 @@ usage:
   ssh <user>@shmail.vaultless.dev -p 2222 "contacts [--json]"
   ssh <user>@shmail.vaultless.dev -p 2222 "rules [--json]"
   ssh <user>@shmail.vaultless.dev -p 2222 "retry <message-id>"
+  ssh <user>@shmail.vaultless.dev -p 2222 "schedule list [--json] | cancel <id> | reschedule <id> "YYYY-MM-DD HH:MM""
   ssh <user>@shmail.vaultless.dev -p 2222 "chat list|send|log|who|export ... [--json]"
   ssh status@shmail.vaultless.dev -p 2222 [--json]
   ssh help@shmail.vaultless.dev -p 2222
 
 search   list matching threads with their ids
 read     print one thread's messages
-send     send a new message; the body is read from stdin
+send     send a new message; the body is read from stdin (--at schedules it in UTC)
 export   write matching threads as an mbox stream (alias: mbox)
 import   read an mbox stream from stdin and import it (dedupes by Message-ID)
 raw      print one thread's stored messages with full headers
@@ -48,6 +49,7 @@ status   show account, mailbox, and send-limit status
 contacts people you've mailed with
 rules    show allowlist and blocklist entries
 retry    resend a failed outbound message
+schedule list, cancel, or reschedule future sends (UTC)
 chat     list/send/log/who/export chat channels and DMs (see chat help)
 who      list who is online right now (also: ssh who@shmail.vaultless.dev -p 2222)
 status@  read-only service status and send budget (enrolled keys also see mailbox summary)
@@ -153,6 +155,8 @@ func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 		err = runRulesCommand(s, backend, args[1:])
 	case "retry":
 		err = runRetryCommand(s, backend, args[1:])
+	case "schedule":
+		err = runScheduleCommand(s, backend, args[1:])
 	case "chat":
 		err = runChatCommand(s, backend, args[1:])
 	case "who":
@@ -343,13 +347,14 @@ func runSendCommand(s ssh.Session, b inboxBackend, args []string) error {
 	cc := fs.String("cc", "", "cc address(es), comma-separated")
 	bcc := fs.String("bcc", "", "bcc address(es), comma-separated")
 	subject := fs.String("subject", "", "message subject")
+	at := fs.String("at", "", "schedule send at UTC time (YYYY-MM-DD HH:MM)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
 	}
-	toVal, ccVal, bccVal, subjectVal := *to, *cc, *bcc, *subject
+	toVal, ccVal, bccVal, subjectVal, atVal := *to, *cc, *bcc, *subject, strings.TrimSpace(*at)
 	rest := fs.Args()
 	if toVal == "" && len(rest) > 0 {
 		toVal = rest[0]
@@ -368,14 +373,27 @@ func runSendCommand(s ssh.Session, b inboxBackend, args []string) error {
 	if err != nil {
 		return fmt.Errorf("read message body: %w", err)
 	}
-	out, err := b.Send(tui.SendRequest{
+	req := tui.SendRequest{
 		Mode:    "new",
 		To:      toVal,
 		CC:      ccVal,
 		BCC:     bccVal,
 		Subject: subjectVal,
 		Body:    string(body),
-	})
+	}
+	if atVal != "" {
+		sendAt, perr := mail.ParseScheduleTime(atVal, time.Now())
+		if perr != nil {
+			return fmt.Errorf("send --at: %w", perr)
+		}
+		out, err := b.ScheduleSend(req, sendAt)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(s, "scheduled to %s for %s (message %s, thread %s)\n", out.To, mail.FormatScheduleTime(sendAt), out.MessageID, out.ThreadID)
+		return err
+	}
+	out, err := b.Send(req)
 	if err != nil {
 		return err
 	}
@@ -591,6 +609,93 @@ func runRetryCommand(w io.Writer, b inboxBackend, args []string) error {
 	}
 	_, err = fmt.Fprintf(w, "retried message %s to %s (thread %s)\n", out.MessageID, out.To, out.ThreadID)
 	return err
+}
+
+type jsonScheduledMessage struct {
+	ID       string `json:"id"`
+	ThreadID string `json:"thread_id"`
+	To       string `json:"to"`
+	Subject  string `json:"subject"`
+	SendAt   string `json:"send_at"`
+	Attempts int    `json:"attempts"`
+}
+
+func runScheduleCommand(w io.Writer, b inboxBackend, args []string) error {
+	jsonOut, args := takeJSONFlag(args)
+	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+		_, err := io.WriteString(w, "usage: schedule list [--json] | schedule cancel <id> | schedule reschedule <id> \"YYYY-MM-DD HH:MM\"\n")
+		return err
+	}
+	switch args[0] {
+	case "list", "ls":
+		items, err := b.Scheduled()
+		if err != nil {
+			return fmt.Errorf("schedule: %w", err)
+		}
+		if jsonOut {
+			out := make([]jsonScheduledMessage, 0, len(items))
+			for _, it := range items {
+				out = append(out, jsonScheduledMessage{
+					ID: it.ID, ThreadID: it.ThreadID, To: it.To, Subject: it.Subject,
+					SendAt: it.SendAt.UTC().Format(time.RFC3339), Attempts: it.Attempts,
+				})
+			}
+			return writeJSON(w, out)
+		}
+		if len(items) == 0 {
+			_, err := io.WriteString(w, "no scheduled messages\n")
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "%-4s %-21s %-24s %s\n", "ID", "SEND AT (UTC)", "TO", "SUBJECT"); err != nil {
+			return err
+		}
+		for _, it := range items {
+			note := it.Subject
+			if it.Attempts > 0 {
+				note += " (retrying)"
+			}
+			if _, err := fmt.Fprintf(w, "%-4s %-21s %-24s %s\n", it.ID, it.SendAt.UTC().Format("2006-01-02 15:04 UTC"), it.To, note); err != nil {
+				return err
+			}
+		}
+		return nil
+	case "cancel", "rm", "delete":
+		if len(args) != 2 {
+			return errors.New("usage: schedule cancel <id>")
+		}
+		if err := b.CancelScheduled(args[1]); err != nil {
+			return fmt.Errorf("schedule cancel: %w", err)
+		}
+		if jsonOut {
+			return writeJSON(w, struct {
+				Cancelled string `json:"cancelled"`
+			}{Cancelled: args[1]})
+		}
+		_, err := fmt.Fprintf(w, "cancelled scheduled message %s\n", args[1])
+		return err
+	case "reschedule", "move":
+		if len(args) < 3 {
+			return errors.New("usage: schedule reschedule <id> \"YYYY-MM-DD HH:MM\"")
+		}
+		when := strings.Join(args[2:], " ")
+		sendAt, err := mail.ParseScheduleTime(when, time.Now())
+		if err != nil {
+			return fmt.Errorf("schedule reschedule: %w", err)
+		}
+		if err := b.Reschedule(args[1], sendAt); err != nil {
+			return fmt.Errorf("schedule reschedule: %w", err)
+		}
+		if jsonOut {
+			return writeJSON(w, struct {
+				MessageID string `json:"message_id"`
+				SendAt    string `json:"send_at"`
+			}{MessageID: args[1], SendAt: sendAt.UTC().Format(time.RFC3339)})
+		}
+		_, err = fmt.Fprintf(w, "rescheduled message %s for %s\n", args[1], mail.FormatScheduleTime(sendAt))
+		return err
+	default:
+		return fmt.Errorf("unknown schedule subcommand %q — try 'schedule list'", args[0])
+	}
 }
 
 type jsonChatMessage struct {

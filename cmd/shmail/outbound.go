@@ -157,6 +157,10 @@ func (d outboundDelivery) deliver(ctx context.Context, msg store.Message, now ti
 	}
 	if uerr := d.st.UpdateOutbound(msg.ID, "sent", res.ID, messageID, ""); uerr != nil {
 		d.loggerOrDefault().Error("record sent outbound", "message_id", msg.ID, "resend_id", res.ID, "err", uerr)
+	} else if !msg.ScheduledAt.IsZero() {
+		if serr := d.st.MarkScheduledSent(msg.ID, msg.ThreadID, now); serr != nil {
+			d.loggerOrDefault().Error("finalize scheduled outbound", "message_id", msg.ID, "err", serr)
+		}
 	}
 	return false, nil
 }

@@ -16,6 +16,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/sectersion/shmail/internal/mail"
 )
 
 type screen int
@@ -51,6 +53,8 @@ const (
 	modalTemplates
 	modalSessions
 	modalDraftHistory
+	modalSchedule
+	modalScheduled
 )
 
 type focusKind int
@@ -134,6 +138,14 @@ type Model struct {
 	draftSel            int
 	draftsLoaded        bool
 	draftsErr           string
+	scheduled           []ScheduledMessageInfo
+	scheduledSel        int
+	scheduledLoaded     bool
+	scheduledErr        string
+	scheduleInput       textinput.Model
+	scheduleErr         string
+	schedulePromptFor   string
+	scheduleFromList    bool
 	rulesAllowed        []string
 	rulesBlocked        []string
 	rulesLoaded         bool
@@ -405,6 +417,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case draftsLoadedMsg:
 		return m.finishDraftsLoaded(msg)
+
+	case scheduledLoadedMsg:
+		return m.finishScheduledLoaded(msg)
+
+	case scheduledCancelMsg:
+		return m.finishScheduledCancel(msg)
+
+	case scheduleResultMsg:
+		return m.finishScheduleResult(msg)
 
 	case searchHistoryMsg:
 		return m.finishSearchHistory(msg)
@@ -786,6 +807,10 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.updateSessionsKey(msg)
 	case modalDraftHistory:
 		return m.updateDraftHistoryKey(msg)
+	case modalSchedule:
+		return m.updateSchedulePromptKey(msg)
+	case modalScheduled:
+		return m.updateScheduledKey(msg)
 	case modalRules:
 		return m.updateRulesKey(msg)
 	case modalRaw:
@@ -1056,6 +1081,10 @@ func (m Model) inboxView() string {
 		base = overlayCenter(base, m.sessionsModalView(), m.width, m.height)
 	case modalDraftHistory:
 		base = overlayCenter(base, m.draftHistoryModalView(), m.width, m.height)
+	case modalSchedule:
+		base = overlayCenter(base, m.schedulePromptModalView(), m.width, m.height)
+	case modalScheduled:
+		base = overlayCenter(base, m.scheduledModalView(), m.width, m.height)
 	case modalDisconnected:
 		base = overlayCenter(base, m.disconnectedView(), m.width, m.height)
 	case modalKeyAdd:
@@ -1513,7 +1542,11 @@ func (m Model) previewContentLines(t Thread, width int) (string, []int) {
 		}
 		switch msg.Status {
 		case "queued":
-			b.WriteString("  " + st.Dim.Render("queued — sending via Resend…") + "\n")
+			if !msg.ScheduledAt.IsZero() {
+				b.WriteString("  " + st.Dim.Render("scheduled for "+mail.FormatScheduleTime(msg.ScheduledAt)+" — :scheduled to change") + "\n")
+			} else {
+				b.WriteString("  " + st.Dim.Render("queued — sending via Resend…") + "\n")
+			}
 		case "failed":
 			reason := strings.TrimSpace(msg.Error)
 			if reason == "" {

@@ -27,18 +27,18 @@ Repo: https://github.com/sectersion/shmail
 - **Email over SSH:** register with any public key and an owner-minted single-use invite code; no passwords, no keyboard-interactive auth, no web surface.
 - **One timeline:** incoming threads show `from:`, outgoing show `to:`, threaded by `In-Reply-To`/`References` with subject fallback; quoted blocks collapse, long threads jump with `[`/`]`, and links are clickable OSC 8 hyperlinks in terminals that support them.
 - **Compose and organize:** compose, reply, reply-all, forward, CC/BCC, saved drafts with version history and restore, reusable compose templates, and recipient autocomplete from mail history.
-- **Real delivery through Resend:** queued/sent/failed states, `:retry`, and delivery events; inbound mail arrives through a Svix-verified, idempotent Resend `email.received` webhook and is sanitized before rendering.
+- **Real delivery through Resend:** queued/sent/failed states, a persistent retry queue with idempotency keys, scheduled sends, `:retry`, and delivery events; inbound mail arrives through a Svix-verified, idempotent Resend `email.received` webhook and is sanitized before rendering.
 - **Search:** SQLite FTS5 full-text search ranked with BM25, highlighted matches, structured operators (`from:`, `to:`, `subject:`, `is:unread`, `is:spam`, `before:`, `after:`), persisted query history, and saved searches.
 - **Spam filtering:** local heuristics, SPF/DKIM/DMARC signals, sender burst detection, a per-user Bayesian learner, allow/block lists, and hidden spam threads.
 - **Built-in IRC-style chat:** `:irc` opens channels and DMs with persisted history, live polling, replies, edit/delete with an audit trail, pagination, rate limiting, IRC ranks (`~` `&` `@` `%` `+`), channel modes (`+m +t +n +i +k +b`), bans, invites, mentions with unread badges, FTS5 search, channel directory, `/who`/`/whois`/`/info`, `/export`, and `/away` status. No external IRC server is required.
 - **Presence over SSH:** `ssh who@shmail.vaultless.dev -p 2222` lists online users, idle state, away messages, and active chat channels; chat shows online/idle markers. `finger@` is a public user directory with presence and public channels, and `whois@` lists public channels or shows channel members/modes and visible-user details; accounts can opt out of all three directories in `:settings`.
-- **SSH command mode:** `search`, `read`, `send`, `export`/`mbox`, `import`, `raw`, `status`, `contacts`, `rules`, `retry`, `chat list|send|log|who|export`, and `who`, with `--json` output for scripting. `import` reads an mbox stream, dedupes by `Message-ID`, threads messages, and sanitizes bodies.
+- **SSH command mode:** `search`, `read`, `send` (including `--at`), `export`/`mbox`, `import`, `raw`, `status`, `contacts`, `rules`, `retry`, `schedule list|cancel|reschedule`, `chat list|send|log|who|export`, and `who`, with `--json` output for scripting. `import` reads an mbox stream, dedupes by `Message-ID`, threads messages, and sanitizes bodies.
 - **Public endpoints:** `who@` presence directory, `finger@` user directory, `whois@` channel/user directory, `status@` read-only service status and send budget (enrolled keys also see their mailbox summary), and `help@` onboarding reference.
 - **Account safety:** multiple SSH keys with fingerprints and last-used dates, live session listing with disconnect, hashed one-time recovery codes and the `recover@` wizard, a filterable security activity log, per-account settings (display name, mail signature, timezone, theme, terminal notifications, public directory opt-out), and non-owner account deletion.
 
 ## How it was built
 
-Go + Charm v2 (`wish/v2`, `ssh`, `bubbletea/v2`, `bubbles/v2`, `lipgloss/v2`), pure-Go SQLite with 23 embedded migrations, Resend for outbound and inbound mail, deployed as a static Linux binary under systemd on Hack Club Nest. The only HTTP surface is the Resend webhook; everything users touch is SSH.
+Go + Charm v2 (`wish/v2`, `ssh`, `bubbletea/v2`, `bubbles/v2`, `lipgloss/v2`), pure-Go SQLite with 24 embedded migrations, Resend for outbound and inbound mail, deployed as a static Linux binary under systemd on Hack Club Nest. The only HTTP surface is the Resend webhook; everything users touch is SSH.
 
 ## Screenshot / demo
 

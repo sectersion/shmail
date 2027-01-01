@@ -163,6 +163,8 @@ command mode (no TUI):
   ssh <user>@%s -p %s "read 12"
   ssh <user>@%s -p %s "send --to friend@example.com --subject hi" < message.txt
   ssh <user>@%s -p %s "export" > inbox.mbox
+  ssh <user>@%s -p %s "send --at \"YYYY-MM-DD HH:MM\" --to friend@example.com --subject hi" < message.txt
+  ssh <user>@%s -p %s "schedule list"
   ssh <user>@%s -p %s "chat list"
 
 auth: register@, recover@, who@, status@, and help@ accept any key; every
@@ -171,7 +173,7 @@ keyboard-interactive auth are refused.
 `, domain, port,
 		domain, port, domain, port, domain, port,
 		domain, port, domain, port, domain, port, domain, port,
-		domain, port, domain, port, domain, port, domain, port, domain, port, domain, port, domain, port, domain, port)
+		domain, port, domain, port, domain, port, domain, port, domain, port, domain, port, domain, port, domain, port, domain, port, domain, port)
 	_, err := io.WriteString(w, text)
 	return err
 }

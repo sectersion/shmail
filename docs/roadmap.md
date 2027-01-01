@@ -18,7 +18,7 @@ keys.
 |-------|-------|
 | UI lab: Bubble Tea/Bubbles inbox, compose, search, help, `:invite`, keys, register wizard, chat states, Coolors palette | Done (`df413d8`) |
 | Wish v2 server on `:2222`, public-key auth, register/recover routing | Done |
-| `internal/config`, `internal/mail`, `internal/store`, `internal/ssh`, `internal/resend`, `internal/webhook`, `internal/spam`, `internal/mbox`, `internal/mention`, `internal/presence` | Done — 23 embedded SQLite migrations |
+| `internal/config`, `internal/mail`, `internal/store`, `internal/ssh`, `internal/resend`, `internal/webhook`, `internal/spam`, `internal/mbox`, `internal/mention`, `internal/presence` | Done — 24 embedded SQLite migrations |
 | Live inbox, compose/reply/forward, drafts with history, templates, search with FTS5/BM25 + saved searches/history, spam filter, rules, raw/contacts | Done |
 | Account safety: keys, recovery codes + `recover@`, owner tools, settings (name/signature/timezone/theme/notifications), activity filters, sessions, non-owner deletion, welcome thread | Done |
 | Built-in IRC-style chat: channels, DMs, ranks, modes, bans, invites, replies, edit/delete audit, pagination, rate limits, mentions, FTS5 search, directory, `who`/`whois`/`info`, export, away | Done |
@@ -109,7 +109,7 @@ padding needed.
 - [x] `:settings` timezone (IANA name) applied to thread list, message dates, raw Date headers, keys, users, drafts, and activity timestamps.
 - [x] `:settings` theme override (`auto`, `dark`, `light`) persisted per account; explicit themes ignore the terminal background while `auto` follows it.
 - [x] Real-TUI screenshots + `vhs` GIF; README as the landing page (try command first, setup, architecture, "no password reset" honesty).
-- [x] Post-M5 backlog: chat DMs/away/replies/edit-delete/rate limits/pagination/formatting/export, presence and `who@`, public `status@`/`help@`/`finger@`/`whois@` with directory opt-out, command mode v2, mbox import/export, saved searches/history, compose templates, draft history, rules modal, spam quarantine review, raw message view, sessions + disconnect, activity filters, terminal notifications, OSC 8 hyperlinks, per-IP SSH rate limiting, persistent outbound send queue with exponential backoff and idempotency keys, deploy/backup/restore scripts + runbook, native fuzz targets with CI smoke job, architecture docs.
+- [x] Post-M5 backlog: chat DMs/away/replies/edit-delete/rate limits/pagination/formatting/export, presence and `who@`, public `status@`/`help@`/`finger@`/`whois@` with directory opt-out, command mode v2, mbox import/export, saved searches/history, compose templates, draft history, rules modal, spam quarantine review, raw message view, sessions + disconnect, activity filters, terminal notifications, OSC 8 hyperlinks, per-IP SSH rate limiting, persistent outbound send queue with exponential backoff and idempotency keys, scheduled sends with cancel/reschedule, deploy/backup/restore scripts + runbook, native fuzz targets with CI smoke job, architecture docs.
 - [ ] Clanker submission with live link + repo (Oliver's action).
 - Done when: repo public with clean commits, CI green, README + GIF done, submission sent.
 
