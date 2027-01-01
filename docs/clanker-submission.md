@@ -18,7 +18,7 @@ ssh help@shmail.vaultless.dev -p 2222       # public help and onboarding
 ssh status@shmail.vaultless.dev -p 2222     # public service status
 ```
 
-The server runs on Hack Club Nest, so port `2222` and an IPv6-capable connection are required. Registration needs a single-use invite code minted by the owner with `:invite` (valid for 15 minutes); include a fresh code with the submission or mint one right before sending reviewers through. `who@`, `finger@`, `whois@`, `help@`, and `status@` work with any SSH key and need no account.
+The server runs on Hack Club Nest, so port `2222` and an IPv6-capable connection are required. Registration needs a single-use invite code minted by the owner with `:invite` (valid for 15 minutes); mint a fresh code right before sending reviewers through rather than pasting a static code in the submission. `who@`, `finger@`, `whois@`, `help@`, and `status@` work with any SSH key and need no account.
 
 Repo: https://github.com/sectersion/shmail
 
