@@ -50,6 +50,7 @@ type entry struct {
 	lastActive  time.Time
 	chatChannel string
 	away        string
+	revoke      func()
 }
 
 // Registry is a concurrency-safe in-memory session registry.
@@ -111,6 +112,35 @@ func (r *Registry) Remove(id string) {
 	r.mu.Lock()
 	delete(r.sessions, id)
 	r.mu.Unlock()
+}
+
+// SetRevoke installs the callback used to disconnect a live session. It is a
+// no-op if the session already ended.
+func (r *Registry) SetRevoke(id string, fn func()) {
+	r.mu.Lock()
+	if e, ok := r.sessions[id]; ok {
+		e.revoke = fn
+	}
+	r.mu.Unlock()
+}
+
+// Revoke disconnects a live session by removing it from the registry and
+// invoking its revoke callback outside the lock. It reports whether the
+// session was present.
+func (r *Registry) Revoke(id string) bool {
+	r.mu.Lock()
+	e, ok := r.sessions[id]
+	if !ok {
+		r.mu.Unlock()
+		return false
+	}
+	delete(r.sessions, id)
+	fn := e.revoke
+	r.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+	return true
 }
 
 // Touch records activity for a session.

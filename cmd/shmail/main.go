@@ -191,6 +191,7 @@ func sessionHandler(s ssh.Session, st *store.Store, cfg config.Config) (tea.Mode
 		remote = addr.String()
 	}
 	sessionID := activePresence.Add(u.Username, fp, remote)
+	activePresence.SetRevoke(sessionID, func() { _ = s.Close() })
 	go func() {
 		<-s.Context().Done()
 		activePresence.Remove(sessionID)

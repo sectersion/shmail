@@ -690,6 +690,62 @@ func (b inboxBackend) SpamCount() (int, error) {
 	return b.st.SpamCount(b.user.ID)
 }
 
+// Sessions lists the signed-in account's live SSH sessions, marking this one.
+func (b inboxBackend) Sessions() ([]tui.SessionInfo, error) {
+	if b.presence == nil {
+		return nil, nil
+	}
+	infos := b.presence.List()
+	out := make([]tui.SessionInfo, 0, len(infos))
+	for _, info := range infos {
+		if info.Username != b.user.Username {
+			continue
+		}
+		out = append(out, tui.SessionInfo{
+			ID:          info.ID,
+			Remote:      info.RemoteAddr,
+			Fingerprint: info.Fingerprint,
+			Channel:     info.ChatChannel,
+			Away:        info.Away,
+			ConnectedAt: info.ConnectedAt,
+			LastActive:  info.LastActive,
+			Idle:        info.Idle,
+			IdleFor:     info.IdleFor,
+			Current:     info.ID == b.sessionID,
+		})
+	}
+	return out, nil
+}
+
+// RevokeSession disconnects another live SSH session owned by the account.
+func (b inboxBackend) RevokeSession(id string) error {
+	if b.presence == nil {
+		return errors.New("session registry is unavailable")
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return errors.New("that session already ended")
+	}
+	if id == b.sessionID {
+		return errors.New("can't disconnect your current session — close this SSH client instead")
+	}
+	found := false
+	for _, info := range b.presence.List() {
+		if info.ID != id {
+			continue
+		}
+		if info.Username != b.user.Username {
+			return errors.New("that session belongs to another account")
+		}
+		found = true
+		break
+	}
+	if !found || !b.presence.Revoke(id) {
+		return errors.New("that session already ended")
+	}
+	return nil
+}
+
 // ComposeTemplates returns the account's reusable compose bodies.
 func (b inboxBackend) ComposeTemplates() ([]tui.ComposeTemplateInfo, error) {
 	templates, err := b.st.ListComposeTemplates(b.user.ID)

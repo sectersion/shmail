@@ -330,6 +330,10 @@ func resolveCommand(raw string, sel int) string {
 			return strings.Join(fields, " ")
 		}
 	}
+	if len(fields) > 1 {
+		fields[0] = name
+		return strings.Join(fields, " ")
+	}
 	if matches := matchingCommands(name); len(matches) > 0 {
 		if sel < 0 || sel >= len(matches) {
 			sel = 0
@@ -562,6 +566,20 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 		m.savedLoaded = true
 		m.savedSearches = nil
 		m.savedHistory = reverseStrings(m.searchHistory)
+		return m, nil
+	case "sessions":
+		m.modal = modalSessions
+		m.sessionSel = 0
+		m.sessionsErr = ""
+		m.sessionsLoaded = false
+		if m.liveInbox() {
+			if cmd := m.loadSessionsCmd(); cmd != nil {
+				return m, cmd
+			}
+		}
+		m.sessionsLoaded = true
+		m.sessions = nil
+		m.sessionKeys = nil
 		return m, nil
 	case "templates":
 		m.modal = modalTemplates

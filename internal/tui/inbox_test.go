@@ -95,6 +95,12 @@ type fakeInboxBackend struct {
 	templateSaves   []ComposeTemplateInfo
 	templateDeletes []string
 	templateErr     error
+
+	sessions           []SessionInfo
+	sessionsCalls      int
+	sessionsErr        error
+	revokeSessionCalls []string
+	revokeSessionErr   error
 }
 
 func (f *fakeInboxBackend) Send(req SendRequest) (SendOutcome, error) {
@@ -217,6 +223,31 @@ func (f *fakeInboxBackend) SpamCount() (int, error) {
 		}
 	}
 	return n, nil
+}
+
+func (f *fakeInboxBackend) Sessions() ([]SessionInfo, error) {
+	f.sessionsCalls++
+	if f.sessionsErr != nil {
+		return nil, f.sessionsErr
+	}
+	return append([]SessionInfo(nil), f.sessions...), nil
+}
+
+func (f *fakeInboxBackend) RevokeSession(id string) error {
+	f.revokeSessionCalls = append(f.revokeSessionCalls, id)
+	if f.revokeSessionErr != nil {
+		return f.revokeSessionErr
+	}
+	for i, s := range f.sessions {
+		if s.ID == id {
+			if s.Current {
+				return errors.New("can't disconnect your current session")
+			}
+			f.sessions = append(f.sessions[:i], f.sessions[i+1:]...)
+			return nil
+		}
+	}
+	return errors.New("that session already ended")
 }
 
 func (f *fakeInboxBackend) ComposeTemplates() ([]ComposeTemplateInfo, error) {

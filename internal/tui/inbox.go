@@ -104,6 +104,27 @@ type ComposeTemplateInfo struct {
 	Body string
 }
 
+// SessionStore exposes live SSH sessions for the account and lets the TUI
+// disconnect another session owned by the same account.
+type SessionStore interface {
+	Sessions() ([]SessionInfo, error)
+	RevokeSession(id string) error
+}
+
+// SessionInfo is one live SSH session in the sessions modal.
+type SessionInfo struct {
+	ID          string
+	Remote      string
+	Fingerprint string
+	Channel     string
+	Away        string
+	ConnectedAt time.Time
+	LastActive  time.Time
+	Idle        bool
+	IdleFor     time.Duration
+	Current     bool
+}
+
 // DraftInfo is a saved compose draft.
 type DraftInfo struct {
 	ID       string

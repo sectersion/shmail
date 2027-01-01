@@ -45,7 +45,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 - [ ] **Spam quarantine review** — 2–3 h. Digest/list of spam, release/delete, train ham/spam from TUI; tests.
 - [ ] **Mbox import** — 3–4 h. `ssh ... "import"` reads mbox from stdin, parses headers/body, dedupes by Message-ID, threads, sanitizes; fixture tests.
 - [ ] **Message raw/copy polish** — 45 min. Toggle raw/pretty, copy-friendly headers, width-safe rendering.
-- [ ] **Account sessions/devices** — 2–3 h. `:sessions` lists active SSH sessions and recent key usage; revoke/refresh semantics where possible; tests.
+- [x] **Account sessions/devices** — 2–3 h. `:sessions` lists active SSH sessions and recent key usage; revoke/refresh semantics where possible; tests.
 - [ ] **Activity filters/search** — 1 h. Filter `:activity` by event type/date/query; tests.
 - [ ] **Terminal notifications** — 1 h. Bell/title unread counts for mail/mentions; opt-out setting in `:settings`.
 - [ ] **OSC 8 hyperlinks** — 45 min. Clickable links in preview/chat where terminal supports OSC 8; fallback underline; tests for escaping.
