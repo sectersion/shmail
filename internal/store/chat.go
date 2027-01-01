@@ -15,6 +15,11 @@ import (
 
 // Chat membership ranks mirror IRC channel prefixes.
 const (
+	ChatMessagesPerMinute = 20
+	ChatDuplicateWindow   = 15 * time.Second
+)
+
+const (
 	ChatRankNone    = 0
 	ChatRankVoice   = 1
 	ChatRankHalfop  = 2
@@ -33,6 +38,8 @@ var (
 	ErrChatPrivileges      = errors.New("chat: insufficient privileges")
 	ErrChatUserNotFound    = errors.New("chat: user not found")
 	ErrChatMessageNotFound = errors.New("chat: message not found")
+	ErrChatRateLimited     = errors.New("chat: rate limited")
+	ErrChatDuplicate       = errors.New("chat: duplicate message")
 )
 
 // ChatChannel is a channel row plus per-viewer stats for the channel list.
@@ -818,6 +825,9 @@ func (s *Store) PostChatMessage(userID int64, rawName, kind, body string, now ti
 	}
 	if ch.Moderated && rank < ChatRankVoice {
 		return ChatMessage{}, ErrChatModerated
+	}
+	if err := checkChatPostLimits(tx, userID, ch.ID, body, now); err != nil {
+		return ChatMessage{}, err
 	}
 	username, err := chatUsername(tx, userID)
 	if err != nil {
@@ -1658,4 +1668,37 @@ func (s *Store) ChatMessageAudit(messageID int64) ([]ChatAuditEntry, error) {
 		return nil, fmt.Errorf("iterate chat audit: %w", err)
 	}
 	return out, nil
+}
+
+func checkChatPostLimits(tx *sql.Tx, userID, channelID int64, body string, now time.Time) error {
+	var count int
+	if err := tx.QueryRow(
+		`SELECT COUNT(*) FROM chat_messages WHERE user_id = ? AND kind <> 'system' AND created_at >= ?`,
+		userID, now.Add(-time.Minute).Unix(),
+	).Scan(&count); err != nil {
+		return fmt.Errorf("count recent chat messages: %w", err)
+	}
+	if count >= ChatMessagesPerMinute {
+		return ErrChatRateLimited
+	}
+	var (
+		lastBody string
+		lastAt   int64
+	)
+	err := tx.QueryRow(
+		`SELECT body, created_at FROM chat_messages
+		 WHERE channel_id = ? AND user_id = ? AND kind <> 'system'
+		 ORDER BY id DESC LIMIT 1`,
+		channelID, userID,
+	).Scan(&lastBody, &lastAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check last chat message: %w", err)
+	}
+	if lastBody == body && lastAt <= now.Unix() && lastAt+int64(ChatDuplicateWindow/time.Second) > now.Unix() {
+		return ErrChatDuplicate
+	}
+	return nil
 }

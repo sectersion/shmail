@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -527,5 +528,35 @@ func TestChatMessageEditDeleteAuditAndPermissions(t *testing.T) {
 	}
 	if _, err := s.EditChatMessage(maya, dm.ID, "changed by author", now.Add(11*time.Second)); err != nil {
 		t.Fatalf("author DM edit: %v", err)
+	}
+}
+
+func TestChatRateLimitAndDuplicateSuppression(t *testing.T) {
+	s := openTestStore(t)
+	now := time.Unix(1700000000, 0).UTC()
+	oliver := insertUser(t, s.DB(), "oliver", true)
+	if _, err := s.JoinChatChannel(oliver, "#general", "", now); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	for i := 0; i < ChatMessagesPerMinute; i++ {
+		if _, err := s.PostChatMessage(oliver, "#general", "msg", fmt.Sprintf("message %d", i), now); err != nil {
+			t.Fatalf("post %d: %v", i, err)
+		}
+	}
+	if _, err := s.PostChatMessage(oliver, "#general", "msg", "one too many", now); !errors.Is(err, ErrChatRateLimited) {
+		t.Fatalf("rate limit err = %v, want ErrChatRateLimited", err)
+	}
+	later := now.Add(time.Minute + time.Second)
+	if _, err := s.PostChatMessage(oliver, "#general", "msg", "after cooling down", later); err != nil {
+		t.Fatalf("post after minute: %v", err)
+	}
+	if _, err := s.PostChatMessage(oliver, "#general", "msg", "after cooling down", later.Add(time.Second)); !errors.Is(err, ErrChatDuplicate) {
+		t.Fatalf("duplicate err = %v, want ErrChatDuplicate", err)
+	}
+	if _, err := s.PostChatMessage(oliver, "#general", "msg", "something different", later.Add(2*time.Second)); err != nil {
+		t.Fatalf("different message: %v", err)
+	}
+	if _, err := s.PostChatMessage(oliver, "#general", "msg", "something different", later.Add(2*time.Second+ChatDuplicateWindow)); err != nil {
+		t.Fatalf("same message after window: %v", err)
 	}
 }

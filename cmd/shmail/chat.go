@@ -323,6 +323,10 @@ func chatFriendlyErr(err error) error {
 		return errors.New("that user isn't registered")
 	case errors.Is(err, store.ErrChatMessageNotFound):
 		return errors.New("message not found")
+	case errors.Is(err, store.ErrChatRateLimited):
+		return errors.New("slow down — too many chat messages in a minute")
+	case errors.Is(err, store.ErrChatDuplicate):
+		return errors.New("duplicate message suppressed — wait a moment or say something new")
 	default:
 		return err
 	}
