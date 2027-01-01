@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sectersion/shmail/internal/mail"
 )
@@ -22,6 +23,7 @@ type Thread struct {
 	UnreadCount   int
 	LastMessageAt time.Time
 	IsSpam        bool
+	MatchSnippet  string
 }
 
 // Message is one stored email row. BodyText is always sanitized before it is
@@ -150,6 +152,7 @@ func (s *Store) SearchThreads(userID int64, query string) ([]Thread, error) {
 	where := "WHERE user_id = ?"
 	args := []any{userID}
 	hasSpamFilter := false
+	var ftsTerms []string
 	for _, term := range terms {
 		if term.Field == "is" && (term.Value == "spam" || term.Value == "notspam" || term.Value == "ham") {
 			hasSpamFilter = true
@@ -207,34 +210,90 @@ func (s *Store) SearchThreads(userID int64, query string) ([]Thread, error) {
 			))`
 			args = append(args, like, like)
 		default:
-			like := searchLike(term.Value)
-			where += ` AND (
-				LOWER(subject) LIKE ? ESCAPE '\' OR
-				LOWER(participants) LIKE ? ESCAPE '\' OR
-				EXISTS (
-					SELECT 1 FROM messages m WHERE m.thread_id = threads.id AND (
-						LOWER(m.from_name) LIKE ? ESCAPE '\' OR
-						LOWER(m.from_addr) LIKE ? ESCAPE '\' OR
-						LOWER(m.to_addrs) LIKE ? ESCAPE '\' OR
-						LOWER(m.cc_addrs) LIKE ? ESCAPE '\' OR
-						LOWER(m.bcc_addrs) LIKE ? ESCAPE '\' OR
-						LOWER(m.subject) LIKE ? ESCAPE '\' OR
-						LOWER(m.body_text) LIKE ? ESCAPE '\'
+			if hasSearchWord(term.Value) {
+				where += ` AND (
+					LOWER(subject) LIKE ? ESCAPE '\' OR
+					LOWER(participants) LIKE ? ESCAPE '\' OR
+					EXISTS (
+						SELECT 1 FROM messages m
+						WHERE m.thread_id = threads.id
+						  AND m.id IN (SELECT rowid FROM message_fts WHERE message_fts MATCH ?)
 					)
-				)
-			)`
-			args = append(args, like, like, like, like, like, like, like, like, like)
+				)`
+				like := searchLike(term.Value)
+				phrase := ftsPhrase(term.Value)
+				args = append(args, like, like, phrase)
+				ftsTerms = append(ftsTerms, phrase)
+			} else {
+				like := searchLike(term.Value)
+				where += ` AND (
+					LOWER(subject) LIKE ? ESCAPE '\' OR
+					LOWER(participants) LIKE ? ESCAPE '\' OR
+					EXISTS (
+						SELECT 1 FROM messages m WHERE m.thread_id = threads.id AND (
+							LOWER(m.from_name) LIKE ? ESCAPE '\' OR
+							LOWER(m.from_addr) LIKE ? ESCAPE '\' OR
+							LOWER(m.to_addrs) LIKE ? ESCAPE '\' OR
+							LOWER(m.cc_addrs) LIKE ? ESCAPE '\' OR
+							LOWER(m.bcc_addrs) LIKE ? ESCAPE '\' OR
+							LOWER(m.subject) LIKE ? ESCAPE '\' OR
+							LOWER(m.body_text) LIKE ? ESCAPE '\'
+						)
+					)
+				)`
+				args = append(args, like, like, like, like, like, like, like, like, like)
+			}
 		}
 	}
 	out, err := listThreads(s.db, where+` ORDER BY last_message_at DESC, id DESC`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("search threads: %w", err)
 	}
+	if len(ftsTerms) > 0 {
+		for i := range out {
+			snippet, err := s.threadMatchSnippet(out[i].ID, ftsTerms[0])
+			if err != nil {
+				return nil, err
+			}
+			out[i].MatchSnippet = snippet
+		}
+	}
 	return out, nil
+}
+
+func (s *Store) threadMatchSnippet(threadID int64, match string) (string, error) {
+	var snippet string
+	err := s.db.QueryRow(
+		`SELECT snippet(message_fts, -1, '', '', '…', 16)
+		 FROM message_fts JOIN messages m ON m.id = message_fts.rowid
+		 WHERE m.thread_id = ? AND message_fts MATCH ?
+		 ORDER BY bm25(message_fts) LIMIT 1`,
+		threadID, match,
+	).Scan(&snippet)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("search snippet: %w", err)
+	}
+	return strings.Join(strings.Fields(snippet), " "), nil
 }
 
 func searchLike(s string) string {
 	return "%" + escapeLike(strings.ToLower(strings.TrimSpace(s))) + "%"
+}
+
+func hasSearchWord(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func ftsPhrase(s string) string {
+	return `"` + strings.ReplaceAll(strings.TrimSpace(s), `"`, `""`) + `"`
 }
 
 func escapeLike(s string) string {

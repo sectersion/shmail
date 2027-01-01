@@ -43,15 +43,16 @@ type Message struct {
 
 // Thread is a conversation. Sent threads have To set; incoming threads do not.
 type Thread struct {
-	ID        string
-	FromName  string
-	FromEmail string
-	To        string
-	Subject   string
-	Time      string
-	Unread    bool
-	IsSpam    bool
-	Messages  []Message
+	ID           string
+	FromName     string
+	FromEmail    string
+	To           string
+	Subject      string
+	Time         string
+	Unread       bool
+	IsSpam       bool
+	MatchSnippet string
+	Messages     []Message
 }
 
 // IsSent reports whether this thread is outgoing (shown with "to:").

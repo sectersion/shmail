@@ -65,11 +65,12 @@ func (b inboxBackend) LoadThreads(query string) ([]tui.Thread, error) {
 			continue
 		}
 		ut := tui.Thread{
-			ID:      strconv.FormatInt(th.ID, 10),
-			Subject: th.Subject,
-			Time:    tui.FormatListTimeIn(th.LastMessageAt, now, loc),
-			Unread:  th.UnreadCount > 0,
-			IsSpam:  th.IsSpam,
+			ID:           strconv.FormatInt(th.ID, 10),
+			Subject:      th.Subject,
+			Time:         tui.FormatListTimeIn(th.LastMessageAt, now, loc),
+			Unread:       th.UnreadCount > 0,
+			IsSpam:       th.IsSpam,
+			MatchSnippet: mail.Snippet(th.MatchSnippet, 92),
 		}
 		sent := true
 		for _, m := range smsgs {

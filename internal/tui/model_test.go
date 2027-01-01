@@ -468,6 +468,25 @@ func TestPreviewStylesLinks(t *testing.T) {
 	}
 }
 
+func TestSearchResultUsesMatchSnippet(t *testing.T) {
+	m := newTestLab(120, 34)
+	m.query = "needle"
+	th := Thread{
+		ID: "1", FromName: "Maya", FromEmail: "maya@chen.dev", Subject: "search",
+		Time: "now", MatchSnippet: "…found the needle here…",
+		Messages: []Message{{Body: "latest unrelated message"}},
+	}
+	line1, line2 := m.threadLines(th, false, 80)
+	if strings.Contains(ansi.Strip(line2), "latest unrelated") || !strings.Contains(ansi.Strip(line2), "needle") {
+		t.Fatalf("search row = %q / %q", ansi.Strip(line1), ansi.Strip(line2))
+	}
+	m.query = ""
+	_, line2 = m.threadLines(th, false, 80)
+	if !strings.Contains(ansi.Strip(line2), "latest unrelated") {
+		t.Fatalf("normal row = %q", ansi.Strip(line2))
+	}
+}
+
 func TestPreviewCollapsesQuotedText(t *testing.T) {
 	m := newTestLab(120, 34)
 	content := ansi.Strip(m.previewContent(m.threads[0], 60))

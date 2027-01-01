@@ -54,6 +54,7 @@ design/                 # local mockups — gitignored
 - **Go:** `gofmt`, `go vet ./...`, small focused packages, wrap errors with context (`fmt.Errorf("...: %w", err)`), structured logs with `log/slog`.
 - **Config:** env vars only (`SHMAIL_DOMAIN`, `SHMAIL_OWNER`, `SHMAIL_DB`, `SHMAIL_SSH_ADDR`, `SHMAIL_HTTP_ADDR`, `SHMAIL_DAILY_SEND_BUDGET`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`, `SHMAIL_SEED_DEMO`). Keep `.env.example` updated; never commit secrets or `.env`.
 - **TUI:** keep all lipgloss colors in one styles file with dark/light adaptive values, using the palette in [docs/plan.md](docs/plan.md) § TUI. Share one `key.Binding` map between handlers and `bubbles/help`.
+- **Search:** SQLite FTS5 external-content index (`message_fts`) over message bodies, subjects, and addresses, kept in sync by triggers; free-text terms use FTS5 while structured operators use indexed thread/message filters. Matching snippets appear in search results.
 - **Tests:** `go test ./...`. Table tests for threading, address validation, sanitizer, invite single-use/15-minute expiry/owner-only minting, and webhook signature verification against a fixture. Store tests run against a temp SQLite DB.
 - **Commits:** small and focused, one per meaningful step or milestone, imperative mood.
 

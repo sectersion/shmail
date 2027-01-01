@@ -122,7 +122,7 @@ padding needed.
 - **Key management**: [x] fingerprints, added/last-used, rename, remove (never the last key), clear errors for malformed pasted keys.
 - **Pasteable invite codes**: [x] clipboard paste (bracketed paste / `Ctrl+V` / right-click) into the invite field, normalized to `SH-XXXX-XXXX`.
 - **Send queue**: optimistic pending → sent → failed with `:retry`.
-- **Search operators**: `from:`, `subject:`, `is:unread`, match count.
+- **Search operators**: [x] `from:`, `to:`, `subject:`, `is:unread`, `before:`, `after:`, match count, and SQLite FTS5 full-text indexing with matching snippets.
 - **Reading pane**: [x] long-thread jump (`[`/`]` move between messages), [x] quote collapsing (`z` toggles quoted blocks), [x] link detection (underlined URLs in bodies and quotes).
 - **Resilience tests**: fake Resend server (`httptest`), fixture-based Svix verify, rate-limit and invite-expiry tables.
 - **CI + release**: Actions for build/vet/test/gofmt, release binary artifact.

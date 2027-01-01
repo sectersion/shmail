@@ -1054,7 +1054,11 @@ func (m Model) threadLines(t Thread, selected bool, width int) (string, string) 
 	if selected {
 		snippetStyle = st.Dim
 	}
-	snippet := snippetStyle.Render(" — " + t.Snippet())
+	snippetText := t.Snippet()
+	if m.query != "" && t.MatchSnippet != "" {
+		snippetText = t.MatchSnippet
+	}
+	snippet := snippetStyle.Render(" — " + snippetText)
 	line2 := ansi.Truncate("  "+subj+snippet, width, "…")
 	if w := ansi.StringWidth(line2); w < width {
 		line2 += strings.Repeat(" ", width-w)
