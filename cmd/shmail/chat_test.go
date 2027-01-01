@@ -137,3 +137,33 @@ func TestChatBackendSearch(t *testing.T) {
 	}
 	_ = st
 }
+
+func TestChatBackendDirectoryWhoAndWhois(t *testing.T) {
+	_, st, b := newOutboundBackend(t, nil, "")
+	if _, err := b.ChatChannels(); err != nil {
+		t.Fatalf("ChatChannels: %v", err)
+	}
+	arjun, err := st.CreateUser("arjun", false, time.Now())
+	if err != nil {
+		t.Fatalf("CreateUser arjun: %v", err)
+	}
+	arjunBackend := inboxBackend{st: st, user: arjun, cfg: b.cfg}
+	if _, err := arjunBackend.ChatJoin("#general", ""); err != nil {
+		t.Fatalf("arjun join: %v", err)
+	}
+	dir, err := b.ChatDirectory()
+	if err != nil || len(dir) != 1 || dir[0].Name != "#general" || dir[0].MemberCount != 2 {
+		t.Fatalf("ChatDirectory = %+v, %v", dir, err)
+	}
+	who, err := b.ChatWho("#general")
+	if err != nil || len(who) != 2 {
+		t.Fatalf("ChatWho = %+v, %v", who, err)
+	}
+	info, err := b.ChatWhois("arjun")
+	if err != nil || info.Username != "arjun" || len(info.Channels) != 1 || info.Channels[0] != "#general" {
+		t.Fatalf("ChatWhois = %+v, %v", info, err)
+	}
+	if _, err := b.ChatWhois("nobody"); err == nil || !strings.Contains(err.Error(), "isn't registered") {
+		t.Fatalf("unknown whois err = %v", err)
+	}
+}

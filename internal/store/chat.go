@@ -104,6 +104,7 @@ type ChatChannelState struct {
 	Members  []ChatMember
 	Messages []ChatMessage
 	Bans     []string
+	Invites  []string
 }
 
 // ChatRankPrefix returns the IRC-style prefix for a rank.
@@ -599,6 +600,25 @@ func (s *Store) ChatChannelState(userID int64, rawName string) (ChatChannelState
 	}
 	if err := banRows.Err(); err != nil {
 		return ChatChannelState{}, fmt.Errorf("iterate chat bans: %w", err)
+	}
+	_ = banRows.Close()
+	inviteRows, err := s.db.Query(
+		`SELECT u.username FROM chat_invites i JOIN users u ON u.id = i.user_id WHERE i.channel_id = ? ORDER BY u.username`,
+		ch.ID,
+	)
+	if err != nil {
+		return ChatChannelState{}, fmt.Errorf("list chat invites: %w", err)
+	}
+	defer inviteRows.Close()
+	for inviteRows.Next() {
+		var username string
+		if err := inviteRows.Scan(&username); err != nil {
+			return ChatChannelState{}, fmt.Errorf("scan chat invite: %w", err)
+		}
+		state.Invites = append(state.Invites, username)
+	}
+	if err := inviteRows.Err(); err != nil {
+		return ChatChannelState{}, fmt.Errorf("iterate chat invites: %w", err)
 	}
 	return state, nil
 }
@@ -1108,4 +1128,124 @@ func chatFTSQuery(query string) string {
 		parts = append(parts, ftsPhrase(field))
 	}
 	return strings.Join(parts, " ")
+}
+
+// ChatDirectoryEntry is one channel in the public directory.
+type ChatDirectoryEntry struct {
+	Name        string
+	Topic       string
+	Modes       string
+	MemberCount int
+	InviteOnly  bool
+}
+
+// ListChatDirectory returns every channel with member count and modes.
+func (s *Store) ListChatDirectory() ([]ChatDirectoryEntry, error) {
+	rows, err := s.db.Query(
+		`SELECT c.name, c.topic, c.moderated, c.topic_lock, c.no_external, c.invite_only, c.channel_key,
+		        (SELECT COUNT(*) FROM chat_members m WHERE m.channel_id = c.id)
+		 FROM chat_channels c ORDER BY c.name`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list chat directory: %w", err)
+	}
+	defer rows.Close()
+	var out []ChatDirectoryEntry
+	for rows.Next() {
+		var (
+			e                           ChatDirectoryEntry
+			moderated, topicLock, noExt int
+			inviteOnly                  int
+			key                         string
+		)
+		if err := rows.Scan(&e.Name, &e.Topic, &moderated, &topicLock, &noExt, &inviteOnly, &key, &e.MemberCount); err != nil {
+			return nil, fmt.Errorf("scan chat directory: %w", err)
+		}
+		ch := ChatChannel{
+			Moderated:  moderated != 0,
+			TopicLock:  topicLock != 0,
+			NoExternal: noExt != 0,
+			InviteOnly: inviteOnly != 0,
+			Key:        key,
+		}
+		e.Modes = ch.ModeString()
+		e.InviteOnly = ch.InviteOnly
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate chat directory: %w", err)
+	}
+	return out, nil
+}
+
+// ChatChannelMembers returns a channel's members without requiring the caller
+// to be a member (used by /who and the directory).
+func (s *Store) ChatChannelMembers(rawName string) ([]ChatMember, error) {
+	name, err := NormalizeChatChannelName(rawName)
+	if err != nil {
+		return nil, err
+	}
+	ch, err := chatChannelByName(s.db, name)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(
+		`SELECT m.user_id, u.username, m.rank, m.joined_at
+		 FROM chat_members m JOIN users u ON u.id = m.user_id
+		 WHERE m.channel_id = ? ORDER BY m.rank DESC, u.username`,
+		ch.ID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list chat members: %w", err)
+	}
+	defer rows.Close()
+	var out []ChatMember
+	for rows.Next() {
+		var (
+			m      ChatMember
+			joined int64
+		)
+		if err := rows.Scan(&m.UserID, &m.Username, &m.Rank, &joined); err != nil {
+			return nil, fmt.Errorf("scan chat member: %w", err)
+		}
+		m.JoinedAt = fromUnix(joined)
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate chat members: %w", err)
+	}
+	return out, nil
+}
+
+// SharedChatChannels returns the channels both viewerID and targetUsername
+// belong to, sorted by name.
+func (s *Store) SharedChatChannels(viewerID int64, targetUsername string) ([]string, error) {
+	_, username, err := chatUserByName(s.db, targetUsername)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(
+		`SELECT c.name FROM chat_channels c
+		 JOIN chat_members a ON a.channel_id = c.id AND a.user_id = ?
+		 JOIN chat_members b ON b.channel_id = c.id
+		 JOIN users u ON u.id = b.user_id
+		 WHERE u.username = ? ORDER BY c.name`,
+		viewerID, username,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("shared chat channels: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("scan shared chat channel: %w", err)
+		}
+		out = append(out, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate shared chat channels: %w", err)
+	}
+	return out, nil
 }

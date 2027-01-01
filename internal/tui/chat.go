@@ -52,6 +52,24 @@ type ChatMessage struct {
 	CreatedAt time.Time
 }
 
+// ChatDirectoryEntry is one channel in the public channel directory.
+type ChatDirectoryEntry struct {
+	Name        string
+	Topic       string
+	Modes       string
+	MemberCount int
+	InviteOnly  bool
+}
+
+// ChatUserInfo is a user's presence and shared channels for /whois.
+type ChatUserInfo struct {
+	Username string
+	Online   bool
+	Idle     bool
+	Away     string
+	Channels []string
+}
+
 // ChatSearchHit is one matching chat message with a context snippet.
 type ChatSearchHit struct {
 	ID        int64
@@ -69,6 +87,7 @@ type ChatState struct {
 	Members  []ChatMember
 	Messages []ChatMessage
 	Bans     []string
+	Invites  []string
 }
 
 // ChatBackend is the self-contained IRC-style chat service behind the TUI.
@@ -84,21 +103,27 @@ type ChatBackend interface {
 	ChatKick(name, target, reason string) error
 	ChatInvite(name, target string) error
 	ChatSearch(query string) ([]ChatSearchHit, error)
+	ChatDirectory() ([]ChatDirectoryEntry, error)
+	ChatWho(channel string) ([]ChatMember, error)
+	ChatWhois(username string) (ChatUserInfo, error)
 }
 
 type chatState struct {
-	channels     []ChatChannel
-	active       string
-	state        ChatState
-	input        textinput.Model
-	viewport     viewport.Model
-	seq          int
-	follow       bool
-	err          string
-	mentionTotal int
-	mentionInit  bool
-	searchQuery  string
-	searchHits   []ChatSearchHit
+	channels      []ChatChannel
+	active        string
+	state         ChatState
+	input         textinput.Model
+	viewport      viewport.Model
+	seq           int
+	follow        bool
+	err           string
+	mentionTotal  int
+	mentionInit   bool
+	searchQuery   string
+	searchHits    []ChatSearchHit
+	directory     []ChatDirectoryEntry
+	directoryView bool
+	infoOpen      bool
 }
 
 type chatChannelsMsg struct {
@@ -135,6 +160,23 @@ type chatSearchMsg struct {
 	query string
 	hits  []ChatSearchHit
 	err   error
+}
+
+type chatDirectoryMsg struct {
+	entries []ChatDirectoryEntry
+	err     error
+}
+
+type chatWhoMsg struct {
+	channel string
+	members []ChatMember
+	err     error
+}
+
+type chatWhoisMsg struct {
+	username string
+	info     ChatUserInfo
+	err      error
 }
 
 func newChatState(st Styles) chatState {
@@ -189,6 +231,11 @@ func (m *Model) closeChat() tea.Cmd {
 	m.chat.seq++
 	m.chat.input.Blur()
 	m.chat.err = ""
+	m.chat.infoOpen = false
+	m.chat.searchQuery = ""
+	m.chat.searchHits = nil
+	m.chat.directoryView = false
+	m.chat.directory = nil
 	m.chatSetActive("")
 	m.refreshPreview()
 	return nil
@@ -233,6 +280,39 @@ func (m Model) chatSearchCmd(query string) tea.Cmd {
 		}
 		hits, err := backend.ChatSearch(query)
 		return chatSearchMsg{query: query, hits: hits, err: err}
+	}
+}
+
+func (m Model) chatDirectoryCmd() tea.Cmd {
+	backend := m.chatBackend
+	return func() tea.Msg {
+		if backend == nil {
+			return chatDirectoryMsg{err: errors.New("chat is unavailable")}
+		}
+		entries, err := backend.ChatDirectory()
+		return chatDirectoryMsg{entries: entries, err: err}
+	}
+}
+
+func (m Model) chatWhoCmd(channel string) tea.Cmd {
+	backend := m.chatBackend
+	return func() tea.Msg {
+		if backend == nil {
+			return chatWhoMsg{channel: channel, err: errors.New("chat is unavailable")}
+		}
+		members, err := backend.ChatWho(channel)
+		return chatWhoMsg{channel: channel, members: members, err: err}
+	}
+}
+
+func (m Model) chatWhoisCmd(username string) tea.Cmd {
+	backend := m.chatBackend
+	return func() tea.Msg {
+		if backend == nil {
+			return chatWhoisMsg{username: username, err: errors.New("chat is unavailable")}
+		}
+		info, err := backend.ChatWhois(username)
+		return chatWhoisMsg{username: username, info: info, err: err}
 	}
 }
 
@@ -350,6 +430,83 @@ func (m Model) finishChatSearch(msg chatSearchMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) finishChatDirectory(msg chatDirectoryMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.chat.err = msg.err.Error()
+		return m, nil
+	}
+	m.chat.err = ""
+	m.chat.directory = msg.entries
+	m.chat.directoryView = true
+	m.chat.searchQuery = ""
+	m.chat.follow = false
+	m.refreshChatViewport()
+	m.chat.viewport.GotoTop()
+	return m, nil
+}
+
+func (m Model) finishChatWho(msg chatWhoMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.chat.err = msg.err.Error()
+		return m, nil
+	}
+	m.chat.err = ""
+	m.chat.searchQuery = ""
+	m.chat.directoryView = false
+	m.chat.directory = nil
+	var names []string
+	for _, mem := range msg.members {
+		names = append(names, chatMemberLabel(mem))
+	}
+	if len(names) == 0 {
+		names = []string{"(no members)"}
+	}
+	m.chatNotice(msg.channel + ": " + strings.Join(names, " "))
+	return m, nil
+}
+
+func (m Model) finishChatWhois(msg chatWhoisMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.chat.err = msg.err.Error()
+		return m, nil
+	}
+	m.chat.err = ""
+	m.chat.searchQuery = ""
+	m.chat.directoryView = false
+	m.chat.directory = nil
+	status := "offline"
+	switch {
+	case msg.info.Online && msg.info.Idle:
+		status = "idle"
+	case msg.info.Online:
+		status = "online"
+	}
+	line := msg.info.Username + " — " + status
+	if msg.info.Away != "" {
+		line += " · away: " + msg.info.Away
+	}
+	if len(msg.info.Channels) > 0 {
+		line += " · channels: " + strings.Join(msg.info.Channels, ", ")
+	}
+	m.chatNotice(line)
+	return m, nil
+}
+
+func chatMemberLabel(mem ChatMember) string {
+	label := chatRankPrefix(mem.Rank) + mem.Username
+	switch {
+	case mem.Online && mem.Idle:
+		label += " (idle)"
+	case mem.Online && mem.Away != "":
+		label += " (away)"
+	case mem.Online:
+		label += " (online)"
+	case mem.Away != "":
+		label += " (away)"
+	}
+	return label
+}
+
 func (m Model) finishChatJoined(msg chatJoinedMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		m.chat.err = msg.err.Error()
@@ -404,11 +561,26 @@ func (m Model) handleChatKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if k == "ctrl+c" {
 		return m.quitSession()
 	}
+	if m.chat.infoOpen {
+		switch k {
+		case "esc", "q", "enter", "?":
+			m.chat.infoOpen = false
+		}
+		return m, nil
+	}
 	switch k {
 	case "esc":
 		if m.chat.searchQuery != "" {
 			m.chat.searchQuery = ""
 			m.chat.searchHits = nil
+			m.chat.err = ""
+			m.chat.follow = true
+			m.refreshChatViewport()
+			return m, nil
+		}
+		if m.chat.directoryView {
+			m.chat.directoryView = false
+			m.chat.directory = nil
 			m.chat.err = ""
 			m.chat.follow = true
 			m.refreshChatViewport()
@@ -477,7 +649,7 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 		return m, m.closeChat()
 	}
 	if cmd == "/help" {
-		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /search <query> · /quit")
+		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /who [#channel] · /whois <nick> · /info · /search <query> · /quit")
 		return m, nil
 	}
 	if cmd == "/search" {
@@ -507,16 +679,25 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 		return m, m.chatJoinCmd(fields[1], key)
 	}
 	if cmd == "/list" {
-		if len(m.chat.channels) == 0 {
-			m.chatNotice("no channels joined — use /join #general")
+		return m, m.chatDirectoryCmd()
+	}
+	if cmd == "/who" {
+		channel := m.chat.active
+		if len(fields) > 1 {
+			channel = fields[1]
+		}
+		if channel == "" {
+			m.chat.err = "usage: /who [#channel]"
 			return m, nil
 		}
-		var names []string
-		for _, ch := range m.chat.channels {
-			names = append(names, ch.Name)
+		return m, m.chatWhoCmd(channel)
+	}
+	if cmd == "/whois" {
+		if len(fields) < 2 {
+			m.chat.err = "usage: /whois <nick>"
+			return m, nil
 		}
-		m.chatNotice("channels: " + strings.Join(names, " "))
-		return m, nil
+		return m, m.chatWhoisCmd(fields[1])
 	}
 	if m.chat.active == "" {
 		m.chat.err = "join a channel first — /join #general"
@@ -525,21 +706,13 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 	switch cmd {
 	case "/part":
 		return m, m.chatPartCmd(m.chat.active)
+	case "/info", "/members":
+		m.chat.infoOpen = true
+		return m, m.chatStateCmd(m.chat.active)
 	case "/names":
 		var names []string
 		for _, mem := range m.chat.state.Members {
-			label := chatRankPrefix(mem.Rank) + mem.Username
-			switch {
-			case mem.Online && mem.Idle:
-				label += " (idle)"
-			case mem.Online && mem.Away != "":
-				label += " (away)"
-			case mem.Online:
-				label += " (online)"
-			case mem.Away != "":
-				label += " (away)"
-			}
-			names = append(names, label)
+			names = append(names, chatMemberLabel(mem))
 		}
 		if len(names) == 0 {
 			names = []string{"(no members)"}
@@ -687,6 +860,9 @@ func (m Model) chatMessagesView(width int) string {
 	if m.chat.searchQuery != "" {
 		return m.chatSearchView(width)
 	}
+	if m.chat.directoryView {
+		return m.chatDirectoryView(width)
+	}
 	if len(m.chat.state.Messages) == 0 {
 		if m.chat.active == "" {
 			return st.Dim.Render("Join a channel with /join #general")
@@ -711,6 +887,36 @@ func (m Model) chatMessagesView(width int) string {
 			lines = append(lines, lipgloss.NewStyle().Width(width).Render(line))
 		}
 	}
+	return strings.Join(lines, "\n")
+}
+
+func (m Model) chatDirectoryView(width int) string {
+	st := m.styles
+	joined := make(map[string]bool, len(m.chat.channels))
+	for _, ch := range m.chat.channels {
+		joined[ch.Name] = true
+	}
+	lines := []string{st.Faint.Width(width).Render(fmt.Sprintf("channel directory · %d channels", len(m.chat.directory)))}
+	if len(m.chat.directory) == 0 {
+		lines = append(lines, st.Dim.Render("No channels yet — /join #general to start one."))
+		return strings.Join(lines, "\n")
+	}
+	for _, entry := range m.chat.directory {
+		name := entry.Name
+		if joined[name] {
+			name += "*"
+		}
+		meta := fmt.Sprintf("%d member%s", entry.MemberCount, plural(entry.MemberCount))
+		if entry.Modes != "" {
+			meta = entry.Modes + " · " + meta
+		}
+		line := st.IndigoText.Render(name) + " " + st.Dim.Render(meta)
+		if topic := strings.TrimSpace(entry.Topic); topic != "" {
+			line += "  " + st.PreviewBody.Render(topic)
+		}
+		lines = append(lines, lipgloss.NewStyle().Width(width).Render(line))
+	}
+	lines = append(lines, st.Faint.Render("* joined · type /join #channel · esc close"))
 	return strings.Join(lines, "\n")
 }
 
@@ -870,6 +1076,52 @@ func (m Model) chatPaneView(width, height int) string {
 	return strings.Join(lines, "\n")
 }
 
+func (m Model) chatInfoModalView() string {
+	st := m.styles
+	w := 68
+	if m.width-6 < w {
+		w = m.width - 6
+	}
+	if w < 30 {
+		w = 30
+	}
+	inner := w - 6
+	var b strings.Builder
+	ch := m.chat.state.Channel
+	b.WriteString(st.ModalTitle.Render(ch.Name))
+	if topic := strings.TrimSpace(ch.Topic); topic != "" {
+		b.WriteString("  " + st.Dim.Render("· "+ansi.Truncate(topic, max(12, inner-24), "…")))
+	}
+	b.WriteString("\n\n")
+	modes := ch.Modes
+	if modes == "" {
+		modes = "(none)"
+	}
+	b.WriteString(st.FieldLabelOn.Render("Modes") + "  " + st.PreviewBody.Render(modes) + "\n")
+	b.WriteString(st.FieldLabelOn.Render("Members") + "\n")
+	if len(m.chat.state.Members) == 0 {
+		b.WriteString("  " + st.Dim.Render("(none)") + "\n")
+	}
+	for _, mem := range m.chat.state.Members {
+		b.WriteString("  " + st.PreviewBody.Render(chatMemberLabel(mem)) + "\n")
+	}
+	b.WriteString(st.FieldLabelOn.Render("Bans") + "\n")
+	if len(m.chat.state.Bans) == 0 {
+		b.WriteString("  " + st.Dim.Render("(none)") + "\n")
+	} else {
+		b.WriteString("  " + st.PreviewBody.Render(strings.Join(m.chat.state.Bans, ", ")) + "\n")
+	}
+	b.WriteString(st.FieldLabelOn.Render("Invites") + "\n")
+	if len(m.chat.state.Invites) == 0 {
+		b.WriteString("  " + st.Dim.Render("(none)") + "\n")
+	} else {
+		b.WriteString("  " + st.PreviewBody.Render(strings.Join(m.chat.state.Invites, ", ")) + "\n")
+	}
+	b.WriteString("\n")
+	b.WriteString(st.ModalHint.Render("esc close"))
+	return st.ModalBox.Width(w).Render(b.String())
+}
+
 func (m Model) chatBottomView() string {
 	st := m.styles
 	rule := st.Faint.Render(strings.Repeat("─", m.width))
@@ -903,6 +1155,9 @@ func (m Model) chatView() string {
 	main := m.chatMainView(m.width, mainH)
 	bottom := m.chatBottomView()
 	base := lipgloss.JoinVertical(lipgloss.Left, header, main, bottom)
+	if m.chat.infoOpen {
+		base = overlayCenter(base, m.chatInfoModalView(), m.width, m.height)
+	}
 	if m.toast != "" {
 		box := m.toastView()
 		bw := lipgloss.Width(box)

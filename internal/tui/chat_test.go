@@ -15,6 +15,9 @@ type fakeChatBackend struct {
 	calls      []string
 	err        error
 	searchHits []ChatSearchHit
+	directory  []ChatDirectoryEntry
+	whoMembers []ChatMember
+	whois      ChatUserInfo
 }
 
 func (f *fakeChatBackend) note(s string) { f.calls = append(f.calls, s) }
@@ -99,6 +102,30 @@ func (f *fakeChatBackend) ChatSearch(query string) ([]ChatSearchHit, error) {
 		return nil, f.err
 	}
 	return f.searchHits, nil
+}
+
+func (f *fakeChatBackend) ChatDirectory() ([]ChatDirectoryEntry, error) {
+	f.note("directory")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.directory, nil
+}
+
+func (f *fakeChatBackend) ChatWho(channel string) ([]ChatMember, error) {
+	f.note("who " + channel)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.whoMembers, nil
+}
+
+func (f *fakeChatBackend) ChatWhois(username string) (ChatUserInfo, error) {
+	f.note("whois " + username)
+	if f.err != nil {
+		return ChatUserInfo{}, f.err
+	}
+	return f.whois, nil
 }
 
 func newChatTestModel(t *testing.T) (Model, *fakeChatBackend) {
@@ -347,5 +374,73 @@ func TestChatSearchShowsSnippetsAndClears(t *testing.T) {
 	}
 	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "hello from chat") {
 		t.Fatalf("messages should return after clearing search:\n%s", view)
+	}
+}
+
+func TestChatDirectoryWhoWhoisAndInfoModal(t *testing.T) {
+	m, fake := newChatTestModel(t)
+	fake.directory = []ChatDirectoryEntry{
+		{Name: "#general", Topic: "shmail lounge", MemberCount: 2, Modes: "+m"},
+		{Name: "#dev", Topic: "build chat", MemberCount: 1},
+	}
+	fake.whoMembers = []ChatMember{{Username: "maya", Rank: chatRankOp, Online: true}, {Username: "arjun", Rank: chatRankNone, Online: true, Idle: true}}
+	fake.whois = ChatUserInfo{Username: "maya", Online: true, Channels: []string{"#general", "#dev"}}
+	m, cmd := press(t, m, ":", "i", "r", "c", "enter")
+	m = settleCmd(t, m, cmd)
+
+	m.chat.input.SetValue("/list")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"channel directory", "#general*", "+m", "2 members", "shmail lounge", "#dev", "build chat"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("directory view missing %q:\n%s", want, view)
+		}
+	}
+	m, _ = press(t, m, "esc")
+	if m.screen != screenChat || m.chat.directoryView {
+		t.Fatalf("esc should close directory: screen=%v dir=%v", m.screen, m.chat.directoryView)
+	}
+
+	m.chat.input.SetValue("/who #dev")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "who #dev") {
+		t.Fatalf("calls = %v", fake.calls)
+	}
+	view = ansi.Strip(m.View().Content)
+	for _, want := range []string{"#dev: @maya (online) arjun (idle)"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("who view missing %q:\n%s", want, view)
+		}
+	}
+
+	m.chat.input.SetValue("/whois maya")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	view = ansi.Strip(m.View().Content)
+	for _, want := range []string{"maya — online", "channels: #general, #dev"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("whois view missing %q:\n%s", want, view)
+		}
+	}
+
+	fake.state.Bans = []string{"bad*"}
+	fake.state.Invites = []string{"arjun"}
+	m.chat.input.SetValue("/info")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !m.chat.infoOpen {
+		t.Fatal("info modal should be open")
+	}
+	view = ansi.Strip(m.View().Content)
+	for _, want := range []string{"#general", "+m", "Members", "~oliver", "Bans", "bad*", "Invites", "arjun"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("info modal missing %q:\n%s", want, view)
+		}
+	}
+	m, _ = press(t, m, "esc")
+	if m.chat.infoOpen || m.screen != screenChat {
+		t.Fatalf("esc should close info modal: open=%v screen=%v", m.chat.infoOpen, m.screen)
 	}
 }

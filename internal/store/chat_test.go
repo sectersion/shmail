@@ -259,3 +259,70 @@ func TestChatFTSSearchTracksChangesAndMembership(t *testing.T) {
 		t.Fatalf("deleted message still searchable = %+v, %v", hits, err)
 	}
 }
+
+func TestChatDirectoryMembersInvitesAndSharedChannels(t *testing.T) {
+	s := openTestStore(t)
+	now := time.Unix(1700000000, 0).UTC()
+	oliver := insertUser(t, s.DB(), "oliver", true)
+	maya := insertUser(t, s.DB(), "maya", false)
+	arjun := insertUser(t, s.DB(), "arjun", false)
+
+	if _, err := s.JoinChatChannel(oliver, "#general", "", now); err != nil {
+		t.Fatalf("oliver join general: %v", err)
+	}
+	if _, err := s.JoinChatChannel(maya, "#general", "", now); err != nil {
+		t.Fatalf("maya join general: %v", err)
+	}
+	if _, err := s.JoinChatChannel(maya, "#dev", "", now); err != nil {
+		t.Fatalf("maya join dev: %v", err)
+	}
+	if _, err := s.JoinChatChannel(arjun, "#secret", "", now); err != nil {
+		t.Fatalf("arjun join secret: %v", err)
+	}
+	if err := s.SetChatFlag(arjun, "#secret", "i", true, now); err != nil {
+		t.Fatalf("set +i: %v", err)
+	}
+	if err := s.InviteChatUser(arjun, "#secret", "maya", now); err != nil {
+		t.Fatalf("invite maya: %v", err)
+	}
+	if err := s.SetChatBan(arjun, "#secret", "oliver", true, now); err != nil {
+		t.Fatalf("ban oliver: %v", err)
+	}
+	if err := s.SetChatTopic(oliver, "#general", "lounge", now); err != nil {
+		t.Fatalf("set topic: %v", err)
+	}
+
+	dir, err := s.ListChatDirectory()
+	if err != nil {
+		t.Fatalf("ListChatDirectory: %v", err)
+	}
+	if len(dir) != 3 {
+		t.Fatalf("directory = %+v", dir)
+	}
+	byName := map[string]ChatDirectoryEntry{}
+	for _, e := range dir {
+		byName[e.Name] = e
+	}
+	if e := byName["#general"]; e.MemberCount != 2 || e.Topic != "lounge" || e.Modes != "" {
+		t.Fatalf("general entry = %+v", e)
+	}
+	if e := byName["#secret"]; e.MemberCount != 1 || !e.InviteOnly || e.Modes != "+i" {
+		t.Fatalf("secret entry = %+v", e)
+	}
+
+	members, err := s.ChatChannelMembers("#general")
+	if err != nil || len(members) != 2 || members[0].Username != "oliver" || members[0].Rank != ChatRankFounder {
+		t.Fatalf("ChatChannelMembers = %+v, %v", members, err)
+	}
+	state, err := s.ChatChannelState(arjun, "#secret")
+	if err != nil || len(state.Invites) != 1 || state.Invites[0] != "maya" || len(state.Bans) != 1 || state.Bans[0] != "oliver" {
+		t.Fatalf("secret state = %+v, %v", state, err)
+	}
+	shared, err := s.SharedChatChannels(oliver, "maya")
+	if err != nil || len(shared) != 1 || shared[0] != "#general" {
+		t.Fatalf("SharedChatChannels = %v, %v", shared, err)
+	}
+	if _, err := s.SharedChatChannels(oliver, "nobody"); !errors.Is(err, ErrChatUserNotFound) {
+		t.Fatalf("unknown target err = %v", err)
+	}
+}

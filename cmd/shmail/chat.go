@@ -193,17 +193,11 @@ func (b inboxBackend) chatStateFromStore(state store.ChatChannelState) tui.ChatS
 			Modes:       state.Channel.ModeString(),
 			MemberCount: len(state.Members),
 		},
-		Bans: state.Bans,
+		Bans:    state.Bans,
+		Invites: state.Invites,
 	}
 	for _, m := range state.Members {
-		member := tui.ChatMember{Username: m.Username, Rank: m.Rank}
-		if b.presence != nil {
-			status := b.presence.UserStatus(m.Username)
-			member.Online = status.Sessions > 0
-			member.Idle = status.Idle
-			member.Away = status.Away
-		}
-		out.Members = append(out.Members, member)
+		out.Members = append(out.Members, b.chatMemberFromStore(m))
 	}
 	for _, msg := range state.Messages {
 		out.Messages = append(out.Messages, tui.ChatMessage{
@@ -215,6 +209,66 @@ func (b inboxBackend) chatStateFromStore(state store.ChatChannelState) tui.ChatS
 		})
 	}
 	return out
+}
+
+func (b inboxBackend) ChatDirectory() ([]tui.ChatDirectoryEntry, error) {
+	b.TouchPresence()
+	entries, err := b.st.ListChatDirectory()
+	if err != nil {
+		return nil, errors.New("couldn't load the channel directory right now — try again")
+	}
+	out := make([]tui.ChatDirectoryEntry, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, tui.ChatDirectoryEntry{
+			Name:        e.Name,
+			Topic:       e.Topic,
+			Modes:       e.Modes,
+			MemberCount: e.MemberCount,
+			InviteOnly:  e.InviteOnly,
+		})
+	}
+	return out, nil
+}
+
+func (b inboxBackend) ChatWho(channel string) ([]tui.ChatMember, error) {
+	b.TouchPresence()
+	members, err := b.st.ChatChannelMembers(channel)
+	if err != nil {
+		return nil, chatFriendlyErr(err)
+	}
+	out := make([]tui.ChatMember, 0, len(members))
+	for _, m := range members {
+		out = append(out, b.chatMemberFromStore(m))
+	}
+	return out, nil
+}
+
+func (b inboxBackend) ChatWhois(username string) (tui.ChatUserInfo, error) {
+	b.TouchPresence()
+	channels, err := b.st.SharedChatChannels(b.user.ID, username)
+	if err != nil {
+		return tui.ChatUserInfo{}, chatFriendlyErr(err)
+	}
+	name := strings.TrimSpace(username)
+	info := tui.ChatUserInfo{Username: name, Channels: channels}
+	if b.presence != nil {
+		status := b.presence.UserStatus(name)
+		info.Online = status.Sessions > 0
+		info.Idle = status.Idle
+		info.Away = status.Away
+	}
+	return info, nil
+}
+
+func (b inboxBackend) chatMemberFromStore(m store.ChatMember) tui.ChatMember {
+	member := tui.ChatMember{Username: m.Username, Rank: m.Rank}
+	if b.presence != nil {
+		status := b.presence.UserStatus(m.Username)
+		member.Online = status.Sessions > 0
+		member.Idle = status.Idle
+		member.Away = status.Away
+	}
+	return member
 }
 
 func chatFriendlyErr(err error) error {
