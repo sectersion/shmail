@@ -509,6 +509,9 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 		m.modal = modalRules
 		m.rulesLoaded = false
 		m.rulesErr = ""
+		m.rulesSel = 0
+		m.rulesAdding = false
+		m.rulesAddErr = ""
 		if m.liveInbox() {
 			return m, m.loadRulesCmd()
 		}
@@ -1033,6 +1036,108 @@ func (m Model) draftsModalView() string {
 
 // ---------- mail rules ----------
 
+type ruleRow struct {
+	addr  string
+	allow bool
+}
+
+func (m Model) rulesRows() []ruleRow {
+	rows := make([]ruleRow, 0, len(m.rulesAllowed)+len(m.rulesBlocked))
+	for _, addr := range m.rulesAllowed {
+		rows = append(rows, ruleRow{addr: addr, allow: true})
+	}
+	for _, addr := range m.rulesBlocked {
+		rows = append(rows, ruleRow{addr: addr})
+	}
+	return rows
+}
+
+func (m *Model) clampRulesSelection() {
+	n := len(m.rulesRows())
+	if n == 0 {
+		m.rulesSel = 0
+		return
+	}
+	if m.rulesSel >= n {
+		m.rulesSel = n - 1
+	}
+	if m.rulesSel < 0 {
+		m.rulesSel = 0
+	}
+}
+
+func (m Model) updateRulesKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	k := msg.String()
+	if m.rulesAdding {
+		switch k {
+		case "esc":
+			m.rulesAdding = false
+			m.rulesAddErr = ""
+			m.rulesInput.SetValue("")
+			m.rulesInput.Blur()
+			return m, nil
+		case "enter":
+			addr := strings.TrimSpace(m.rulesInput.Value())
+			if addr == "" {
+				m.rulesAddErr = "enter an email address or @domain"
+				return m, nil
+			}
+			m.rulesAdding = false
+			m.rulesAddErr = ""
+			m.rulesInput.SetValue("")
+			m.rulesInput.Blur()
+			if m.rulesAddBlock {
+				return m.blockSender(addr, true)
+			}
+			return m.allowSender(addr, true)
+		}
+		var cmd tea.Cmd
+		m.rulesInput, cmd = m.rulesInput.Update(msg)
+		return m, cmd
+	}
+	switch k {
+	case "esc", "q", "enter":
+		m.modal = modalNone
+		m.rulesAdding = false
+		m.rulesAddErr = ""
+		return m, nil
+	case "up", "k":
+		if m.rulesSel > 0 {
+			m.rulesSel--
+		}
+	case "down", "j":
+		if m.rulesSel < len(m.rulesRows())-1 {
+			m.rulesSel++
+		}
+	case "a", "b":
+		m.rulesAdding = true
+		m.rulesAddBlock = k == "b"
+		m.rulesAddErr = ""
+		m.rulesInput.SetValue("")
+		m.rulesInput.CursorEnd()
+		cmd := m.rulesInput.Focus()
+		return m, cmd
+	case "d", "delete", "backspace":
+		rows := m.rulesRows()
+		if len(rows) == 0 {
+			return m, nil
+		}
+		m.clampRulesSelection()
+		row := rows[m.rulesSel]
+		if row.allow {
+			return m.allowSender(row.addr, false)
+		}
+		return m.blockSender(row.addr, false)
+	case "r":
+		if m.liveInbox() {
+			m.rulesLoaded = false
+			m.rulesErr = ""
+			return m, m.loadRulesCmd()
+		}
+	}
+	return m, nil
+}
+
 func (m Model) rulesModalView() string {
 	st := m.styles
 	w := 68
@@ -1057,27 +1162,51 @@ func (m Model) rulesModalView() string {
 	} else if m.rulesErr != "" {
 		b.WriteString(st.ErrorText.Render(m.rulesErr))
 	} else {
-		section := func(title, empty string, items []string) {
+		m.clampRulesSelection()
+		idx := 0
+		section := func(title, empty string, items []string, allow bool) {
 			b.WriteString(st.FieldLabelOn.Render(title))
 			b.WriteString("\n")
 			if len(items) == 0 {
 				b.WriteString("  " + st.Dim.Render(empty) + "\n")
 				return
 			}
-			for i, item := range items {
-				if i >= maxRows {
+			shown := 0
+			for _, item := range items {
+				if shown >= maxRows {
 					b.WriteString("  " + st.Dim.Render(fmt.Sprintf("… and %d more", len(items)-maxRows)) + "\n")
 					break
 				}
-				b.WriteString("  " + st.IndigoText.Render(ansi.Truncate(item, inner-2, "…")) + "\n")
+				marker := "  "
+				style := st.IndigoText
+				if idx == m.rulesSel && !m.rulesAdding {
+					marker = st.FuchsiaText.Bold(true).Render("› ")
+					style = st.SubjectSel
+				}
+				b.WriteString(marker + style.Render(ansi.Truncate(item, inner-2, "…")) + "\n")
+				idx++
+				shown++
 			}
 		}
-		section("Allowlist — trusted senders skip the spam filter", "none yet — :allow <address/domain>", m.rulesAllowed)
+		section("Allowlist — trusted senders skip the spam filter", "none yet — press a to add one", m.rulesAllowed, true)
 		b.WriteString("\n")
-		section("Blocklist — mail from these senders is dropped", "none yet — :block <address/domain>", m.rulesBlocked)
+		section("Blocklist — mail from these senders is dropped", "none yet — press b to add one", m.rulesBlocked, false)
 	}
 	b.WriteString("\n")
-	b.WriteString(st.ModalHint.Render("esc close · :allow <addr/domain> · :unallow · :block · :unblock"))
+	if m.rulesAdding {
+		label := "Add allowlist entry — address or @domain"
+		if m.rulesAddBlock {
+			label = "Add blocklist entry — address or @domain"
+		}
+		b.WriteString(st.FieldLabelOn.Render(label) + "\n")
+		b.WriteString("  " + m.rulesInput.View() + "\n")
+		if m.rulesAddErr != "" {
+			b.WriteString(st.ErrorText.Render(m.rulesAddErr) + "\n")
+		}
+		b.WriteString(st.ModalHint.Render("enter save · esc cancel"))
+	} else {
+		b.WriteString(st.ModalHint.Render("↑/↓ move · a allow · b block · d remove · esc close"))
+	}
 	return st.ModalBox.Width(w).Render(b.String())
 }
 

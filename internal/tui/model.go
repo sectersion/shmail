@@ -135,6 +135,11 @@ type Model struct {
 	rulesBlocked        []string
 	rulesLoaded         bool
 	rulesErr            string
+	rulesSel            int
+	rulesAdding         bool
+	rulesAddBlock       bool
+	rulesAddErr         string
+	rulesInput          textinput.Model
 
 	sshKeys        []SSHKeyInfo
 	keysLoaded     bool
@@ -215,6 +220,7 @@ func NewLab() Model {
 		searchInput:   newSearchInput(st),
 		cmdInput:      newInput(st, "type a command…", 40),
 		keyInput:      newInput(st, "ssh-ed25519 AAAA… comment", 4096),
+		rulesInput:    newInput(st, "address or @domain", 120),
 		settingsName:  newInput(st, "e.g. Oliver Bigbee", 80),
 		settingsSig:   newInput(st, "e.g. sent from shmail", 500),
 		settingsTZ:    newInput(st, "e.g. America/Chicago", 64),
@@ -579,6 +585,7 @@ func (m *Model) applyStylesToInputs() {
 	m.reg.invite.SetStyles(st.Input)
 	m.reg.username.SetStyles(st.Input)
 	m.keyInput.SetStyles(st.Input)
+	m.rulesInput.SetStyles(st.Input)
 	m.settingsName.SetStyles(st.Input)
 	m.settingsSig.SetStyles(st.Input)
 	m.settingsTZ.SetStyles(st.Input)
@@ -767,7 +774,9 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.updateSessionsKey(msg)
 	case modalDraftHistory:
 		return m.updateDraftHistoryKey(msg)
-	case modalHelp, modalKeys, modalInvite, modalRaw, modalContacts, modalRules:
+	case modalRules:
+		return m.updateRulesKey(msg)
+	case modalHelp, modalKeys, modalInvite, modalRaw, modalContacts:
 		if k == "esc" || k == "?" || k == "q" || k == "enter" {
 			m.modal = modalNone
 		}

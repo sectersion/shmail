@@ -105,7 +105,7 @@ var commands = []command{
 	{"not-spam", "restore spam to inbox"},
 	{"allow", "allow selected sender"},
 	{"unallow", "remove sender from allowlist"},
-	{"rules", "show allow/block lists"},
+	{"rules", "manage allow/block lists"},
 	{"raw", "show headers and raw text"},
 	{"read-all", "mark everything read"},
 	{"contacts", "people you've mailed"},

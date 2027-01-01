@@ -148,7 +148,20 @@ func (f *fakeInboxBackend) Retry(messageID string) (SendOutcome, error) {
 
 func (f *fakeInboxBackend) BlockSender(addr string, blocked bool) error {
 	f.blockCalls = append(f.blockCalls, fmt.Sprintf("%s:%v", addr, blocked))
-	return f.blockErr
+	if f.blockErr != nil {
+		return f.blockErr
+	}
+	if blocked {
+		f.rulesBlock = append(f.rulesBlock, addr)
+	} else {
+		for i, item := range f.rulesBlock {
+			if strings.EqualFold(item, addr) {
+				f.rulesBlock = append(f.rulesBlock[:i], f.rulesBlock[i+1:]...)
+				break
+			}
+		}
+	}
+	return nil
 }
 
 func (f *fakeInboxBackend) MarkAllRead() error {
@@ -216,7 +229,20 @@ func (f *fakeInboxBackend) SetThreadSpam(id string, spam bool) error {
 
 func (f *fakeInboxBackend) AllowSender(addr string, allow bool) error {
 	f.allowCalls = append(f.allowCalls, fmt.Sprintf("%s:%v", addr, allow))
-	return f.allowErr
+	if f.allowErr != nil {
+		return f.allowErr
+	}
+	if allow {
+		f.rulesAllow = append(f.rulesAllow, addr)
+	} else {
+		for i, item := range f.rulesAllow {
+			if strings.EqualFold(item, addr) {
+				f.rulesAllow = append(f.rulesAllow[:i], f.rulesAllow[i+1:]...)
+				break
+			}
+		}
+	}
+	return nil
 }
 
 func (f *fakeInboxBackend) SpamCount() (int, error) {

@@ -805,6 +805,7 @@ func (m Model) allowSender(addr string, allow bool) (tea.Model, tea.Cmd) {
 		return m, m.toastCmd()
 	}
 	if !m.liveInbox() {
+		m.rulesAllowed = updateRuleList(m.rulesAllowed, addr, allow)
 		if allow {
 			m.toastNow("Allowed "+addr, false)
 		} else {
@@ -813,6 +814,25 @@ func (m Model) allowSender(addr string, allow bool) (tea.Model, tea.Cmd) {
 		return m, m.toastCmd()
 	}
 	return m, m.allowSenderCmd(addr, allow)
+}
+
+func updateRuleList(items []string, addr string, add bool) []string {
+	addr = strings.TrimSpace(addr)
+	if add {
+		for _, item := range items {
+			if strings.EqualFold(item, addr) {
+				return items
+			}
+		}
+		return append(items, addr)
+	}
+	out := items[:0]
+	for _, item := range items {
+		if !strings.EqualFold(item, addr) {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func (m Model) finishAllowResult(msg allowResultMsg) (tea.Model, tea.Cmd) {
@@ -824,6 +844,11 @@ func (m Model) finishAllowResult(msg allowResultMsg) (tea.Model, tea.Cmd) {
 		m.toastNow("Allowed "+msg.addr+" — future mail skips the spam filter", false)
 	} else {
 		m.toastNow("Removed "+msg.addr+" from the allowlist", false)
+	}
+	if m.modal == modalRules {
+		m.rulesLoaded = false
+		m.clampRulesSelection()
+		return m, tea.Batch(m.toastCmd(), m.loadRulesCmd())
 	}
 	return m, m.toastCmd()
 }
@@ -857,6 +882,7 @@ func (m Model) blockSender(addr string, blocked bool) (tea.Model, tea.Cmd) {
 		return m, m.toastCmd()
 	}
 	if !m.liveInbox() {
+		m.rulesBlocked = updateRuleList(m.rulesBlocked, addr, blocked)
 		if blocked {
 			m.toastNow("Blocked "+addr, false)
 		} else {
@@ -927,6 +953,11 @@ func (m Model) finishBlockResult(msg blockResultMsg) (tea.Model, tea.Cmd) {
 		m.toastNow("Blocked "+msg.addr+" — future mail from them is ignored", false)
 	} else {
 		m.toastNow("Unblocked "+msg.addr, false)
+	}
+	if m.modal == modalRules {
+		m.rulesLoaded = false
+		m.clampRulesSelection()
+		return m, tea.Batch(m.toastCmd(), m.loadRulesCmd())
 	}
 	return m, m.toastCmd()
 }

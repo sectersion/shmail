@@ -41,7 +41,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 - [ ] **Jump to first unread + message-level unread** — 1.5 h. `n`/`N` or `:first-unread`, per-message read markers, thread unread count consistency; tests.
 - [x] **Compose templates/snippets** — 1.5 h. `:templates` list/add/delete; insert into compose; sanitize; tests.
 - [x] **Draft history/versioning** — 1.5–2 h. Keep previous draft snapshots on save, restore/delete; schema + tests.
-- [ ] **Rules management modal** — 1.5–2 h. View/add/remove allow/block entries without remembering commands; validation; tests.
+- [x] **Rules management modal** — 1.5–2 h. View/add/remove allow/block entries without remembering commands; validation; tests.
 - [ ] **Spam quarantine review** — 2–3 h. Digest/list of spam, release/delete, train ham/spam from TUI; tests.
 - [x] **Mbox import** — 3–4 h. `ssh ... "import"` reads mbox from stdin, parses headers/body, dedupes by Message-ID, threads, sanitizes; fixture tests.
 - [ ] **Message raw/copy polish** — 45 min. Toggle raw/pretty, copy-friendly headers, width-safe rendering.
