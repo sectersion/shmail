@@ -58,4 +58,11 @@ func TestBackendSetMessageUnreadScopesUser(t *testing.T) {
 	if err := mb.SetMessageUnread("999999", messageID, true); err == nil {
 		t.Fatal("mismatched thread id should fail")
 	}
+	if err := mb.MarkAllRead(); err != nil {
+		t.Fatalf("maya MarkAllRead: %v", err)
+	}
+	msgs, err = st.ListThreadMessages(maya.ID, th.ID)
+	if err != nil || len(msgs) != 1 || msgs[0].ReadAt.IsZero() {
+		t.Fatalf("message after MarkAllRead = %+v, %v", msgs, err)
+	}
 }
