@@ -74,6 +74,7 @@ type Model struct {
 	query        string
 	spamView     bool
 	spamCount    int
+	showQuotes   bool
 
 	modal modalKind
 
@@ -607,6 +608,15 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch {
+	case key.Matches(msg, m.keys.Quotes):
+		m.showQuotes = !m.showQuotes
+		m.refreshPreview()
+		if m.showQuotes {
+			m.toastNow("Showing quoted text", false)
+		} else {
+			m.toastNow("Collapsed quoted text", false)
+		}
+		return m, m.toastCmd()
 	case key.Matches(msg, m.keys.Help):
 		m.modal = modalHelp
 	case k == ":":
@@ -1236,6 +1246,12 @@ func (m Model) previewContent(t Thread, width int) string {
 					}
 					parts = append(parts, strings.TrimSpace(strings.TrimPrefix(t, ">")))
 					i++
+				}
+				if !m.showQuotes {
+					summary := fmt.Sprintf("… quoted text (%d line%s) · z show", len(parts), plural(len(parts)))
+					b.WriteString(st.Faint.Render(summary))
+					b.WriteString("\n")
+					continue
 				}
 				quote := "> " + strings.Join(parts, " ")
 				b.WriteString(st.PreviewQuote.Width(width).Render(quote))

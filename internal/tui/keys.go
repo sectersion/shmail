@@ -25,6 +25,7 @@ type KeyMap struct {
 	Keys       key.Binding
 	Retry      key.Binding
 	Invite     key.Binding
+	Quotes     key.Binding
 }
 
 // DefaultKeyMap returns the vim-flavored bindings used across the inbox.
@@ -50,6 +51,7 @@ func DefaultKeyMap() KeyMap {
 		Keys:       key.NewBinding(key.WithKeys(":keys"), key.WithHelp(":keys", "ssh keys on this account")),
 		Retry:      key.NewBinding(key.WithKeys(":retry"), key.WithHelp(":retry", "resend failed mail")),
 		Invite:     key.NewBinding(key.WithKeys(":invite"), key.WithHelp(":invite", "mint a 15-minute invite code")),
+		Quotes:     key.NewBinding(key.WithKeys("z"), key.WithHelp("z", "expand/collapse quoted text")),
 	}
 }
 
@@ -63,7 +65,7 @@ func (k KeyMap) FullHelp() [][]key.Binding {
 	return [][]key.Binding{
 		{k.Up, k.Down, k.Top, k.Bottom, k.Open, k.Back},
 		{k.Compose, k.Reply, k.ReplyAll, k.Forward, k.NextUnread, k.ToggleRead, k.Search, k.Command, k.Help, k.Quit},
-		{k.Refresh, k.Retry, k.Keys, k.Invite},
+		{k.Refresh, k.Retry, k.Keys, k.Invite, k.Quotes},
 	}
 }
 

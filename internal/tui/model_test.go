@@ -394,6 +394,29 @@ func TestDisconnectedAnyKeyReconnects(t *testing.T) {
 	}
 }
 
+func TestPreviewCollapsesQuotedText(t *testing.T) {
+	m := newTestLab(120, 34)
+	content := ansi.Strip(m.previewContent(m.threads[0], 60))
+	if !strings.Contains(content, "quoted text (1 line)") || strings.Contains(content, "> register@") {
+		t.Fatalf("collapsed preview content:\n%s", content)
+	}
+	m.showQuotes = true
+	content = ansi.Strip(m.previewContent(m.threads[0], 60))
+	if !strings.Contains(content, "> register@") {
+		t.Fatalf("expanded preview content missing quote:\n%s", content)
+	}
+
+	m.showQuotes = false
+	m, _ = press(t, m, "z")
+	if !m.showQuotes {
+		t.Fatal("z should expand quoted text")
+	}
+	m, _ = press(t, m, "z")
+	if m.showQuotes {
+		t.Fatal("second z should collapse quoted text")
+	}
+}
+
 func TestLayoutFitsAllStates(t *testing.T) {
 	sizes := [][2]int{{140, 40}, {120, 34}, {100, 30}, {80, 24}, {68, 22}, {60, 20}}
 	names := []string{

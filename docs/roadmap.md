@@ -122,7 +122,7 @@ padding needed.
 - **Pasteable invite codes**: [x] clipboard paste (bracketed paste / `Ctrl+V` / right-click) into the invite field, normalized to `SH-XXXX-XXXX`.
 - **Send queue**: optimistic pending → sent → failed with `:retry`.
 - **Search operators**: `from:`, `subject:`, `is:unread`, match count.
-- **Reading pane**: long-thread jump, quote collapsing, link detection.
+- **Reading pane**: long-thread jump, [x] quote collapsing (`z` toggles quoted blocks), link detection.
 - **Resilience tests**: fake Resend server (`httptest`), fixture-based Svix verify, rate-limit and invite-expiry tables.
 - **CI + release**: Actions for build/vet/test/gofmt, release binary artifact.
 
