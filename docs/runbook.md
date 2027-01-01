@@ -25,6 +25,9 @@ After deploy, smoke-check the live endpoints from an IPv6-capable machine:
 ssh status@shmail.vaultless.dev -p 2222 "status --json"
 ssh help@shmail.vaultless.dev -p 2222
 ssh who@shmail.vaultless.dev -p 2222
+ssh who@shmail.vaultless.dev -p 2222 "who --json"
+ssh finger@shmail.vaultless.dev -p 2222 "finger --json"
+ssh whois@shmail.vaultless.dev -p 2222 "whois #general"
 ssh oliver@shmail.vaultless.dev -p 2222 "status --json"
 ```
 
