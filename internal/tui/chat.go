@@ -1324,7 +1324,7 @@ func (m Model) chatBodyView(body string) string {
 		if seg.Mention {
 			b.WriteString(st.Mention.Render(seg.Text))
 		} else {
-			b.WriteString(st.PreviewBody.Render(seg.Text))
+			b.WriteString(renderInlineLinked(seg.Text, st.PreviewBody, st.PreviewLink, st.SearchMatch, nil, m.hyperlinks))
 		}
 	}
 	return b.String()

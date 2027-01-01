@@ -48,7 +48,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 - [x] **Account sessions/devices** — 2–3 h. `:sessions` lists active SSH sessions and recent key usage; revoke/refresh semantics where possible; tests.
 - [x] **Activity filters/search** — 1 h. Filter `:activity` by event type/date/query; tests.
 - [x] **Terminal notifications** — 1 h. Bell/title unread counts for mail/mentions; opt-out setting in `:settings`.
-- [ ] **OSC 8 hyperlinks** — 45 min. Clickable links in preview/chat where terminal supports OSC 8; fallback underline; tests for escaping.
+- [x] **OSC 8 hyperlinks** — 45 min. Clickable links in preview/chat where terminal supports OSC 8; fallback underline; tests for escaping.
 - [ ] **Attachment research spike only** — 1–2 h. Document MIME/Resend attachment limits and a design; do not build attachments UI unless rules change.
 
 ### Reliability / security / ops

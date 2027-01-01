@@ -385,6 +385,7 @@ func NewInboxSession(account Account, backend InboxBackend) Model {
 		m.applyPalette(true)
 	}
 	m.inboxBackend = backend
+	m.hyperlinks = true
 	if cb, ok := backend.(ChatBackend); ok {
 		m.chatBackend = cb
 	}

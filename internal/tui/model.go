@@ -188,6 +188,8 @@ type Model struct {
 
 	mailUnreadTotal int
 	mailNotifyInit  bool
+
+	hyperlinks bool
 }
 
 // NewLab builds the fake-data UI lab model.
@@ -1574,44 +1576,15 @@ func (m Model) previewContentLines(t Thread, width int) (string, []int) {
 var previewLinkRE = regexp.MustCompile(`(?i)\b(?:https?://|www\.)[^\s<>"']+`)
 
 func (m Model) renderBodyParagraph(text string, width int) string {
-	return renderLinkedParagraph(text, width, m.styles.PreviewBody, m.styles.PreviewLink, m.styles.SearchMatch, searchHighlightTerms(m.query))
+	return renderLinkedParagraphWithOptions(text, width, m.styles.PreviewBody, m.styles.PreviewLink, m.styles.SearchMatch, searchHighlightTerms(m.query), m.hyperlinks)
 }
 
 func (m Model) renderQuoteParagraph(text string, width int) string {
-	return renderLinkedParagraph(text, width, m.styles.PreviewQuote, m.styles.PreviewLink, m.styles.SearchMatch, searchHighlightTerms(m.query))
+	return renderLinkedParagraphWithOptions(text, width, m.styles.PreviewQuote, m.styles.PreviewLink, m.styles.SearchMatch, searchHighlightTerms(m.query), m.hyperlinks)
 }
 
 func renderLinkedParagraph(text string, width int, base, link, match lipgloss.Style, terms []string) string {
-	if !previewLinkRE.MatchString(text) {
-		if len(terms) > 0 {
-			return lipgloss.NewStyle().Width(width).Render(highlightStyled(text, terms, base, match))
-		}
-		return base.Width(width).Render(text)
-	}
-	var b strings.Builder
-	last := 0
-	for _, loc := range previewLinkRE.FindAllStringIndex(text, -1) {
-		if loc[0] > last {
-			b.WriteString(highlightStyled(text[last:loc[0]], terms, base, match))
-		}
-		url := text[loc[0]:loc[1]]
-		trailing := ""
-		for len(url) > 0 && strings.ContainsRune(".,;:!?)", rune(url[len(url)-1])) {
-			trailing = url[len(url)-1:] + trailing
-			url = url[:len(url)-1]
-		}
-		if url != "" {
-			b.WriteString(link.Render(url))
-		}
-		if trailing != "" {
-			b.WriteString(highlightStyled(trailing, terms, base, match))
-		}
-		last = loc[1]
-	}
-	if last < len(text) {
-		b.WriteString(highlightStyled(text[last:], terms, base, match))
-	}
-	return lipgloss.NewStyle().Width(width).Render(b.String())
+	return renderLinkedParagraphWithOptions(text, width, base, link, match, terms, false)
 }
 
 // paintOnSelection rewrites a rendered row so every cell sits on the
