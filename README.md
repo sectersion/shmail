@@ -165,7 +165,19 @@ go run ./cmd/uilab -state chat         # interactive chat demo (also chat-info, 
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o shmail ./cmd/shmail
 ```
 
-Configuration is environment-only: `SHMAIL_DOMAIN`, `SHMAIL_OWNER`, `SHMAIL_DB`, `SHMAIL_SSH_ADDR`, `SHMAIL_HTTP_ADDR`, `SHMAIL_DAILY_SEND_BUDGET`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`, `SHMAIL_SEED_DEMO`. Never commit `.env` or secrets.
+Configuration is environment-only and validated at startup; an invalid value stops the server with a clear error. Never commit `.env` or secrets.
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `SHMAIL_DOMAIN` | `shmail.vaultless.dev` | Public mail domain; users get `<username>@<domain>`. |
+| `SHMAIL_OWNER` | `oliver` | Owner username (valid non-reserved username); can register first without an invite and mint codes with `:invite`. |
+| `SHMAIL_DB` | `data/shmail.db` | SQLite database path; the SSH host key is stored in the same directory. |
+| `SHMAIL_SSH_ADDR` | `:2222` | SSH listen address for `register@`, `recover@`, public endpoints, and user sessions. |
+| `SHMAIL_HTTP_ADDR` | `127.0.0.1:8789` | Resend webhook HTTP listener (bind `10.60.5.8:8789` on Nest). |
+| `SHMAIL_DAILY_SEND_BUDGET` | `60` | Global outbound send budget per UTC day (at least 1). |
+| `RESEND_API_KEY` | empty | Resend API key (`re_…`); leave empty for local dev without real mail. |
+| `RESEND_WEBHOOK_SECRET` | empty | Resend webhook signing secret (`whsec_…`). |
+| `SHMAIL_SEED_DEMO` | empty/false | Local only: seed the demo invite, mail, and chat data. |
 
 ## Deployment notes
 

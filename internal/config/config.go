@@ -38,8 +38,8 @@ func Load() (Config, error) {
 		DB:                  envOr("SHMAIL_DB", filepath.Join("data", "shmail.db")),
 		SSHAddr:             envOr("SHMAIL_SSH_ADDR", ":2222"),
 		HTTPAddr:            envOr("SHMAIL_HTTP_ADDR", "127.0.0.1:8789"),
-		ResendAPIKey:        os.Getenv("RESEND_API_KEY"),
-		ResendWebhookSecret: os.Getenv("RESEND_WEBHOOK_SECRET"),
+		ResendAPIKey:        strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
+		ResendWebhookSecret: strings.TrimSpace(os.Getenv("RESEND_WEBHOOK_SECRET")),
 	}
 
 	budget := envOr("SHMAIL_DAILY_SEND_BUDGET", "60")
@@ -85,6 +85,12 @@ func (c *Config) Validate() error {
 	}
 	if c.DailySendBudget < 1 {
 		return fmt.Errorf("SHMAIL_DAILY_SEND_BUDGET must be at least 1, got %d", c.DailySendBudget)
+	}
+	if c.ResendAPIKey != "" && !strings.HasPrefix(c.ResendAPIKey, "re_") {
+		return fmt.Errorf("RESEND_API_KEY must start with re_")
+	}
+	if c.ResendWebhookSecret != "" && !strings.HasPrefix(c.ResendWebhookSecret, "whsec_") {
+		return fmt.Errorf("RESEND_WEBHOOK_SECRET must start with whsec_")
 	}
 	return nil
 }

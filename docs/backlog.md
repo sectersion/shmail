@@ -61,7 +61,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 - [x] **Fuzz/property tests** — 2–3 h. Fuzz sanitizer, search parser, chat command parser, webhook signature/payload, mbox import; add CI targets if fast. Native Go fuzz targets cover sanitizer/HTML/search parser, mbox parse, spam scoring, webhook verify, and chat channel normalization; seed corpus runs in `go test ./...`, and `bash scripts/fuzz.sh [duration]` (also a short CI job) runs live fuzzing.
 - [ ] **Multi-session integration tests** — 2–3 h. Two SSH clients chat, presence, unread, reconnect, poll convergence; race-safe registry.
 - [x] **Deploy/release script** — 1–2 h. Makefile or script: test, vet, Linux build, backup, deploy, verify migration/listeners/webhook; release artifact.
-- [ ] **Config validation/docs** — 1 h. Every env var documented in `.env.example`/README; startup validation tests.
+- [x] **Config validation/docs** — 1 h. Every env var documented in `.env.example`/README; startup validation tests. Shipped: README env table, trimmed/prefix-validated Resend secrets, negative budget and port-zero tests.
 - [x] **Migration/backup drill docs** — 1 h. Runbook for rolling back a bad migration, restoring DB, checking FTS/chat indexes.
 
 ### SSH-native / unconventional

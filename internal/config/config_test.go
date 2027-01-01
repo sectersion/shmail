@@ -62,8 +62,8 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("SHMAIL_SSH_ADDR", "0.0.0.0:2222")
 	t.Setenv("SHMAIL_HTTP_ADDR", "127.0.0.1:9000")
 	t.Setenv("SHMAIL_DAILY_SEND_BUDGET", "25")
-	t.Setenv("RESEND_API_KEY", "re_test")
-	t.Setenv("RESEND_WEBHOOK_SECRET", "whsec_test")
+	t.Setenv("RESEND_API_KEY", "  re_test  ")
+	t.Setenv("RESEND_WEBHOOK_SECRET", "  whsec_test  ")
 	t.Setenv("SHMAIL_SEED_DEMO", "1")
 
 	c, err := Load()
@@ -80,7 +80,7 @@ func TestLoadOverrides(t *testing.T) {
 		t.Errorf("DailySendBudget = %d", c.DailySendBudget)
 	}
 	if c.ResendAPIKey != "re_test" || c.ResendWebhookSecret != "whsec_test" {
-		t.Errorf("resend secrets not loaded")
+		t.Errorf("resend secrets not loaded or trimmed: key=%q secret=%q", c.ResendAPIKey, c.ResendWebhookSecret)
 	}
 	if !c.SeedDemo {
 		t.Errorf("SeedDemo should be true")
@@ -109,7 +109,12 @@ func TestLoadInvalid(t *testing.T) {
 		{"bad http addr", map[string]string{"SHMAIL_HTTP_ADDR": "localhost"}, "SHMAIL_HTTP_ADDR"},
 		{"non-numeric budget", map[string]string{"SHMAIL_DAILY_SEND_BUDGET": "lots"}, "SHMAIL_DAILY_SEND_BUDGET"},
 		{"zero budget", map[string]string{"SHMAIL_DAILY_SEND_BUDGET": "0"}, "SHMAIL_DAILY_SEND_BUDGET"},
+		{"negative budget", map[string]string{"SHMAIL_DAILY_SEND_BUDGET": "-5"}, "SHMAIL_DAILY_SEND_BUDGET"},
 		{"bad seed", map[string]string{"SHMAIL_SEED_DEMO": "maybe"}, "SHMAIL_SEED_DEMO"},
+		{"zero ssh port", map[string]string{"SHMAIL_SSH_ADDR": ":0"}, "SHMAIL_SSH_ADDR"},
+		{"zero http port", map[string]string{"SHMAIL_HTTP_ADDR": "127.0.0.1:0"}, "SHMAIL_HTTP_ADDR"},
+		{"bad resend api key", map[string]string{"RESEND_API_KEY": "sk_test"}, "RESEND_API_KEY"},
+		{"bad webhook secret", map[string]string{"RESEND_WEBHOOK_SECRET": "secret_test"}, "RESEND_WEBHOOK_SECRET"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
