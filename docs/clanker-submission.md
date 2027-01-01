@@ -60,7 +60,7 @@ Checked against Hack Club's general shipping guide:
 - [x] **Live demo works** — owner and public endpoints verified after deploy; CI is green on the deployed commit.
 - [ ] **Reviewer access** — core inbox requires an invite code; decide whether to mint a fresh code right before review or build the drafted guest/read-only demo. Public `who@`/`help@`/`status@` work without an account.
 - [ ] **Hackatime** — link the correct project and confirm tracked hours meet the program minimum (Oliver).
-- [ ] **AI policy and README voice** — confirm the project meets the program's AI limits and edit the README in your own words before submitting (Oliver).
+- [x] **AI policy** — Clanker allows 100% AI-assisted builds; tracked time is deflated by 2/3. No need to hide AI usage.
 
 ## Submission checklist
 
