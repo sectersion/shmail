@@ -4,6 +4,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sectersion/shmail/internal/presence"
+	"github.com/sectersion/shmail/internal/tui"
 )
 
 func TestChatBackendModesAndPermissions(t *testing.T) {
@@ -64,5 +67,55 @@ func TestChatBackendModesAndPermissions(t *testing.T) {
 	}
 	if _, err := arjunBackend.ChatJoin("#general", "wrong"); err == nil || !strings.Contains(err.Error(), "key") {
 		t.Fatalf("bad key error = %v", err)
+	}
+}
+
+func TestChatBackendPresenceMarkers(t *testing.T) {
+	_, st, b := newOutboundBackend(t, nil, "")
+	now := time.Date(2027, 1, 1, 6, 0, 0, 0, time.UTC)
+	reg := presence.NewWithClock(time.Minute, func() time.Time { return now })
+	b.presence = reg
+	b.sessionID = reg.Add(b.user.Username, "SHA256:owner", "203.0.113.1:2200")
+	if _, err := b.ChatChannels(); err != nil {
+		t.Fatalf("ChatChannels: %v", err)
+	}
+
+	arjun, err := st.CreateUser("arjun", false, now)
+	if err != nil {
+		t.Fatalf("CreateUser arjun: %v", err)
+	}
+	arjunBackend := inboxBackend{st: st, user: arjun, cfg: b.cfg, presence: reg}
+	arjunBackend.sessionID = reg.Add("arjun", "SHA256:arjun", "203.0.113.2:2200")
+	if _, err := arjunBackend.ChatJoin("#general", ""); err != nil {
+		t.Fatalf("arjun join: %v", err)
+	}
+	if err := b.ChatSend("#general", "msg", "hello"); err != nil {
+		t.Fatalf("ChatSend: %v", err)
+	}
+
+	state, err := b.ChatState("#general")
+	if err != nil {
+		t.Fatalf("ChatState: %v", err)
+	}
+	found := map[string]tui.ChatMember{}
+	for _, m := range state.Members {
+		found[m.Username] = m
+	}
+	if !found["oliver"].Online || !found["arjun"].Online {
+		t.Fatalf("members should be online: %+v", state.Members)
+	}
+	if got := reg.UserStatus("oliver"); len(got.Channels) != 1 || got.Channels[0] != "#general" {
+		t.Fatalf("active channel = %+v", got)
+	}
+
+	now = now.Add(2 * time.Minute)
+	state, err = b.ChatState("#general")
+	if err != nil {
+		t.Fatalf("ChatState idle: %v", err)
+	}
+	for _, m := range state.Members {
+		if m.Username == "arjun" && (!m.Online || !m.Idle) {
+			t.Fatalf("arjun should be online+idle: %+v", m)
+		}
 	}
 }

@@ -35,6 +35,9 @@ type ChatChannel struct {
 type ChatMember struct {
 	Username string
 	Rank     int
+	Online   bool
+	Idle     bool
+	Away     string
 }
 
 // ChatMessage is one message in the active channel buffer.
@@ -161,8 +164,15 @@ func (m *Model) closeChat() tea.Cmd {
 	m.chat.seq++
 	m.chat.input.Blur()
 	m.chat.err = ""
+	m.chatSetActive("")
 	m.refreshPreview()
 	return nil
+}
+
+func (m *Model) chatSetActive(name string) {
+	if b, ok := m.chatBackend.(interface{ ChatSetActive(string) }); ok {
+		b.ChatSetActive(name)
+	}
 }
 
 func (m Model) chatChannelsCmd() tea.Cmd {
@@ -260,6 +270,7 @@ func (m Model) finishChatState(msg chatStateMsg) (tea.Model, tea.Cmd) {
 	}
 	m.chat.state = msg.state
 	m.chat.err = ""
+	m.chatSetActive(m.chat.active)
 	m.refreshChatViewport()
 	return m, nil
 }
@@ -273,6 +284,7 @@ func (m Model) finishChatJoined(msg chatJoinedMsg) (tea.Model, tea.Cmd) {
 	m.chat.active = msg.state.Channel.Name
 	m.chat.state = msg.state
 	m.chat.follow = true
+	m.chatSetActive(m.chat.active)
 	m.refreshChatViewport()
 	return m, m.chatChannelsCmd()
 }
@@ -418,7 +430,18 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 	case "/names":
 		var names []string
 		for _, mem := range m.chat.state.Members {
-			names = append(names, chatRankPrefix(mem.Rank)+mem.Username)
+			label := chatRankPrefix(mem.Rank) + mem.Username
+			switch {
+			case mem.Online && mem.Idle:
+				label += " (idle)"
+			case mem.Online && mem.Away != "":
+				label += " (away)"
+			case mem.Online:
+				label += " (online)"
+			case mem.Away != "":
+				label += " (away)"
+			}
+			names = append(names, label)
 		}
 		if len(names) == 0 {
 			names = []string{"(no members)"}
@@ -665,6 +688,21 @@ func (m Model) chatPaneView(width, height int) string {
 	meta := ""
 	if m.chat.active != "" {
 		meta = fmt.Sprintf("%d member%s", m.chat.state.Channel.MemberCount, plural(m.chat.state.Channel.MemberCount))
+		online, idle := 0, 0
+		for _, mem := range m.chat.state.Members {
+			if mem.Online {
+				online++
+				if mem.Idle {
+					idle++
+				}
+			}
+		}
+		if online > 0 {
+			meta += fmt.Sprintf(" · %d online", online)
+			if idle > 0 {
+				meta += fmt.Sprintf(" (%d idle)", idle)
+			}
+		}
 		if modes := m.chat.state.Channel.Modes; modes != "" {
 			meta = modes + " · " + meta
 		}

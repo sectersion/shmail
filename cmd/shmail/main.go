@@ -22,6 +22,7 @@ import (
 
 	"github.com/sectersion/shmail/internal/config"
 	"github.com/sectersion/shmail/internal/mail"
+	"github.com/sectersion/shmail/internal/presence"
 	"github.com/sectersion/shmail/internal/resend"
 	sshserver "github.com/sectersion/shmail/internal/ssh"
 	"github.com/sectersion/shmail/internal/store"
@@ -31,6 +32,9 @@ import (
 
 // demoInviteCode is the known code SHMAIL_SEED_DEMO creates for local testing.
 const demoInviteCode = "SH-7K2Q-9FMA"
+
+// activePresence is the process-wide live SSH session registry.
+var activePresence = presence.New(presence.DefaultIdleAfter)
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -163,6 +167,15 @@ func sessionHandler(s ssh.Session, st *store.Store, cfg config.Config) (tea.Mode
 	if fp != "" {
 		loginDetail += " " + shortFingerprint(fp)
 	}
+	remote := ""
+	if addr := s.RemoteAddr(); addr != nil {
+		remote = addr.String()
+	}
+	sessionID := activePresence.Add(u.Username, fp, remote)
+	go func() {
+		<-s.Context().Done()
+		activePresence.Remove(sessionID)
+	}()
 	if err := st.AddAccountEvent(u.ID, "login", loginDetail, u.Username, time.Now()); err != nil {
 		slog.Default().Error("record login event", "user", u.Username, "err", err)
 	}
@@ -185,6 +198,8 @@ func sessionHandler(s ssh.Session, st *store.Store, cfg config.Config) (tea.Mode
 		user:      u,
 		cfg:       cfg,
 		sessionFP: fp,
+		presence:  activePresence,
+		sessionID: sessionID,
 		mailer:    resend.New(cfg.ResendAPIKey),
 		limits: store.SendLimits{
 			PerUserDay: perUserDayLimit,

@@ -31,6 +31,7 @@ search   list matching threads with their ids
 read     print one thread's messages
 send     send a new message; the body is read from stdin
 export   write matching threads as an mbox stream (alias: mbox)
+who      list who is online right now (also: ssh who@shmail.vaultless.dev -p 2222)
 `
 
 // runCommand serves non-interactive SSH commands after public-key auth.
@@ -38,6 +39,16 @@ func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 	args := s.Command()
 	if len(args) == 0 {
 		commandFail(s, errors.New("missing command — try 'help'"))
+		return
+	}
+	if s.User() == sshserver.WhoUser {
+		if len(args) == 0 || args[0] == "who" || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+			if err := runWhoCommand(s, activePresence); err != nil {
+				commandFail(s, err)
+			}
+			return
+		}
+		commandFail(s, fmt.Errorf("unknown command %q — try 'who'", args[0]))
 		return
 	}
 	if s.User() == sshserver.RegisterUser || s.User() == sshserver.RecoverUser {
@@ -49,11 +60,19 @@ func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 		commandFail(s, errors.New("account not found"))
 		return
 	}
+	remote := ""
+	if addr := s.RemoteAddr(); addr != nil {
+		remote = addr.String()
+	}
+	sessionID := activePresence.Add(u.Username, "", remote)
+	defer activePresence.Remove(sessionID)
 	backend := inboxBackend{
-		st:     st,
-		user:   u,
-		cfg:    cfg,
-		mailer: resend.New(cfg.ResendAPIKey),
+		st:        st,
+		user:      u,
+		cfg:       cfg,
+		presence:  activePresence,
+		sessionID: sessionID,
+		mailer:    resend.New(cfg.ResendAPIKey),
 		limits: store.SendLimits{
 			PerUserDay: perUserDayLimit,
 			PerUserMin: perUserMinLimit,
@@ -72,6 +91,8 @@ func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 		err = runSendCommand(s, backend, args[1:])
 	case "export", "mbox":
 		err = runExportCommand(s, backend, args[1:])
+	case "who":
+		err = runWhoCommand(s, activePresence)
 	default:
 		err = fmt.Errorf("unknown command %q — try 'help'", args[0])
 	}

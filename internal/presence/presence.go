@@ -1,0 +1,290 @@
+// Package presence tracks live SSH sessions in memory so `who@`, chat
+// member markers, and idle/away state can reflect who is actually connected.
+package presence
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// DefaultIdleAfter is how long a session must go without input before it is
+// reported as idle.
+const DefaultIdleAfter = 2 * time.Minute
+
+// Info is one live session snapshot.
+type Info struct {
+	ID          string
+	Username    string
+	Fingerprint string
+	RemoteAddr  string
+	ConnectedAt time.Time
+	LastActive  time.Time
+	ChatChannel string
+	Away        string
+	Idle        bool
+	IdleFor     time.Duration
+}
+
+// User is an aggregated presence view for one account.
+type User struct {
+	Username    string
+	Sessions    int
+	ConnectedAt time.Time
+	Idle        bool
+	IdleFor     time.Duration
+	Away        string
+	Channels    []string
+}
+
+type entry struct {
+	id          string
+	username    string
+	fingerprint string
+	remote      string
+	connectedAt time.Time
+	lastActive  time.Time
+	chatChannel string
+	away        string
+}
+
+// Registry is a concurrency-safe in-memory session registry.
+type Registry struct {
+	mu        sync.RWMutex
+	idleAfter time.Duration
+	now       func() time.Time
+	nextID    atomic.Uint64
+	sessions  map[string]*entry
+}
+
+// New builds a registry using the wall clock.
+func New(idleAfter time.Duration) *Registry {
+	return NewWithClock(idleAfter, time.Now)
+}
+
+// NewWithClock builds a registry with an injectable clock for tests.
+func NewWithClock(idleAfter time.Duration, now func() time.Time) *Registry {
+	if idleAfter <= 0 {
+		idleAfter = DefaultIdleAfter
+	}
+	if now == nil {
+		now = time.Now
+	}
+	return &Registry{
+		idleAfter: idleAfter,
+		now:       now,
+		sessions:  make(map[string]*entry),
+	}
+}
+
+// Add registers a live session and returns its ID.
+func (r *Registry) Add(username, fingerprint, remote string) string {
+	now := r.now()
+	id := newSessionID(r.nextID.Add(1))
+	r.mu.Lock()
+	r.sessions[id] = &entry{
+		id:          id,
+		username:    strings.TrimSpace(username),
+		fingerprint: strings.TrimSpace(fingerprint),
+		remote:      strings.TrimSpace(remote),
+		connectedAt: now,
+		lastActive:  now,
+	}
+	r.mu.Unlock()
+	return id
+}
+
+func newSessionID(n uint64) string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	return time.Now().Format("20060102150405") + "-" + strings.TrimSpace(time.Duration(n).String())
+}
+
+// Remove drops a session. Removing an unknown ID is a no-op.
+func (r *Registry) Remove(id string) {
+	r.mu.Lock()
+	delete(r.sessions, id)
+	r.mu.Unlock()
+}
+
+// Touch records activity for a session.
+func (r *Registry) Touch(id string) {
+	if id == "" {
+		return
+	}
+	now := r.now()
+	r.mu.Lock()
+	if e, ok := r.sessions[id]; ok {
+		e.lastActive = now
+	}
+	r.mu.Unlock()
+}
+
+// SetAway sets or clears a session's away message.
+func (r *Registry) SetAway(id, message string) {
+	r.mu.Lock()
+	if e, ok := r.sessions[id]; ok {
+		e.away = strings.TrimSpace(message)
+	}
+	r.mu.Unlock()
+}
+
+// SetChatChannel records the channel a session is currently viewing.
+func (r *Registry) SetChatChannel(id, channel string) {
+	r.mu.Lock()
+	if e, ok := r.sessions[id]; ok {
+		e.chatChannel = strings.TrimSpace(channel)
+	}
+	r.mu.Unlock()
+}
+
+// List returns every live session sorted by username then connection time.
+func (r *Registry) List() []Info {
+	now := r.now()
+	r.mu.RLock()
+	out := make([]Info, 0, len(r.sessions))
+	for _, e := range r.sessions {
+		out = append(out, r.infoLocked(e, now))
+	}
+	r.mu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Username != out[j].Username {
+			return out[i].Username < out[j].Username
+		}
+		if !out[i].ConnectedAt.Equal(out[j].ConnectedAt) {
+			return out[i].ConnectedAt.Before(out[j].ConnectedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func (r *Registry) infoLocked(e *entry, now time.Time) Info {
+	idleFor := now.Sub(e.lastActive)
+	if idleFor < 0 {
+		idleFor = 0
+	}
+	return Info{
+		ID:          e.id,
+		Username:    e.username,
+		Fingerprint: e.fingerprint,
+		RemoteAddr:  e.remote,
+		ConnectedAt: e.connectedAt,
+		LastActive:  e.lastActive,
+		ChatChannel: e.chatChannel,
+		Away:        e.away,
+		Idle:        idleFor >= r.idleAfter,
+		IdleFor:     idleFor,
+	}
+}
+
+// UserStatus returns the aggregated presence view for a username.
+func (r *Registry) UserStatus(username string) User {
+	username = strings.TrimSpace(username)
+	now := r.now()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	u := User{Username: username}
+	channels := make(map[string]struct{})
+	allIdle := true
+	maxLast := time.Time{}
+	for _, e := range r.sessions {
+		if e.username != username {
+			continue
+		}
+		u.Sessions++
+		if u.ConnectedAt.IsZero() || e.connectedAt.Before(u.ConnectedAt) {
+			u.ConnectedAt = e.connectedAt
+		}
+		if e.away != "" && u.Away == "" {
+			u.Away = e.away
+		}
+		if e.chatChannel != "" {
+			channels[e.chatChannel] = struct{}{}
+		}
+		if e.lastActive.After(maxLast) {
+			maxLast = e.lastActive
+		}
+		idleFor := now.Sub(e.lastActive)
+		if idleFor < r.idleAfter {
+			allIdle = false
+		}
+	}
+	if u.Sessions == 0 {
+		return u
+	}
+	u.Idle = allIdle
+	if allIdle {
+		u.IdleFor = now.Sub(maxLast)
+		if u.IdleFor < 0 {
+			u.IdleFor = 0
+		}
+	}
+	u.Channels = make([]string, 0, len(channels))
+	for ch := range channels {
+		u.Channels = append(u.Channels, ch)
+	}
+	sort.Strings(u.Channels)
+	return u
+}
+
+// Users returns aggregated presence for every connected account, sorted by
+// username.
+func (r *Registry) Users() []User {
+	now := r.now()
+	r.mu.RLock()
+	byUser := make(map[string]*User)
+	channels := make(map[string]map[string]struct{})
+	allIdle := make(map[string]bool)
+	maxLast := make(map[string]time.Time)
+	for _, e := range r.sessions {
+		u, ok := byUser[e.username]
+		if !ok {
+			u = &User{Username: e.username}
+			byUser[e.username] = u
+			channels[e.username] = make(map[string]struct{})
+			allIdle[e.username] = true
+		}
+		u.Sessions++
+		if u.ConnectedAt.IsZero() || e.connectedAt.Before(u.ConnectedAt) {
+			u.ConnectedAt = e.connectedAt
+		}
+		if e.away != "" && u.Away == "" {
+			u.Away = e.away
+		}
+		if e.chatChannel != "" {
+			channels[e.username][e.chatChannel] = struct{}{}
+		}
+		if e.lastActive.After(maxLast[e.username]) {
+			maxLast[e.username] = e.lastActive
+		}
+		if now.Sub(e.lastActive) < r.idleAfter {
+			allIdle[e.username] = false
+		}
+	}
+	r.mu.RUnlock()
+
+	out := make([]User, 0, len(byUser))
+	for name, u := range byUser {
+		u.Idle = allIdle[name]
+		if u.Idle {
+			u.IdleFor = now.Sub(maxLast[name])
+			if u.IdleFor < 0 {
+				u.IdleFor = 0
+			}
+		}
+		for ch := range channels[name] {
+			u.Channels = append(u.Channels, ch)
+		}
+		sort.Strings(u.Channels)
+		out = append(out, *u)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Username < out[j].Username })
+	return out
+}

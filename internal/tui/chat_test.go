@@ -221,6 +221,25 @@ func TestChatChannelSwitchAndJoin(t *testing.T) {
 	}
 }
 
+func TestChatNamesShowsPresenceMarkers(t *testing.T) {
+	m, fake := newChatTestModel(t)
+	fake.state.Members = []ChatMember{
+		{Username: "oliver", Rank: chatRankFounder, Online: true},
+		{Username: "maya", Rank: chatRankVoice, Online: true, Idle: true},
+		{Username: "arjun", Rank: chatRankOp, Away: "lunch"},
+	}
+	m, cmd := press(t, m, ":", "i", "r", "c", "enter")
+	m = settleCmd(t, m, cmd)
+	m.chat.input.SetValue("/names")
+	m, _ = press(t, m, "enter")
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"~oliver (online)", "+maya (idle)", "@arjun (away)", "2 online (1 idle)"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("names/presence missing %q:\n%s", want, view)
+		}
+	}
+}
+
 func containsCall(calls []string, want string) bool {
 	for _, c := range calls {
 		if c == want {

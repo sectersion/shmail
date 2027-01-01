@@ -30,6 +30,7 @@ var usernameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,29}$`)
 var reservedUsernames = map[string]struct{}{
 	"register":   {},
 	"recover":    {},
+	"who":        {},
 	"admin":      {},
 	"postmaster": {},
 	"abuse":      {},

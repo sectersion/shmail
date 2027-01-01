@@ -18,6 +18,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/sectersion/shmail/internal/config"
+	"github.com/sectersion/shmail/internal/presence"
 	sshserver "github.com/sectersion/shmail/internal/ssh"
 	"github.com/sectersion/shmail/internal/store"
 )
@@ -37,6 +38,7 @@ func testConfig(t *testing.T) config.Config {
 
 func newTestServer(t *testing.T) (config.Config, *store.Store, string) {
 	t.Helper()
+	activePresence = presence.New(presence.DefaultIdleAfter)
 	cfg := testConfig(t)
 	st, err := store.Open(cfg.DB)
 	if err != nil {

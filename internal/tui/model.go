@@ -392,9 +392,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.chatChannelsCmd(), chatTickCmd(msg.seq))
 
 	case tea.PasteMsg:
+		m.touchPresence()
 		return m.handlePaste(msg)
 
 	case tea.KeyPressMsg:
+		m.touchPresence()
 		if m.screen == screenRegister {
 			nm, cmd := m.handleRegisterKey(msg)
 			return nm, tea.Batch(cmd, clearScreenCmd())
@@ -409,6 +411,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleInboxKey(msg)
 	}
 	return m, nil
+}
+
+func (m *Model) touchPresence() {
+	if b, ok := m.inboxBackend.(interface{ TouchPresence() }); ok {
+		b.TouchPresence()
+	}
 }
 
 func (m *Model) applyPalette(dark bool) {

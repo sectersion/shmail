@@ -33,6 +33,10 @@ const RegisterUser = "register"
 // It accepts any key and redeems a one-time recovery code to enroll it.
 const RecoverUser = "recover"
 
+// WhoUser is the SSH username reserved for the public presence listing. It
+// accepts any key and prints who is online over SSH.
+const WhoUser = "who"
+
 // SessionHandler builds the Bubble Tea model for an authenticated session.
 // s.PublicKey() is the key that completed the SSH handshake.
 type SessionHandler func(s ssh.Session, st *store.Store, cfg config.Config) (tea.Model, []tea.ProgramOption)
@@ -59,7 +63,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 		wish.WithPublicKeyAuth(func(ctx ssh.Context, key ssh.PublicKey) bool {
 			user := ctx.User()
 			fp := gossh.FingerprintSHA256(key)
-			if user == RegisterUser || user == RecoverUser {
+			if user == RegisterUser || user == RecoverUser || user == WhoUser {
 				return true
 			}
 			ok, err := st.KeyBelongsTo(user, fp)
@@ -112,7 +116,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 func commandMiddleware(st *store.Store, cfg config.Config, handler CommandHandler) wish.Middleware {
 	return func(next ssh.Handler) ssh.Handler {
 		return func(s ssh.Session) {
-			if len(s.Command()) == 0 {
+			if len(s.Command()) == 0 && s.User() != WhoUser {
 				next(s)
 				return
 			}

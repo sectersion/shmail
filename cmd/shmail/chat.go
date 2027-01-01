@@ -11,6 +11,7 @@ import (
 )
 
 func (b inboxBackend) ChatChannels() ([]tui.ChatChannel, error) {
+	b.TouchPresence()
 	channels, err := b.st.ListChatChannels(b.user.ID)
 	if err != nil {
 		return nil, chatFriendlyErr(err)
@@ -42,19 +43,33 @@ func (b inboxBackend) ChatJoin(name, key string) (tui.ChatState, error) {
 	if err != nil {
 		return tui.ChatState{}, chatFriendlyErr(err)
 	}
-	return chatStateFromStore(state), nil
+	b.ChatSetActive(state.Channel.Name)
+	return b.chatStateFromStore(state), nil
 }
 
 func (b inboxBackend) ChatPart(name string) error {
-	return chatFriendlyErr(b.st.PartChatChannel(b.user.ID, name, time.Now()))
+	err := chatFriendlyErr(b.st.PartChatChannel(b.user.ID, name, time.Now()))
+	if err == nil {
+		b.ChatSetActive("")
+	}
+	return err
 }
 
 func (b inboxBackend) ChatState(name string) (tui.ChatState, error) {
+	b.TouchPresence()
 	state, err := b.st.ChatChannelState(b.user.ID, name)
 	if err != nil {
 		return tui.ChatState{}, chatFriendlyErr(err)
 	}
-	return chatStateFromStore(state), nil
+	b.ChatSetActive(state.Channel.Name)
+	return b.chatStateFromStore(state), nil
+}
+
+// ChatSetActive records which chat channel the session is viewing.
+func (b inboxBackend) ChatSetActive(name string) {
+	if b.presence != nil && b.sessionID != "" {
+		b.presence.SetChatChannel(b.sessionID, name)
+	}
 }
 
 func (b inboxBackend) ChatSend(name, kind, body string) error {
@@ -148,7 +163,7 @@ func (b inboxBackend) ChatInvite(name, target string) error {
 	return chatFriendlyErr(b.st.InviteChatUser(b.user.ID, name, target, time.Now()))
 }
 
-func chatStateFromStore(state store.ChatChannelState) tui.ChatState {
+func (b inboxBackend) chatStateFromStore(state store.ChatChannelState) tui.ChatState {
 	out := tui.ChatState{
 		Channel: tui.ChatChannel{
 			Name:        state.Channel.Name,
@@ -159,7 +174,14 @@ func chatStateFromStore(state store.ChatChannelState) tui.ChatState {
 		Bans: state.Bans,
 	}
 	for _, m := range state.Members {
-		out.Members = append(out.Members, tui.ChatMember{Username: m.Username, Rank: m.Rank})
+		member := tui.ChatMember{Username: m.Username, Rank: m.Rank}
+		if b.presence != nil {
+			status := b.presence.UserStatus(m.Username)
+			member.Online = status.Sessions > 0
+			member.Idle = status.Idle
+			member.Away = status.Away
+		}
+		out.Members = append(out.Members, member)
 	}
 	for _, msg := range state.Messages {
 		out.Messages = append(out.Messages, tui.ChatMessage{

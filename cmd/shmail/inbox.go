@@ -13,6 +13,7 @@ import (
 
 	"github.com/sectersion/shmail/internal/config"
 	"github.com/sectersion/shmail/internal/mail"
+	"github.com/sectersion/shmail/internal/presence"
 	"github.com/sectersion/shmail/internal/resend"
 	"github.com/sectersion/shmail/internal/spam"
 	"github.com/sectersion/shmail/internal/store"
@@ -32,8 +33,17 @@ type inboxBackend struct {
 	user      store.User
 	cfg       config.Config
 	sessionFP string
+	presence  *presence.Registry
+	sessionID string
 	mailer    *resend.Client
 	limits    store.SendLimits
+}
+
+// TouchPresence records interactive activity for the live session.
+func (b inboxBackend) TouchPresence() {
+	if b.presence != nil && b.sessionID != "" {
+		b.presence.Touch(b.sessionID)
+	}
 }
 
 func (b inboxBackend) email() string { return b.user.Username + "@" + b.cfg.Domain }
