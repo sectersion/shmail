@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -222,4 +223,136 @@ Oliver`
 		}
 	}
 	return nil
+}
+
+// SeedDemoChat fills an empty chat workspace with demo channels and messages
+// for SHMAIL_SEED_DEMO local development. It returns false and changes
+// nothing when any chat channel already exists.
+func (s *Store) SeedDemoChat(ownerID int64, now time.Time) (bool, error) {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM chat_channels`).Scan(&n); err != nil {
+		return false, fmt.Errorf("count chat channels: %w", err)
+	}
+	if n > 0 {
+		return false, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, fmt.Errorf("begin demo chat: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var ownerName string
+	if err := tx.QueryRow(`SELECT username FROM users WHERE id = ?`, ownerID).Scan(&ownerName); err != nil {
+		return false, fmt.Errorf("find demo owner: %w", err)
+	}
+	ensureUser := func(username string) (int64, error) {
+		var id int64
+		err := tx.QueryRow(`SELECT id FROM users WHERE username = ?`, username).Scan(&id)
+		if err == nil {
+			return id, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return 0, err
+		}
+		res, err := tx.Exec(`INSERT INTO users (username, is_owner, created_at) VALUES (?, 0, ?)`, username, now.Unix())
+		if err != nil {
+			return 0, fmt.Errorf("insert demo user %s: %w", username, err)
+		}
+		return res.LastInsertId()
+	}
+	maya, err := ensureUser("maya")
+	if err != nil {
+		return false, err
+	}
+	arjun, err := ensureUser("arjun")
+	if err != nil {
+		return false, err
+	}
+
+	createChannel := func(name, topic string, creator int64, at time.Time) (int64, error) {
+		res, err := tx.Exec(
+			`INSERT INTO chat_channels (name, topic, topic_by, topic_at, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			name, topic, ownerName, at.Unix(), creator, at.Unix(),
+		)
+		if err != nil {
+			return 0, fmt.Errorf("insert demo channel %s: %w", name, err)
+		}
+		return res.LastInsertId()
+	}
+	addMember := func(channelID, userID int64, rank int, at time.Time) error {
+		_, err := tx.Exec(
+			`INSERT INTO chat_members (channel_id, user_id, rank, joined_at, last_read_id) VALUES (?, ?, ?, ?, 0)`,
+			channelID, userID, rank, at.Unix(),
+		)
+		return err
+	}
+	post := func(channelID, userID int64, kind, body string, at time.Time) error {
+		_, err := tx.Exec(
+			`INSERT INTO chat_messages (channel_id, user_id, kind, body, created_at) VALUES (?, ?, ?, ?, ?)`,
+			channelID, userID, kind, body, at.Unix(),
+		)
+		return err
+	}
+
+	general, err := createChannel("#general", "shmail lounge", ownerID, now.Add(-3*time.Hour))
+	if err != nil {
+		return false, err
+	}
+	for _, member := range []struct {
+		id   int64
+		rank int
+	}{{ownerID, ChatRankFounder}, {maya, ChatRankOp}, {arjun, ChatRankVoice}} {
+		if err := addMember(general, member.id, member.rank, now.Add(-3*time.Hour)); err != nil {
+			return false, fmt.Errorf("add demo channel member: %w", err)
+		}
+	}
+	for _, msg := range []struct {
+		user int64
+		kind string
+		body string
+		ago  time.Duration
+	}{
+		{ownerID, "system", "* " + ownerName + " created #general", 3 * time.Hour},
+		{maya, "msg", "morning! welcome to shmail chat", 170 * time.Minute},
+		{arjun, "msg", "this is email over SSH and IRC over SSH", 160 * time.Minute},
+		{maya, "msg", "@" + ownerName + " the TUI looks great in here", 150 * time.Minute},
+		{ownerID, "msg", "thanks! try /list and /search", 140 * time.Minute},
+	} {
+		if err := post(general, msg.user, msg.kind, msg.body, now.Add(-msg.ago)); err != nil {
+			return false, fmt.Errorf("insert demo chat message: %w", err)
+		}
+	}
+
+	dev, err := createChannel("#dev", "build chat", maya, now.Add(-2*time.Hour))
+	if err != nil {
+		return false, err
+	}
+	for _, member := range []struct {
+		id   int64
+		rank int
+	}{{ownerID, ChatRankFounder}, {maya, ChatRankFounder}, {arjun, ChatRankVoice}} {
+		if err := addMember(dev, member.id, member.rank, now.Add(-2*time.Hour)); err != nil {
+			return false, fmt.Errorf("add demo channel member: %w", err)
+		}
+	}
+	for _, msg := range []struct {
+		user int64
+		kind string
+		body string
+		ago  time.Duration
+	}{
+		{maya, "system", "* maya created #dev", 2 * time.Hour},
+		{maya, "msg", "shipping chat export next", 110 * time.Minute},
+		{arjun, "msg", "FTS search works on messages too", 100 * time.Minute},
+	} {
+		if err := post(dev, msg.user, msg.kind, msg.body, now.Add(-msg.ago)); err != nil {
+			return false, fmt.Errorf("insert demo chat message: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit demo chat: %w", err)
+	}
+	return true, nil
 }

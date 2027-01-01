@@ -187,6 +187,7 @@ func NewLab() Model {
 		settingsTheme: newInput(st, "auto, dark, or light", 16),
 		deleteInput:   newInput(st, "type your username to confirm", 30),
 		chat:          newChatState(st),
+		chatBackend:   newLabChatBackend(),
 		spinner:       sp,
 		uid:           100,
 	}
@@ -400,6 +401,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case chatWhoisMsg:
 		return m.finishChatWhois(msg)
+
+	case chatExportMsg:
+		return m.finishChatExport(msg)
 
 	case chatTickMsg:
 		if msg.seq != m.chat.seq || m.screen != screenChat || m.chatBackend == nil {

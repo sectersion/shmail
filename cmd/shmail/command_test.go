@@ -237,3 +237,38 @@ func TestSSHCommandV2StatusJSONContactsRulesRawAndRetry(t *testing.T) {
 		t.Fatalf("retry usage exit=%d err=%q", code, errOut)
 	}
 }
+
+func TestSSHCommandChatExport(t *testing.T) {
+	cfg, st, addr := newTestServer(t)
+	now := time.Now()
+	signer, fp := newClientKey(t)
+	owner, err := st.RegisterOwner(cfg.Owner, cfg.Owner, testKeyInput(fp), now)
+	if err != nil {
+		t.Fatalf("RegisterOwner: %v", err)
+	}
+	if _, err := st.JoinChatChannel(owner.ID, "#general", "", now); err != nil {
+		t.Fatalf("JoinChatChannel: %v", err)
+	}
+	if _, err := st.PostChatMessage(owner.ID, "#general", "msg", "hello export", now.Add(time.Second)); err != nil {
+		t.Fatalf("PostChatMessage: %v", err)
+	}
+
+	out, errOut, code := runSSHCommand(t, addr, cfg.Owner, signer, "chat export #general", "")
+	if code != 0 || errOut != "" || !strings.Contains(out, "# #general") || !strings.Contains(out, "<"+cfg.Owner+"> hello export") {
+		t.Fatalf("chat export exit=%d stderr=%q out=%q", code, errOut, out)
+	}
+	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "chat export #general --json", "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("chat export json exit=%d stderr=%q", code, errOut)
+	}
+	var exp map[string]any
+	if err := json.Unmarshal([]byte(out), &exp); err != nil || exp["channel"] != "#general" {
+		t.Fatalf("chat export json = %+v, %v\n%s", exp, err, out)
+	}
+	if msgs, ok := exp["messages"].([]any); !ok || len(msgs) < 2 {
+		t.Fatalf("chat export json messages = %+v", exp["messages"])
+	}
+	if _, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "chat export #missing", ""); code != 1 || !strings.Contains(errOut, "channel not found") {
+		t.Fatalf("missing channel export exit=%d err=%q", code, errOut)
+	}
+}

@@ -32,6 +32,7 @@ usage:
   ssh <user>@shmail.vaultless.dev -p 2222 "contacts [--json]"
   ssh <user>@shmail.vaultless.dev -p 2222 "rules [--json]"
   ssh <user>@shmail.vaultless.dev -p 2222 "retry <message-id>"
+  ssh <user>@shmail.vaultless.dev -p 2222 "chat export [#channel] [--json]"
 
 search   list matching threads with their ids
 read     print one thread's messages
@@ -42,6 +43,7 @@ status   show account, mailbox, and send-limit status
 contacts people you've mailed with
 rules    show allowlist and blocklist entries
 retry    resend a failed outbound message
+chat     export a joined chat channel (chat export [#channel] [--json])
 who      list who is online right now (also: ssh who@shmail.vaultless.dev -p 2222)
 `
 
@@ -112,6 +114,8 @@ func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 		err = runRulesCommand(s, backend, args[1:])
 	case "retry":
 		err = runRetryCommand(s, backend, args[1:])
+	case "chat":
+		err = runChatCommand(s, backend, args[1:])
 	case "who":
 		err = runWhoCommand(s, activePresence)
 	default:
@@ -543,6 +547,49 @@ func runRetryCommand(w io.Writer, b inboxBackend, args []string) error {
 		}{MessageID: out.MessageID, ThreadID: out.ThreadID, To: out.To})
 	}
 	_, err = fmt.Fprintf(w, "retried message %s to %s (thread %s)\n", out.MessageID, out.To, out.ThreadID)
+	return err
+}
+
+func runChatCommand(w io.Writer, b inboxBackend, args []string) error {
+	jsonOut, args := takeJSONFlag(args)
+	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+		_, err := io.WriteString(w, "usage: chat export [#channel] [--json]\n")
+		return err
+	}
+	if args[0] != "export" {
+		return fmt.Errorf("unknown chat subcommand %q — try 'chat export [#channel]'", args[0])
+	}
+	channel := "#general"
+	if len(args) > 1 {
+		channel = args[1]
+	}
+	exp, err := b.ChatExport(channel)
+	if err != nil {
+		return fmt.Errorf("chat export: %w", err)
+	}
+	if jsonOut {
+		type jsonChatMessage struct {
+			ID        int64  `json:"id"`
+			Username  string `json:"username"`
+			Kind      string `json:"kind"`
+			Body      string `json:"body"`
+			CreatedAt string `json:"created_at"`
+		}
+		msgs := make([]jsonChatMessage, 0, len(exp.Messages))
+		for _, m := range exp.Messages {
+			msgs = append(msgs, jsonChatMessage{
+				ID: m.ID, Username: m.Username, Kind: m.Kind, Body: m.Body,
+				CreatedAt: m.CreatedAt.UTC().Format(time.RFC3339),
+			})
+		}
+		return writeJSON(w, struct {
+			Channel  string            `json:"channel"`
+			Topic    string            `json:"topic"`
+			Modes    string            `json:"modes"`
+			Messages []jsonChatMessage `json:"messages"`
+		}{Channel: exp.Channel, Topic: exp.Topic, Modes: exp.Modes, Messages: msgs})
+	}
+	_, err = io.WriteString(w, tui.FormatChatExport(exp))
 	return err
 }
 

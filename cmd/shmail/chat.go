@@ -271,6 +271,21 @@ func (b inboxBackend) chatMemberFromStore(m store.ChatMember) tui.ChatMember {
 	return member
 }
 
+func (b inboxBackend) ChatExport(channel string) (tui.ChatExport, error) {
+	b.TouchPresence()
+	ch, msgs, err := b.st.ExportChatChannel(b.user.ID, channel)
+	if err != nil {
+		return tui.ChatExport{}, chatFriendlyErr(err)
+	}
+	out := tui.ChatExport{Channel: ch.Name, Topic: ch.Topic, Modes: ch.ModeString()}
+	for _, m := range msgs {
+		out.Messages = append(out.Messages, tui.ChatMessage{
+			ID: m.ID, Username: m.Username, Kind: m.Kind, Body: m.Body, CreatedAt: m.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
 func chatFriendlyErr(err error) error {
 	if err == nil {
 		return nil

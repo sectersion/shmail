@@ -1249,3 +1249,45 @@ func (s *Store) SharedChatChannels(viewerID int64, targetUsername string) ([]str
 	}
 	return out, nil
 }
+
+// ExportChatChannel returns a channel and all of its messages in order for a
+// member. Non-members get ErrChatNotMember.
+func (s *Store) ExportChatChannel(userID int64, rawName string) (ChatChannel, []ChatMessage, error) {
+	name, err := NormalizeChatChannelName(rawName)
+	if err != nil {
+		return ChatChannel{}, nil, err
+	}
+	ch, err := chatChannelByName(s.db, name)
+	if err != nil {
+		return ChatChannel{}, nil, err
+	}
+	if _, err := chatMemberRank(s.db, ch.ID, userID); err != nil {
+		return ChatChannel{}, nil, err
+	}
+	rows, err := s.db.Query(
+		`SELECT m.id, m.channel_id, m.user_id, u.username, m.kind, m.body, m.created_at
+		 FROM chat_messages m JOIN users u ON u.id = m.user_id
+		 WHERE m.channel_id = ? ORDER BY m.id ASC`,
+		ch.ID,
+	)
+	if err != nil {
+		return ChatChannel{}, nil, fmt.Errorf("export chat messages: %w", err)
+	}
+	defer rows.Close()
+	var out []ChatMessage
+	for rows.Next() {
+		var (
+			m       ChatMessage
+			created int64
+		)
+		if err := rows.Scan(&m.ID, &m.ChannelID, &m.UserID, &m.Username, &m.Kind, &m.Body, &created); err != nil {
+			return ChatChannel{}, nil, fmt.Errorf("scan chat export message: %w", err)
+		}
+		m.CreatedAt = fromUnix(created)
+		out = append(out, m)
+	}
+	if err := rows.Err(); err != nil {
+		return ChatChannel{}, nil, fmt.Errorf("iterate chat export messages: %w", err)
+	}
+	return ch, out, nil
+}

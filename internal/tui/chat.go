@@ -70,6 +70,39 @@ type ChatUserInfo struct {
 	Channels []string
 }
 
+// ChatExport is a channel's full history for export.
+type ChatExport struct {
+	Channel  string
+	Topic    string
+	Modes    string
+	Messages []ChatMessage
+}
+
+// FormatChatExport renders a channel export as plain text.
+func FormatChatExport(exp ChatExport) string {
+	var b strings.Builder
+	b.WriteString("# " + exp.Channel)
+	if topic := strings.TrimSpace(exp.Topic); topic != "" {
+		b.WriteString(" — " + topic)
+	}
+	if exp.Modes != "" {
+		b.WriteString(" (" + exp.Modes + ")")
+	}
+	b.WriteString("\n")
+	for _, msg := range exp.Messages {
+		ts := msg.CreatedAt.UTC().Format(time.RFC3339)
+		switch msg.Kind {
+		case "system":
+			b.WriteString(ts + " * " + msg.Body + "\n")
+		case "me":
+			b.WriteString(ts + " * " + msg.Username + " " + msg.Body + "\n")
+		default:
+			b.WriteString(ts + " <" + msg.Username + "> " + msg.Body + "\n")
+		}
+	}
+	return b.String()
+}
+
 // ChatSearchHit is one matching chat message with a context snippet.
 type ChatSearchHit struct {
 	ID        int64
@@ -106,6 +139,7 @@ type ChatBackend interface {
 	ChatDirectory() ([]ChatDirectoryEntry, error)
 	ChatWho(channel string) ([]ChatMember, error)
 	ChatWhois(username string) (ChatUserInfo, error)
+	ChatExport(channel string) (ChatExport, error)
 }
 
 type chatState struct {
@@ -126,6 +160,7 @@ type chatState struct {
 	infoOpen      bool
 	history       []string
 	histIdx       int
+	exportView    string
 }
 
 type chatChannelsMsg struct {
@@ -179,6 +214,12 @@ type chatWhoisMsg struct {
 	username string
 	info     ChatUserInfo
 	err      error
+}
+
+type chatExportMsg struct {
+	channel string
+	export  ChatExport
+	err     error
 }
 
 func newChatState(st Styles) chatState {
@@ -239,6 +280,7 @@ func (m *Model) closeChat() tea.Cmd {
 	m.chat.searchHits = nil
 	m.chat.directoryView = false
 	m.chat.directory = nil
+	m.chat.exportView = ""
 	m.chatSetActive("")
 	m.refreshPreview()
 	return nil
@@ -316,6 +358,17 @@ func (m Model) chatWhoisCmd(username string) tea.Cmd {
 		}
 		info, err := backend.ChatWhois(username)
 		return chatWhoisMsg{username: username, info: info, err: err}
+	}
+}
+
+func (m Model) chatExportCmd(channel string) tea.Cmd {
+	backend := m.chatBackend
+	return func() tea.Msg {
+		if backend == nil {
+			return chatExportMsg{channel: channel, err: errors.New("chat is unavailable")}
+		}
+		exp, err := backend.ChatExport(channel)
+		return chatExportMsg{channel: channel, export: exp, err: err}
 	}
 }
 
@@ -468,6 +521,23 @@ func (m Model) finishChatWho(msg chatWhoMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) finishChatExport(msg chatExportMsg) (tea.Model, tea.Cmd) {
+	if msg.err != nil {
+		m.chat.err = msg.err.Error()
+		return m, nil
+	}
+	m.chat.err = ""
+	m.chat.searchQuery = ""
+	m.chat.searchHits = nil
+	m.chat.directoryView = false
+	m.chat.directory = nil
+	m.chat.exportView = FormatChatExport(msg.export)
+	m.chat.follow = false
+	m.refreshChatViewport()
+	m.chat.viewport.GotoTop()
+	return m, nil
+}
+
 func (m Model) finishChatWhois(msg chatWhoisMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		m.chat.err = msg.err.Error()
@@ -599,6 +669,13 @@ func (m Model) handleChatKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.refreshChatViewport()
 			return m, nil
 		}
+		if m.chat.exportView != "" {
+			m.chat.exportView = ""
+			m.chat.err = ""
+			m.chat.follow = true
+			m.refreshChatViewport()
+			return m, nil
+		}
 		return m, m.closeChat()
 	case "tab", "shift+tab":
 		if len(m.chat.channels) > 1 {
@@ -697,7 +774,7 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 		return m, m.closeChat()
 	}
 	if cmd == "/help" {
-		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /who [#channel] · /whois <nick> · /info · /search <query> · /quit")
+		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /who [#channel] · /whois <nick> · /info · /search <query> · /export [#channel] · /quit")
 		return m, nil
 	}
 	if cmd == "/search" {
@@ -746,6 +823,17 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.chatWhoisCmd(fields[1])
+	}
+	if cmd == "/export" {
+		channel := m.chat.active
+		if len(fields) > 1 {
+			channel = fields[1]
+		}
+		if channel == "" {
+			m.chat.err = "usage: /export [#channel]"
+			return m, nil
+		}
+		return m, m.chatExportCmd(channel)
 	}
 	if m.chat.active == "" {
 		m.chat.err = "join a channel first — /join #general"
@@ -905,6 +993,9 @@ func (m *Model) refreshChatViewport() {
 
 func (m Model) chatMessagesView(width int) string {
 	st := m.styles
+	if m.chat.exportView != "" {
+		return m.chat.exportView
+	}
 	if m.chat.searchQuery != "" {
 		return m.chatSearchView(width)
 	}

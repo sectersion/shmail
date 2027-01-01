@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -18,6 +19,7 @@ type fakeChatBackend struct {
 	directory  []ChatDirectoryEntry
 	whoMembers []ChatMember
 	whois      ChatUserInfo
+	export     ChatExport
 }
 
 func (f *fakeChatBackend) note(s string) { f.calls = append(f.calls, s) }
@@ -126,6 +128,14 @@ func (f *fakeChatBackend) ChatWhois(username string) (ChatUserInfo, error) {
 		return ChatUserInfo{}, f.err
 	}
 	return f.whois, nil
+}
+
+func (f *fakeChatBackend) ChatExport(channel string) (ChatExport, error) {
+	f.note("export " + channel)
+	if f.err != nil {
+		return ChatExport{}, f.err
+	}
+	return f.export, nil
 }
 
 func newChatTestModel(t *testing.T) (Model, *fakeChatBackend) {
@@ -442,5 +452,55 @@ func TestChatDirectoryWhoWhoisAndInfoModal(t *testing.T) {
 	m, _ = press(t, m, "esc")
 	if m.chat.infoOpen || m.screen != screenChat {
 		t.Fatalf("esc should close info modal: open=%v screen=%v", m.chat.infoOpen, m.screen)
+	}
+}
+
+func TestChatExportView(t *testing.T) {
+	m, fake := newChatTestModel(t)
+	fake.export = ChatExport{
+		Channel: "#general", Topic: "shmail lounge", Modes: "+m",
+		Messages: []ChatMessage{
+			{ID: 1, Username: "oliver", Kind: "system", Body: "created #general", CreatedAt: time.Date(2027, 1, 1, 6, 0, 0, 0, time.UTC)},
+			{ID: 2, Username: "maya", Kind: "msg", Body: "hello export", CreatedAt: time.Date(2027, 1, 1, 6, 1, 0, 0, time.UTC)},
+		},
+	}
+	m, cmd := press(t, m, ":", "i", "r", "c", "enter")
+	m = settleCmd(t, m, cmd)
+	m.chat.input.SetValue("/export #general")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "export #general") {
+		t.Fatalf("calls = %v", fake.calls)
+	}
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"# #general — shmail lounge (+m)", "2027-01-01T06:01:00Z <maya> hello export", "2027-01-01T06:00:00Z * created #general"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("export view missing %q:\n%s", want, view)
+		}
+	}
+	m, _ = press(t, m, "esc")
+	if m.chat.exportView != "" || m.screen != screenChat {
+		t.Fatalf("esc should close export view: export=%v screen=%v", m.chat.exportView != "", m.screen)
+	}
+}
+
+func TestLabChatWorkspaceOpens(t *testing.T) {
+	m := newTestLab(120, 34)
+	m, cmd := press(t, m, ":", "i", "r", "c", "enter")
+	m = settleCmd(t, m, cmd)
+	if m.screen != screenChat || m.chat.active != "#general" {
+		t.Fatalf("lab chat screen=%v active=%q", m.screen, m.chat.active)
+	}
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"channels", "#general", "@oliver", "3 members"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("lab chat missing %q:\n%s", want, view)
+		}
+	}
+	m.chat.input.SetValue("/search TUI")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "the TUI looks great") {
+		t.Fatalf("lab chat search missing result:\n%s", view)
 	}
 }

@@ -167,3 +167,22 @@ func TestChatBackendDirectoryWhoAndWhois(t *testing.T) {
 		t.Fatalf("unknown whois err = %v", err)
 	}
 }
+
+func TestChatBackendExport(t *testing.T) {
+	_, st, b := newOutboundBackend(t, nil, "")
+	if _, err := b.ChatChannels(); err != nil {
+		t.Fatalf("ChatChannels: %v", err)
+	}
+	if err := b.ChatSend("#general", "msg", "hello export"); err != nil {
+		t.Fatalf("ChatSend: %v", err)
+	}
+	exp, err := b.ChatExport("#general")
+	if err != nil || exp.Channel != "#general" || len(exp.Messages) < 2 {
+		t.Fatalf("ChatExport = %+v, %v", exp, err)
+	}
+	text := tui.FormatChatExport(exp)
+	if !strings.Contains(text, "# #general") || !strings.Contains(text, "hello export") {
+		t.Fatalf("formatted export:\n%s", text)
+	}
+	_ = st
+}

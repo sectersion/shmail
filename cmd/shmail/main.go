@@ -55,6 +55,7 @@ func main() {
 	if cfg.SeedDemo {
 		seedDemoInvite(st, cfg, logger)
 		seedDemoMail(st, cfg, logger)
+		seedDemoChat(st, cfg, logger)
 	}
 
 	srv, err := sshserver.New(cfg, st, logger, sessionHandler, runCommand)
@@ -138,6 +139,24 @@ func seedDemoMail(st *store.Store, cfg config.Config, logger *slog.Logger) {
 		return
 	}
 	logger.Info("seeded demo mail", "owner", cfg.Owner)
+}
+
+func seedDemoChat(st *store.Store, cfg config.Config, logger *slog.Logger) {
+	owner, err := st.UserByUsername(cfg.Owner)
+	if err != nil {
+		logger.Info("demo chat skipped: owner is not registered yet", "owner", cfg.Owner)
+		return
+	}
+	seeded, err := st.SeedDemoChat(owner.ID, time.Now())
+	if err != nil {
+		logger.Error("seed demo chat", "err", err)
+		return
+	}
+	if !seeded {
+		logger.Info("demo chat skipped: chat channels already exist")
+		return
+	}
+	logger.Info("seeded demo chat", "owner", cfg.Owner)
 }
 
 // sessionHandler routes register@ to the signup wizard, recover@ to the

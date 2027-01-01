@@ -25,6 +25,9 @@ Repo: https://github.com/sectersion/shmail
 - Inbound mail arrives through a Svix-verified, idempotent Resend `email.received` webhook.
 - Spam filtering with local heuristics, SPF/DKIM/DMARC signals, a per-user Bayesian learner, allow/block lists, and hidden spam.
 - Account safety: multiple SSH keys, fingerprints and last-used dates, hashed one-time recovery codes, `recover@` wizard, security activity log, per-account settings (display name, signature, timezone, theme), and non-owner account deletion.
+- Built-in IRC-style chat: `:irc` channels, ranks, modes, bans, invites, mentions with bell/title notifications, unread mention badges, FTS5 `/search`, channel directory (`/list`), `/who`, `/whois`, `/info`, `/export`, and input history.
+- Presence: `ssh who@shmail.vaultless.dev -p 2222` lists online users, idle state, away messages, and active chat channels; chat members show online/idle markers.
+- SSH command mode v2: `search`, `read`, `send`, `export`/`mbox`, `raw`, `status`, `contacts`, `rules`, `retry`, `chat export`, and `who`, with `--json` output for scripting.
 
 ## How it was built
 
@@ -35,6 +38,8 @@ Go + Charm v2 (`wish/v2`, `ssh`, `bubbletea/v2`, `bubbles/v2`, `lipgloss/v2`), p
 - Demo GIF: `docs/demo.gif`
 - Inbox screenshot: `docs/screenshots/inbox.png`
 - Settings screenshot: `docs/screenshots/settings.png`
+- Chat demo: `go run ./cmd/uilab -state chat` (also `chat-info`, `chat-directory`, `chat-search`, `chat-export`; VHS tape in `docs/demo-chat.tape`)
+- Presence: `ssh who@shmail.vaultless.dev -p 2222`
 
 ## Submission checklist
 

@@ -326,3 +326,42 @@ func TestChatDirectoryMembersInvitesAndSharedChannels(t *testing.T) {
 		t.Fatalf("unknown target err = %v", err)
 	}
 }
+
+func TestExportChatChannelAndDemoSeed(t *testing.T) {
+	s := openTestStore(t)
+	now := time.Unix(1700000000, 0).UTC()
+	oliver := insertUser(t, s.DB(), "oliver", true)
+	maya := insertUser(t, s.DB(), "maya", false)
+
+	if _, err := s.JoinChatChannel(oliver, "#general", "", now); err != nil {
+		t.Fatalf("oliver join: %v", err)
+	}
+	if _, err := s.PostChatMessage(oliver, "#general", "msg", "hello export", now.Add(time.Second)); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	ch, msgs, err := s.ExportChatChannel(oliver, "#general")
+	if err != nil || ch.Name != "#general" || len(msgs) < 2 || msgs[len(msgs)-1].Body != "hello export" {
+		t.Fatalf("ExportChatChannel = %+v, %+v, %v", ch, msgs, err)
+	}
+	if _, _, err := s.ExportChatChannel(maya, "#general"); !errors.Is(err, ErrChatNotMember) {
+		t.Fatalf("non-member export err = %v, want ErrChatNotMember", err)
+	}
+
+	s2 := openTestStore(t)
+	owner := insertUser(t, s2.DB(), "oliver", true)
+	seeded, err := s2.SeedDemoChat(owner, now)
+	if err != nil || !seeded {
+		t.Fatalf("SeedDemoChat = %v, %v", seeded, err)
+	}
+	if seeded, err := s2.SeedDemoChat(owner, now); err != nil || seeded {
+		t.Fatalf("second SeedDemoChat = %v, %v", seeded, err)
+	}
+	dir, err := s2.ListChatDirectory()
+	if err != nil || len(dir) != 2 {
+		t.Fatalf("demo directory = %+v, %v", dir, err)
+	}
+	_, demoMsgs, err := s2.ExportChatChannel(owner, "#general")
+	if err != nil || len(demoMsgs) < 4 {
+		t.Fatalf("demo export = %+v, %v", demoMsgs, err)
+	}
+}
