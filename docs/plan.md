@@ -8,7 +8,7 @@ Built for **Hack Club Clanker** — open source, live link, ship by **January 15
 
 ## 0. Clanker rules → what they mean for shmail
 
-- **Public repo, README, more than one commit** — `sectersion/shmail` is already public but has only the initial commit. Commit each milestone as a real commit; README leads with the try command, demo GIF, setup, and stack.
+- **Public repo, README, more than one commit** — `sectersion/shmail` is public with a long commit history. Keep committing each change as a real commit; README leads with the try command, demo GIF, setup, and stack.
 - **Anyone can try it from a link without building it** — there is no web UI; the try link *is* the SSH command: `ssh register@shmail.vaultless.dev -p 2222` (URI form `ssh://register@shmail.vaultless.dev:2222`). Nest can't serve port 22 and only exposes the container over IPv6, so the command carries `-p 2222` and requires an IPv6-capable client. README and the Clanker submission put the exact command front and center. A video is only a supplement.
 - **Invite codes are owner-minted and short-lived** — only the owner (Oliver) can create codes, from inside the TUI with `:invite`. Each code is single-use and expires after **15 minutes**.
 - **Ship asks for a screenshot** — capture a screenshot of the **real TUI** (not `design/tui-mockup.html`) on ship day and keep the README GIF fresh.
@@ -35,7 +35,7 @@ Built for **Hack Club Clanker** — open source, live link, ship by **January 15
 - **Any web UI** — no landing page, no webmail, no browser terminal. The HTTP port exists solely for the Resend webhook. SSH only.
 - **Linking existing inboxes (Gmail etc.)** — deferred. Leave room with a `source` column on accounts/messages and an importer interface so it can be added later without a migration.
 - **Self-hosted SMTP/MX** — a headache; Resend handles both directions now. Keep a `Mailer` interface (`Send`, `FetchReceived`) so a Postfix/SMTP backend can be dropped in later. The shmail *app* stays self-hostable (single binary + SQLite + Dockerfile).
-- **Folders/labels (Inbox/Sent/Spam), multiple inboxes per account, spam filters, attachments UI, vanity `shmail.sh` domain, key-rotation UI.** Cut from the MVP — one timeline for now; the data model keeps `direction` so folders can be layered on later.
+- **Folders/labels (Inbox/Sent/Spam), multiple inboxes per account, attachments UI, vanity `shmail.sh` domain.** Cut from the MVP — one timeline; spam filtering and key management shipped in the post-M5 backlog, and the data model keeps `direction` so folders can be layered on later. Attachments remain a research spike only ([docs/attachments-spike.md](attachments-spike.md)).
 - **Email-based recovery** — never in scope: you can't email someone locked out of their email. One-time recovery codes and the `recover@` flow are implemented instead (see Account recovery).
 - **Normal email clients (IMAP/SMTP)** — keys aren't passwords; out of scope.
 - **Admin CLI** — codes are minted by the owner from the TUI, not from a command line.
