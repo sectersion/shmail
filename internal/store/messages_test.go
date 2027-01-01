@@ -100,22 +100,29 @@ func TestMarkThreadReadUnread(t *testing.T) {
 			t.Fatalf("InsertMessage: %v", err)
 		}
 	}
-	if err := s.MarkThreadRead(th.ID); err != nil {
+	if err := s.MarkThreadRead(uid, th.ID); err != nil {
 		t.Fatalf("MarkThreadRead: %v", err)
 	}
 	threads, _ := s.ListThreads(uid)
 	if threads[0].UnreadCount != 0 {
 		t.Fatalf("unread after read = %d, want 0", threads[0].UnreadCount)
 	}
-	if err := s.MarkThreadUnread(th.ID); err != nil {
+	if err := s.MarkThreadUnread(uid, th.ID); err != nil {
 		t.Fatalf("MarkThreadUnread: %v", err)
 	}
 	threads, _ = s.ListThreads(uid)
 	if threads[0].UnreadCount != 1 {
 		t.Fatalf("unread after unread = %d, want 1", threads[0].UnreadCount)
 	}
-	if err := s.MarkThreadRead(9999); !errors.Is(err, ErrNotFound) {
+	if err := s.MarkThreadRead(uid, 9999); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("MarkThreadRead missing = %v, want ErrNotFound", err)
+	}
+	other := insertUser(t, s.DB(), "maya", false)
+	if err := s.MarkThreadRead(other, th.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("MarkThreadRead other user = %v, want ErrNotFound", err)
+	}
+	if err := s.MarkThreadUnread(other, th.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("MarkThreadUnread other user = %v, want ErrNotFound", err)
 	}
 }
 

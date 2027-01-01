@@ -102,6 +102,9 @@ func (s *Store) RegisterWithInvite(code, username string, k KeyInput, now time.T
 	if err := insertKey(tx, userID, k, now); err != nil {
 		return User{}, err
 	}
+	if err := insertAccountEvent(tx, userID, "account_created", "account created", username, now); err != nil {
+		return User{}, err
+	}
 
 	upd, err := tx.Exec(`UPDATE invites SET used_by = ?, used_at = ? WHERE code = ? AND used_by IS NULL`, userID, now.Unix(), code)
 	if err != nil {
@@ -152,6 +155,9 @@ func (s *Store) RegisterOwner(ownerUsername, username string, k KeyInput, now ti
 		return User{}, fmt.Errorf("create owner %q: %w", username, err)
 	}
 	if err := insertKey(tx, userID, k, now); err != nil {
+		return User{}, err
+	}
+	if err := insertAccountEvent(tx, userID, "account_created", "owner account created", username, now); err != nil {
 		return User{}, err
 	}
 	if err := tx.Commit(); err != nil {

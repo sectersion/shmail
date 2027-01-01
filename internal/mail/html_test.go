@@ -71,6 +71,16 @@ func TestHTMLToText(t *testing.T) {
 			in:   "<p>hello</p><div",
 			want: "hello",
 		},
+		{
+			name: "uppercase script closing tag dropped",
+			in:   "<P>Safe</P><SCRIPT>alert('x')</sCrIpT>",
+			want: "Safe",
+		},
+		{
+			name: "unclosed script drops remainder",
+			in:   "<p>Safe</p><script>alert('x')",
+			want: "Safe",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

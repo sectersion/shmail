@@ -132,6 +132,16 @@ func TestFormatAddress(t *testing.T) {
 	}
 }
 
+func TestFormatAddressSanitizesDisplayName(t *testing.T) {
+	got := FormatAddress("Maya\r\nBcc: evil@example.com", "maya@chen.dev")
+	if strings.ContainsAny(got, "\r\n") {
+		t.Fatalf("FormatAddress = %q, want single-line", got)
+	}
+	if got != `"Maya Bcc: evil@example.com" <maya@chen.dev>` {
+		t.Fatalf("FormatAddress = %q", got)
+	}
+}
+
 func TestSplitAddressList(t *testing.T) {
 	list, err := SplitAddressList("maya@chen.dev, Maya Chen <maya@chen.dev>, \"Chen, Maya\" <m2@chen.dev>")
 	if err != nil {
@@ -251,6 +261,25 @@ func TestSanitizeText(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := SanitizeText(tc.in); got != tc.want {
 				t.Errorf("SanitizeText(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSanitizeHeader(t *testing.T) {
+	tests := []struct {
+		name, in, want string
+	}{
+		{"plain", "hello world", "hello world"},
+		{"folding whitespace", "hello\n\t  world", "hello world"},
+		{"control and ansi stripped", "a\x07 \x1b[31mred\x1b[0m", "a red"},
+		{"bidi stripped", "safe\u202etext", "safetext"},
+		{"empty", " \n\t ", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SanitizeHeader(tc.in); got != tc.want {
+				t.Errorf("SanitizeHeader(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
 	}

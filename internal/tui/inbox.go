@@ -24,6 +24,27 @@ type InboxBackend interface {
 	MintInvite() (InviteInfo, error)
 	// Keys lists the public keys enrolled on the account.
 	Keys() ([]SSHKeyInfo, error)
+	// AddKey validates and enrolls a pasted authorized-key line.
+	AddKey(authorizedKey string) (SSHKeyInfo, error)
+	// RemoveKey deletes one key by id, refusing to remove the last key.
+	RemoveKey(keyID string) error
+	// RenameKey updates a key's label.
+	RenameKey(keyID, label string) error
+	// RecoveryCodeCount returns how many unused recovery codes exist.
+	RecoveryCodeCount() (int, error)
+	// GenerateRecoveryCodes replaces the account's unused codes with a fresh
+	// set and returns the plaintext codes once.
+	GenerateRecoveryCodes() ([]string, error)
+	// MintRecoveryFor creates one owner-minted recovery code for username.
+	MintRecoveryFor(username string) (string, error)
+	// ListUsers returns every account with key/recovery counts (owner only).
+	ListUsers() ([]UserInfo, error)
+	// Settings returns the signed-in user's display name and signature.
+	Settings() (SettingsInfo, error)
+	// SaveSettings validates and stores the signed-in user's profile settings.
+	SaveSettings(info SettingsInfo) error
+	// Activity returns the signed-in user's recent account activity, newest first.
+	Activity() ([]ActivityInfo, error)
 	// Send stores and delivers a validated message from the signed-in user.
 	// On a delivery failure the returned outcome still carries the stored
 	// message id so the draft can be retried in place.
@@ -89,11 +110,36 @@ type InviteInfo struct {
 
 // SSHKeyInfo is one public key on the signed-in account.
 type SSHKeyInfo struct {
+	ID          string
 	Label       string
 	Type        string
 	Fingerprint string
 	Added       time.Time
+	LastUsed    time.Time
 	Current     bool
+}
+
+// UserInfo is an account row for the owner's :users list.
+type UserInfo struct {
+	Username      string
+	IsOwner       bool
+	CreatedAt     time.Time
+	KeyCount      int
+	RecoveryCount int
+}
+
+// SettingsInfo is the signed-in user's display name and mail signature.
+type SettingsInfo struct {
+	DisplayName string
+	Signature   string
+}
+
+// ActivityInfo is one account security/activity log entry.
+type ActivityInfo struct {
+	Kind   string
+	Detail string
+	Actor  string
+	At     time.Time
 }
 
 type threadsLoadedMsg struct {
@@ -119,9 +165,65 @@ type inviteMintedMsg struct {
 	err    error
 }
 
+type inviteTickMsg struct {
+	seq int
+}
+
+func inviteTickCmd(seq int) tea.Cmd {
+	return tea.Tick(time.Second, func(time.Time) tea.Msg {
+		return inviteTickMsg{seq: seq}
+	})
+}
+
 type keysLoadedMsg struct {
-	keys []SSHKeyInfo
-	err  error
+	keys          []SSHKeyInfo
+	recoveryCount int
+	err           error
+}
+
+type keyAddedMsg struct {
+	key SSHKeyInfo
+	err error
+}
+
+type keyRemovedMsg struct {
+	label string
+	err   error
+}
+
+type keyRenamedMsg struct {
+	label string
+	err   error
+}
+
+type recoveryCodesMsg struct {
+	codes []string
+	err   error
+}
+
+type recoveryMintedMsg struct {
+	username string
+	code     string
+	err      error
+}
+
+type usersLoadedMsg struct {
+	users []UserInfo
+	err   error
+}
+
+type settingsLoadedMsg struct {
+	settings SettingsInfo
+	err      error
+}
+
+type settingsSavedMsg struct {
+	err error
+}
+
+type activityLoadedMsg struct {
+	events []ActivityInfo
+	err    error
 }
 
 type blockResultMsg struct {
@@ -267,7 +369,8 @@ func (m Model) loadKeysCmd() tea.Cmd {
 	}
 	return func() tea.Msg {
 		keys, err := backend.Keys()
-		return keysLoadedMsg{keys: keys, err: err}
+		count, _ := backend.RecoveryCodeCount()
+		return keysLoadedMsg{keys: keys, recoveryCount: count, err: err}
 	}
 }
 
@@ -877,12 +980,14 @@ func (m Model) finishInviteMinted(msg inviteMintedMsg) (tea.Model, tea.Cmd) {
 	}
 	m.inviteCode = msg.invite.Code
 	m.inviteExpires = msg.invite.Expires
+	m.inviteSeq++
 	m.modal = modalInvite
-	return m, nil
+	return m, inviteTickCmd(m.inviteSeq)
 }
 
 func (m Model) finishKeysLoaded(msg keysLoadedMsg) (tea.Model, tea.Cmd) {
 	m.keysLoaded = true
+	m.recoveryCount = msg.recoveryCount
 	if msg.err != nil {
 		m.keysErr = "couldn't load keys — try :keys again"
 		return m, nil

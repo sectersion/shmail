@@ -1,6 +1,7 @@
 // Command shmail is the shmail SSH server: a Wish server that serves the
-// register wizard at register@ and the signed-in inbox at every other
-// username, with public-key authentication against the SQLite store.
+// register wizard at register@, the recovery wizard at recover@, and the
+// signed-in inbox at every other username, with public-key authentication
+// against the SQLite store.
 package main
 
 import (
@@ -20,6 +21,7 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 
 	"github.com/sectersion/shmail/internal/config"
+	"github.com/sectersion/shmail/internal/mail"
 	"github.com/sectersion/shmail/internal/resend"
 	sshserver "github.com/sectersion/shmail/internal/ssh"
 	"github.com/sectersion/shmail/internal/store"
@@ -69,6 +71,9 @@ func main() {
 		Addr:              cfg.HTTPAddr,
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	done := make(chan os.Signal, 1)
@@ -131,12 +136,16 @@ func seedDemoMail(st *store.Store, cfg config.Config, logger *slog.Logger) {
 	logger.Info("seeded demo mail", "owner", cfg.Owner)
 }
 
-// sessionHandler routes register@ to the signup wizard and everyone else to
-// their signed-in inbox.
+// sessionHandler routes register@ to the signup wizard, recover@ to the
+// recovery wizard, and everyone else to their signed-in inbox.
 func sessionHandler(s ssh.Session, st *store.Store, cfg config.Config) (tea.Model, []tea.ProgramOption) {
 	if s.User() == sshserver.RegisterUser {
 		backend := registerBackend{st: st, cfg: cfg, key: keyInputFromSSH(s.PublicKey())}
 		return tui.NewRegisterSession(backend), nil
+	}
+	if s.User() == sshserver.RecoverUser {
+		backend := recoverBackend{st: st, cfg: cfg, key: keyInputFromSSH(s.PublicKey())}
+		return tui.NewRecoverSession(backend), nil
 	}
 	u, err := st.UserByUsername(s.User())
 	if err != nil {
@@ -146,6 +155,16 @@ func sessionHandler(s ssh.Session, st *store.Store, cfg config.Config) (tea.Mode
 	if key := s.PublicKey(); key != nil {
 		keyType = keyTypeLabel(key.Type())
 		fp = gossh.FingerprintSHA256(key)
+	}
+	loginDetail := "signed in"
+	if keyType != "" {
+		loginDetail += " with " + keyType
+	}
+	if fp != "" {
+		loginDetail += " " + shortFingerprint(fp)
+	}
+	if err := st.AddAccountEvent(u.ID, "login", loginDetail, u.Username, time.Now()); err != nil {
+		slog.Default().Error("record login event", "user", u.Username, "err", err)
 	}
 	acct := tui.Account{
 		Username: u.Username,
@@ -208,6 +227,12 @@ func (b registerBackend) CheckInvite(code string) error {
 }
 
 func (b registerBackend) CheckUsername(code, username string) error {
+	if err := mail.ValidateUsername(username); err != nil {
+		if errors.Is(err, mail.ErrUsernameReserved) {
+			return errors.New("that username is reserved — pick another")
+		}
+		return errors.New("3–30 chars: letters, numbers, . _ - (start with a letter or number)")
+	}
 	if code == "" {
 		n, err := b.st.CountUsers()
 		if err != nil {
@@ -232,6 +257,12 @@ func (b registerBackend) CheckUsername(code, username string) error {
 }
 
 func (b registerBackend) Register(code, username string) (tui.Account, error) {
+	if err := mail.ValidateUsername(username); err != nil {
+		if errors.Is(err, mail.ErrUsernameReserved) {
+			return tui.Account{}, errors.New("that username is reserved — pick another")
+		}
+		return tui.Account{}, errors.New("3–30 chars: letters, numbers, . _ - (start with a letter or number)")
+	}
 	now := time.Now()
 	var (
 		u   store.User

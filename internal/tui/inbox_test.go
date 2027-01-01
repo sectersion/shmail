@@ -21,6 +21,32 @@ type fakeInboxBackend struct {
 	keysErr   error
 	invite    InviteInfo
 
+	addKeyCalls    []string
+	addKeyErr      error
+	removeKeyCalls []string
+	removeKeyErr   error
+	renameKeyCalls []string
+	renameKeyErr   error
+
+	recoveryCount      int
+	generateErr        error
+	generatedCodes     []string
+	mintRecoveryCalls  []string
+	mintRecoveryCode   string
+	mintRecoveryErr    error
+	users              []UserInfo
+	usersErr           error
+	listUsersCalls     int
+	settings           SettingsInfo
+	settingsErr        error
+	saveSettingsErr    error
+	settingsCalls      int
+	saveSettingsCalls  []SettingsInfo
+	activity           []ActivityInfo
+	activityErr        error
+	activityCalls      int
+	lastAddedKeyResult SSHKeyInfo
+
 	sendErr      error
 	sendOutcome  SendOutcome
 	onSend       func(SendRequest) (SendOutcome, error)
@@ -242,6 +268,119 @@ func (f *fakeInboxBackend) MintInvite() (InviteInfo, error) {
 
 func (f *fakeInboxBackend) Keys() ([]SSHKeyInfo, error) {
 	return f.keys, f.keysErr
+}
+
+func (f *fakeInboxBackend) AddKey(authorizedKey string) (SSHKeyInfo, error) {
+	f.addKeyCalls = append(f.addKeyCalls, authorizedKey)
+	if f.addKeyErr != nil {
+		return SSHKeyInfo{}, f.addKeyErr
+	}
+	k := f.lastAddedKeyResult
+	if k.Fingerprint == "" {
+		k = SSHKeyInfo{
+			ID:          fmt.Sprintf("k%d", len(f.keys)+1),
+			Label:       "pasted@laptop",
+			Type:        "ed25519",
+			Fingerprint: "SHA256:pastedkey",
+			Added:       time.Now(),
+		}
+	}
+	if k.ID == "" {
+		k.ID = fmt.Sprintf("k%d", len(f.keys)+1)
+	}
+	f.keys = append(f.keys, k)
+	return k, nil
+}
+
+func (f *fakeInboxBackend) RemoveKey(keyID string) error {
+	f.removeKeyCalls = append(f.removeKeyCalls, keyID)
+	if f.removeKeyErr != nil {
+		return f.removeKeyErr
+	}
+	for i := range f.keys {
+		if f.keys[i].ID == keyID {
+			f.keys = append(f.keys[:i], f.keys[i+1:]...)
+			return nil
+		}
+	}
+	return nil
+}
+
+func (f *fakeInboxBackend) RenameKey(keyID, label string) error {
+	f.renameKeyCalls = append(f.renameKeyCalls, keyID+":"+label)
+	if f.renameKeyErr != nil {
+		return f.renameKeyErr
+	}
+	for i := range f.keys {
+		if f.keys[i].ID == keyID {
+			f.keys[i].Label = label
+		}
+	}
+	return nil
+}
+
+func (f *fakeInboxBackend) RecoveryCodeCount() (int, error) {
+	return f.recoveryCount, nil
+}
+
+func (f *fakeInboxBackend) GenerateRecoveryCodes() ([]string, error) {
+	if f.generateErr != nil {
+		return nil, f.generateErr
+	}
+	if len(f.generatedCodes) > 0 {
+		f.recoveryCount = len(f.generatedCodes)
+		return append([]string(nil), f.generatedCodes...), nil
+	}
+	codes := []string{
+		"AAAA-2222-3333", "BBBB-2222-3333", "CCCC-2222-3333", "DDDD-2222-3333",
+		"EEEE-2222-3333", "FFFF-2222-3333", "GGGG-2222-3333", "HHHH-2222-3333",
+	}
+	f.recoveryCount = len(codes)
+	return codes, nil
+}
+
+func (f *fakeInboxBackend) MintRecoveryFor(username string) (string, error) {
+	f.mintRecoveryCalls = append(f.mintRecoveryCalls, username)
+	if f.mintRecoveryErr != nil {
+		return "", f.mintRecoveryErr
+	}
+	if f.mintRecoveryCode != "" {
+		return f.mintRecoveryCode, nil
+	}
+	return "K7QM-2XPA-9RTF", nil
+}
+
+func (f *fakeInboxBackend) ListUsers() ([]UserInfo, error) {
+	f.listUsersCalls++
+	if f.usersErr != nil {
+		return nil, f.usersErr
+	}
+	return append([]UserInfo(nil), f.users...), nil
+}
+
+func (f *fakeInboxBackend) Settings() (SettingsInfo, error) {
+	f.settingsCalls++
+	if f.settingsErr != nil {
+		return SettingsInfo{}, f.settingsErr
+	}
+	return f.settings, nil
+}
+
+func (f *fakeInboxBackend) SaveSettings(info SettingsInfo) error {
+	f.saveSettingsCalls = append(f.saveSettingsCalls, info)
+	if f.saveSettingsErr != nil {
+		return f.saveSettingsErr
+	}
+	f.settings = info
+	return nil
+}
+
+func (f *fakeInboxBackend) Activity() ([]ActivityInfo, error) {
+	f.activityCalls++
+	if f.activityErr != nil {
+		return nil, f.activityErr
+	}
+	return append([]ActivityInfo(nil), f.activity...), nil
 }
 
 func liveThreads() []Thread {
@@ -483,6 +622,17 @@ func TestLiveInboxInviteOwnerOnly(t *testing.T) {
 	if backend.mintCalls != 1 {
 		t.Fatalf("non-owner should not call MintInvite, calls=%d", backend.mintCalls)
 	}
+
+	// Recovery status is shown in the keys modal when codes exist.
+	backend.recoveryCount = 3
+	m, cmd = press(t, m, "esc")
+	m, cmd = press(t, m, ":", "k", "e", "y", "s", "enter")
+	m = settleCmd(t, m, cmd)
+	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "3 unused recovery codes") || strings.Contains(v, "No recovery codes yet") {
+		t.Fatalf("keys modal recovery status:\n%s", v)
+	}
+	backend.recoveryCount = 0
+	m, _ = press(t, m, "esc")
 
 	// Backend failure reopens the palette with an error.
 	failing := &fakeInboxBackend{threads: liveThreads(), mintErr: errors.New("db down")}

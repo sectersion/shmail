@@ -209,6 +209,99 @@ func TestSendStoresAndDeliversThroughResend(t *testing.T) {
 	}
 }
 
+func TestSettingsApplyToOutboundMail(t *testing.T) {
+	rc := newResendCapture(t)
+	cfg, st, b := newOutboundBackend(t, rc, "re_live_key")
+
+	if got, err := b.Settings(); err != nil || got != (tui.SettingsInfo{}) {
+		t.Fatalf("default Settings = %+v, %v", got, err)
+	}
+	if err := b.SaveSettings(tui.SettingsInfo{
+		DisplayName: "  Oliver\r\nBigbee\x1b[31m ",
+		Signature:   "Sent from\tshmail\x1b[0m",
+	}); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	got, err := b.Settings()
+	if err != nil {
+		t.Fatalf("Settings: %v", err)
+	}
+	if got.DisplayName != "Oliver Bigbee" || got.Signature != "Sent from shmail" {
+		t.Fatalf("sanitized settings = %+v", got)
+	}
+	if err := b.SaveSettings(tui.SettingsInfo{DisplayName: strings.Repeat("a", maxDisplayNameRunes+1)}); err == nil || !strings.Contains(err.Error(), "display name") {
+		t.Fatalf("long display name error = %v", err)
+	}
+	if err := b.SaveSettings(tui.SettingsInfo{Signature: strings.Repeat("a", maxSignatureRunes+1)}); err == nil || !strings.Contains(err.Error(), "signature") {
+		t.Fatalf("long signature error = %v", err)
+	}
+
+	if _, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hello", Body: "hi from ssh"}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	payload := rc.lastSend()
+	if payload["from"] != "Oliver Bigbee <oliver@"+cfg.Domain+">" {
+		t.Fatalf("from = %v, want display name with the authenticated address", payload["from"])
+	}
+	wantText := "hi from ssh\n\n-- \nSent from shmail"
+	if payload["text"] != wantText {
+		t.Fatalf("text = %q, want %q", payload["text"], wantText)
+	}
+	msgs, err := st.ListUserMessages(b.user.ID)
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("messages = %+v, %v", msgs, err)
+	}
+	if msgs[0].FromName != "Oliver Bigbee" || msgs[0].BodyText != wantText {
+		t.Fatalf("stored message = %+v", msgs[0])
+	}
+	ths, err := b.LoadThreads("")
+	if err != nil || len(ths) != 1 {
+		t.Fatalf("threads = %+v, %v", ths, err)
+	}
+	if ths[0].FromName != "Oliver Bigbee" {
+		t.Fatalf("sent thread FromName = %q, want display name", ths[0].FromName)
+	}
+
+	// Clearing settings restores the username and removes the signature.
+	if err := b.SaveSettings(tui.SettingsInfo{}); err != nil {
+		t.Fatalf("clear settings: %v", err)
+	}
+	if _, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "again", Body: "plain"}); err != nil {
+		t.Fatalf("Send after clear: %v", err)
+	}
+	payload = rc.lastSend()
+	if payload["from"] != "oliver <oliver@"+cfg.Domain+">" || payload["text"] != "plain" {
+		t.Fatalf("payload after clear = %v", payload)
+	}
+}
+
+func TestRetryKeepsDisplayNameAndSignature(t *testing.T) {
+	rc := newResendCapture(t)
+	cfg, _, b := newOutboundBackend(t, rc, "re_live_key")
+	if err := b.SaveSettings(tui.SettingsInfo{DisplayName: "Oliver Bigbee", Signature: "Sent from shmail"}); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	rc.setSendFn(func(w http.ResponseWriter, payload map[string]any) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"name":"server_error","message":"boom"}`))
+	})
+	out, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "hello", Body: "first try"})
+	if err == nil {
+		t.Fatal("expected first send to fail")
+	}
+	rc.setSendFn(nil)
+	if _, err := b.Retry(out.MessageID); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	payload := rc.lastSend()
+	if payload["from"] != "Oliver Bigbee <oliver@"+cfg.Domain+">" {
+		t.Fatalf("retry from = %v", payload["from"])
+	}
+	if payload["text"] != "first try\n\n-- \nSent from shmail" {
+		t.Fatalf("retry text = %q", payload["text"])
+	}
+}
+
 func TestSendCCBCCAndReplyAll(t *testing.T) {
 	rc := newResendCapture(t)
 	_, st, b := newOutboundBackend(t, rc, "re_live_key")

@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/sectersion/shmail/internal/mail"
 )
 
 // Config is everything shmail reads from the environment. Only the two Resend
@@ -25,10 +27,7 @@ type Config struct {
 	SeedDemo            bool
 }
 
-var (
-	domainRe   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
-	usernameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,29}$`)
-)
+var domainRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
 // Load reads the shmail environment variables, applies defaults, and validates
 // the result.
@@ -72,8 +71,8 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("SHMAIL_DOMAIN %q is not a valid domain", c.Domain)
 	}
 	c.Owner = strings.ToLower(strings.TrimSpace(c.Owner))
-	if !usernameRe.MatchString(c.Owner) {
-		return fmt.Errorf("SHMAIL_OWNER %q is not a valid username (3-30 chars: a-z, 0-9, . _ -)", c.Owner)
+	if err := mail.ValidateUsername(c.Owner); err != nil {
+		return fmt.Errorf("SHMAIL_OWNER %q: %w", c.Owner, err)
 	}
 	if strings.TrimSpace(c.DB) == "" {
 		return fmt.Errorf("SHMAIL_DB must not be empty")

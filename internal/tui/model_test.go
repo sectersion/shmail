@@ -397,8 +397,9 @@ func TestDisconnectedAnyKeyReconnects(t *testing.T) {
 func TestLayoutFitsAllStates(t *testing.T) {
 	sizes := [][2]int{{140, 40}, {120, 34}, {100, 30}, {80, 24}, {68, 22}, {60, 20}}
 	names := []string{
-		"inbox", "preview", "help", "keys", "invite", "command", "compose",
-		"reply", "search", "disconnected", "register", "register-user",
+		"inbox", "preview", "help", "keys", "keys-add", "recovery", "users", "settings", "activity",
+		"invite", "command", "compose", "reply", "search", "disconnected",
+		"raw", "contacts", "drafts", "rules", "register", "register-user",
 		"register-done", "toast",
 	}
 	for _, sz := range sizes {
@@ -635,6 +636,24 @@ func buildState(t *testing.T, m Model, name string) Model {
 		m, _ = press(t, m, "?")
 	case "keys":
 		m, _ = press(t, m, ":", "k", "e", "y", "s", "enter")
+	case "keys-add":
+		m, _ = press(t, m, ":", "k", "e", "y", "s", " ", "a", "d", "d", "enter")
+	case "recovery":
+		m, _ = press(t, m, ":", "r", "e", "c", "o", "v", "e", "r", "y", "enter")
+	case "users":
+		m, _ = press(t, m, ":", "u", "s", "e", "r", "s", "enter")
+	case "settings":
+		m, _ = press(t, m, ":", "s", "e", "t", "t", "i", "n", "g", "s", "enter")
+	case "activity":
+		m, _ = press(t, m, ":", "a", "c", "t", "i", "v", "i", "t", "y", "enter")
+	case "raw":
+		m, _ = press(t, m, ":", "r", "a", "w", "enter")
+	case "contacts":
+		m, _ = press(t, m, ":", "c", "o", "n", "t", "a", "c", "t", "s", "enter")
+	case "drafts":
+		m, _ = press(t, m, ":", "d", "r", "a", "f", "t", "s", "enter")
+	case "rules":
+		m, _ = press(t, m, ":", "r", "u", "l", "e", "s", "enter")
 	case "invite":
 		m, _ = press(t, m, ":", "i", "n", "v", "i", "t", "e", "enter")
 	case "command":

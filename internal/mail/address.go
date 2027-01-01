@@ -89,7 +89,7 @@ func unquoteName(s string) string {
 // FormatAddress renders a mailbox as "Name <addr>" (quoting the name when it
 // contains specials) or just "addr" when the name is empty.
 func FormatAddress(name, addr string) string {
-	name = strings.TrimSpace(name)
+	name = SanitizeHeader(name)
 	if name == "" {
 		return addr
 	}

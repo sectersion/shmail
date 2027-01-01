@@ -22,6 +22,7 @@ type screen int
 const (
 	screenInbox screen = iota
 	screenRegister
+	screenRecover
 )
 
 type modalKind int
@@ -38,6 +39,11 @@ const (
 	modalDrafts
 	modalRules
 	modalDisconnected
+	modalKeyAdd
+	modalRecovery
+	modalUsers
+	modalSettings
+	modalActivity
 )
 
 type focusKind int
@@ -80,6 +86,7 @@ type Model struct {
 	cmdError      string
 	inviteCode    string
 	inviteExpires time.Time
+	inviteSeq     int
 	rawText       string
 	contacts      []Contact
 	draftSeq      int
@@ -92,16 +99,36 @@ type Model struct {
 	rulesLoaded   bool
 	rulesErr      string
 
-	sshKeys    []SSHKeyInfo
-	keysLoaded bool
-	keysErr    string
+	sshKeys        []SSHKeyInfo
+	keysLoaded     bool
+	keysErr        string
+	recoveryCount  int
+	keyInput       textinput.Model
+	keyErr         string
+	keyBusy        bool
+	recoveryCodes  []string
+	recoveryFor    string
+	users          []UserInfo
+	usersLoaded    bool
+	usersErr       string
+	settingsName   textinput.Model
+	settingsSig    textinput.Model
+	settingsFocus  int
+	settingsBusy   bool
+	settingsErr    string
+	activity       []ActivityInfo
+	activityLoaded bool
+	activityErr    string
 
-	inboxBackend InboxBackend
-	compose      composeState
-	reg          registerState
-	regBackend   RegisterBackend
-	regDomain    string
-	initCmd      tea.Cmd
+	inboxBackend   InboxBackend
+	compose        composeState
+	reg            registerState
+	regBackend     RegisterBackend
+	regDomain      string
+	recover        recoverState
+	recoverBackend RecoverBackend
+	recoverDomain  string
+	initCmd        tea.Cmd
 
 	spinner  spinner.Model
 	busy     bool
@@ -125,18 +152,21 @@ func NewLab() Model {
 	sp.Style = st.Spinner
 
 	m := Model{
-		styles:      st,
-		keys:        km,
-		help:        h,
-		screen:      screenInbox,
-		focus:       focusList,
-		account:     SeedAccount(),
-		threads:     SeedThreads(),
-		viewport:    viewport.New(viewport.WithWidth(60), viewport.WithHeight(20)),
-		searchInput: newSearchInput(st),
-		cmdInput:    newInput(st, "type a command…", 40),
-		spinner:     sp,
-		uid:         100,
+		styles:       st,
+		keys:         km,
+		help:         h,
+		screen:       screenInbox,
+		focus:        focusList,
+		account:      SeedAccount(),
+		threads:      SeedThreads(),
+		viewport:     viewport.New(viewport.WithWidth(60), viewport.WithHeight(20)),
+		searchInput:  newSearchInput(st),
+		cmdInput:     newInput(st, "type a command…", 40),
+		keyInput:     newInput(st, "ssh-ed25519 AAAA… comment", 4096),
+		settingsName: newInput(st, "e.g. Oliver Bigbee", 80),
+		settingsSig:  newInput(st, "e.g. sent from shmail", 500),
+		spinner:      sp,
+		uid:          100,
 	}
 	return m
 }
@@ -193,8 +223,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
-		if m.screen == screenRegister {
-			// Repaint the register card in full on every spinner frame too:
+		if m.screen == screenRegister || m.screen == screenRecover {
+			// Repaint the wizard card in full on every spinner frame too:
 			// incremental diffs are what garble the screen on some terminals.
 			return m, tea.Batch(cmd, clearScreenCmd())
 		}
@@ -240,8 +270,48 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case inviteMintedMsg:
 		return m.finishInviteMinted(msg)
 
+	case inviteTickMsg:
+		if msg.seq != m.inviteSeq || m.modal != modalInvite || m.inviteExpires.IsZero() {
+			return m, nil
+		}
+		return m, inviteTickCmd(msg.seq)
+
 	case keysLoadedMsg:
 		return m.finishKeysLoaded(msg)
+
+	case keyAddedMsg:
+		return m.finishKeyAdded(msg)
+
+	case keyRemovedMsg:
+		return m.finishKeyRemoved(msg)
+
+	case keyRenamedMsg:
+		return m.finishKeyRenamed(msg)
+
+	case recoveryCodesMsg:
+		return m.finishRecoveryCodes(msg)
+
+	case recoveryMintedMsg:
+		return m.finishRecoveryMinted(msg)
+
+	case usersLoadedMsg:
+		return m.finishUsersLoaded(msg)
+
+	case settingsLoadedMsg:
+		return m.finishSettingsLoaded(msg)
+
+	case settingsSavedMsg:
+		return m.finishSettingsSaved(msg)
+
+	case activityLoadedMsg:
+		return m.finishActivityLoaded(msg)
+
+	case recoverCheckedMsg:
+		cmd := m.finishRecoverCheck(msg)
+		return m, tea.Batch(cmd, clearScreenCmd())
+
+	case recoverDoneMsg:
+		return m.finishRecoverDone(msg), clearScreenCmd()
 
 	case blockResultMsg:
 		return m.finishBlockResult(msg)
@@ -276,9 +346,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case rulesLoadedMsg:
 		return m.finishRulesLoaded(msg)
 
+	case tea.PasteMsg:
+		return m.handlePaste(msg)
+
 	case tea.KeyPressMsg:
 		if m.screen == screenRegister {
 			nm, cmd := m.handleRegisterKey(msg)
+			return nm, tea.Batch(cmd, clearScreenCmd())
+		}
+		if m.screen == screenRecover {
+			nm, cmd := m.handleRecoverKey(msg)
 			return nm, tea.Batch(cmd, clearScreenCmd())
 		}
 		return m.handleInboxKey(msg)
@@ -297,6 +374,11 @@ func (m *Model) applyStylesToInputs() {
 	m.compose.body.SetStyles(st.TextArea)
 	m.reg.invite.SetStyles(st.Input)
 	m.reg.username.SetStyles(st.Input)
+	m.keyInput.SetStyles(st.Input)
+	m.settingsName.SetStyles(st.Input)
+	m.settingsSig.SetStyles(st.Input)
+	m.recover.username.SetStyles(st.Input)
+	m.recover.code.SetStyles(st.Input)
 }
 
 // ---------- threads ----------
@@ -307,7 +389,10 @@ func (m Model) visibleIdx() []int {
 		if t.IsSpam != m.spamView {
 			continue
 		}
-		if m.matchesQuery(t, m.query) {
+		// Live sessions already got server-filtered threads from LoadThreads;
+		// re-filtering locally can hide valid matches (for example subject:
+		// matching a reply's own subject, or UTC date boundaries).
+		if m.liveInbox() || m.matchesQuery(t, m.query) {
 			idx = append(idx, i)
 		}
 	}
@@ -445,6 +530,27 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case modalDrafts:
 		return m.updateDraftsKey(msg)
+	case modalKeyAdd:
+		return m.updateKeyAddKey(msg)
+	case modalRecovery:
+		if k == "esc" || k == "?" || k == "q" || k == "enter" {
+			m.modal = modalNone
+			m.recoveryCodes = nil
+			m.recoveryFor = ""
+		}
+		return m, nil
+	case modalUsers:
+		if k == "esc" || k == "?" || k == "q" || k == "enter" {
+			m.modal = modalNone
+		}
+		return m, nil
+	case modalSettings:
+		return m.updateSettingsKey(msg)
+	case modalActivity:
+		if k == "esc" || k == "?" || k == "q" || k == "enter" {
+			m.modal = modalNone
+		}
+		return m, nil
 	case modalHelp, modalKeys, modalInvite, modalRaw, modalContacts, modalRules:
 		if k == "esc" || k == "?" || k == "q" || k == "enter" {
 			m.modal = modalNone
@@ -582,9 +688,12 @@ func (m Model) quitSession() (tea.Model, tea.Cmd) {
 func (m Model) View() tea.View {
 	content := "loading…"
 	if m.ready {
-		if m.screen == screenRegister {
+		switch m.screen {
+		case screenRegister:
 			content = m.registerView()
-		} else {
+		case screenRecover:
+			content = m.recoverView()
+		default:
 			content = m.inboxView()
 		}
 	}
@@ -600,6 +709,13 @@ func (m Model) View() tea.View {
 			domain = m.regDomain
 		}
 		v.WindowTitle = "register@" + domain
+	}
+	if m.screen == screenRecover {
+		domain := Domain
+		if m.recoverDomain != "" {
+			domain = m.recoverDomain
+		}
+		v.WindowTitle = "recover@" + domain
 	}
 	return v
 }
@@ -636,6 +752,16 @@ func (m Model) inboxView() string {
 		base = overlayCenter(base, m.rulesModalView(), m.width, m.height)
 	case modalDisconnected:
 		base = overlayCenter(base, m.disconnectedView(), m.width, m.height)
+	case modalKeyAdd:
+		base = overlayCenter(base, m.keyAddModalView(), m.width, m.height)
+	case modalRecovery:
+		base = overlayCenter(base, m.recoveryModalView(), m.width, m.height)
+	case modalUsers:
+		base = overlayCenter(base, m.usersModalView(), m.width, m.height)
+	case modalSettings:
+		base = overlayCenter(base, m.settingsModalView(), m.width, m.height)
+	case modalActivity:
+		base = overlayCenter(base, m.activityModalView(), m.width, m.height)
 	}
 
 	if m.toast != "" {
@@ -765,6 +891,9 @@ func (m Model) listPaneView(width, height int) string {
 		}
 		empty := st.Dim.Render(emptyText)
 		lines = append(lines, m.paneLine("", width), m.paneLine(empty, width))
+		if m.query == "" && !m.spamView {
+			lines = append(lines, m.paneLine(st.Faint.Render("press c to compose · :keys add a backup key"), width))
+		}
 	} else {
 		for row := start; row < len(idx) && row < start+visibleRows; row++ {
 			t := m.threads[idx[row]]
@@ -1221,6 +1350,9 @@ func pluralS(n int) string {
 }
 
 func padRight(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
 	w := ansi.StringWidth(s)
 	if w > width {
 		s = ansi.Truncate(s, width, "…")
@@ -1233,10 +1365,20 @@ func padRight(s string, width int) string {
 }
 
 func padBetween(left, right string, width int) string {
+	if width <= 0 {
+		return ""
+	}
 	rw := ansi.StringWidth(right)
 	lw := ansi.StringWidth(left)
+	if rw >= width-1 {
+		return ansi.Truncate(right, width, "…")
+	}
 	if lw+rw+1 > width {
-		left = ansi.Truncate(left, width-rw-2, "…")
+		maxLeft := width - rw - 2
+		if maxLeft < 0 {
+			maxLeft = 0
+		}
+		left = ansi.Truncate(left, maxLeft, "…")
 		lw = ansi.StringWidth(left)
 	}
 	gap := width - lw - rw

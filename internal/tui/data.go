@@ -70,8 +70,8 @@ func (t Thread) Snippet() string {
 		parts = append(parts, line)
 	}
 	s := strings.Join(strings.Fields(strings.Join(parts, " ")), " ")
-	if len(s) > 92 {
-		s = strings.TrimSpace(s[:92]) + "…"
+	if runes := []rune(s); len(runes) > 92 {
+		s = strings.TrimSpace(string(runes[:92])) + "…"
 	}
 	return s
 }

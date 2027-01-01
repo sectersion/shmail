@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -178,12 +179,13 @@ func (s *Store) SearchThreads(userID int64, query string) ([]Thread, error) {
 				args = append(args, like, like)
 				continue
 			}
-			op := "<"
 			if term.Field == "after" {
-				op = ">"
+				where += " AND last_message_at >= ?"
+				args = append(args, day.Add(24*time.Hour).Unix())
+			} else {
+				where += " AND last_message_at < ?"
+				args = append(args, day.Unix())
 			}
-			where += " AND last_message_at " + op + " ?"
-			args = append(args, day.Unix())
 		case "from":
 			like := searchLike(term.Value)
 			where += ` AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = threads.id AND (
@@ -353,9 +355,10 @@ func (s *Store) SetThreadSpam(userID, threadID int64, spam bool) error {
 	return nil
 }
 
-// MarkThreadRead clears a thread's unread count.
-func (s *Store) MarkThreadRead(threadID int64) error {
-	return markThread(s.db, `UPDATE threads SET unread_count = 0 WHERE id = ?`, threadID)
+// MarkThreadRead clears a thread's unread count. It returns ErrNotFound when
+// the thread is not owned by userID.
+func (s *Store) MarkThreadRead(userID, threadID int64) error {
+	return markThread(s.db, `UPDATE threads SET unread_count = 0 WHERE id = ? AND user_id = ?`, threadID, userID)
 }
 
 // MarkAllThreadsRead clears the unread count on every thread owned by userID.
@@ -366,15 +369,16 @@ func (s *Store) MarkAllThreadsRead(userID int64) error {
 	return nil
 }
 
-// MarkThreadUnread flags a thread as having unread mail.
-func (s *Store) MarkThreadUnread(threadID int64) error {
+// MarkThreadUnread flags a thread as having unread mail. It returns
+// ErrNotFound when the thread is not owned by userID.
+func (s *Store) MarkThreadUnread(userID, threadID int64) error {
 	return markThread(s.db,
-		`UPDATE threads SET unread_count = CASE WHEN unread_count > 0 THEN unread_count ELSE 1 END WHERE id = ?`,
-		threadID)
+		`UPDATE threads SET unread_count = CASE WHEN unread_count > 0 THEN unread_count ELSE 1 END WHERE id = ? AND user_id = ?`,
+		threadID, userID)
 }
 
-func markThread(q dbtx, query string, threadID int64) error {
-	res, err := q.Exec(query, threadID)
+func markThread(q dbtx, query string, threadID, userID int64) error {
+	res, err := q.Exec(query, threadID, userID)
 	if err != nil {
 		return fmt.Errorf("update thread unread: %w", err)
 	}
@@ -429,6 +433,17 @@ func (s *Store) InsertThread(userID int64, subject string, participants []string
 func insertMessage(q dbtx, m Message) (Message, error) {
 	if m.Direction != "in" && m.Direction != "out" {
 		return Message{}, fmt.Errorf("insert message: invalid direction %q", m.Direction)
+	}
+	var threadOwner int64
+	err := q.QueryRow(`SELECT user_id FROM threads WHERE id = ?`, m.ThreadID).Scan(&threadOwner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Message{}, ErrNotFound
+	}
+	if err != nil {
+		return Message{}, fmt.Errorf("check thread owner: %w", err)
+	}
+	if threadOwner != m.UserID {
+		return Message{}, ErrNotFound
 	}
 	if m.Status == "" {
 		if m.Direction == "in" {

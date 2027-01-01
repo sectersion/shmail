@@ -80,7 +80,12 @@ type command struct {
 var commands = []command{
 	{"compose", "write a new message"},
 	{"refresh", "sync mail from Resend"},
-	{"keys", "show SSH keys on this account"},
+	{"keys", "show SSH keys · add/remove/label"},
+	{"recovery", "generate one-time recovery codes"},
+	{"recover", "mint a recovery code for a user (owner)"},
+	{"users", "list accounts and keys (owner)"},
+	{"settings", "edit display name and mail signature"},
+	{"activity", "show account security activity"},
 	{"retry", "resend the failed message in this thread"},
 	{"invite", "mint a 15-minute invite code (owner)"},
 	{"reply-all", "reply to everyone on the selected thread"},

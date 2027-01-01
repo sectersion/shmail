@@ -36,6 +36,16 @@ func SanitizeText(s string) string {
 	return b.String()
 }
 
+// SanitizeHeader cleans an untrusted single-line header value (subject,
+// display name, error detail): escape/control/bidi characters are stripped and
+// any line breaks or tabs collapse into single spaces.
+func SanitizeHeader(s string) string {
+	s = SanitizeText(s)
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\t", " ")
+	return strings.Join(strings.Fields(s), " ")
+}
+
 // skipEscape returns the index of the last rune consumed by the escape
 // sequence that starts at runes[i] (which is ESC).
 func skipEscape(runes []rune, i int) int {

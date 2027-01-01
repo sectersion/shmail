@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -148,7 +149,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, ok := h.resolveRecipient(evt.Data.recipientAddrs())
+	user, ok, err := h.resolveRecipient(evt.Data.recipientAddrs())
+	if err != nil {
+		h.logger().Error("resend webhook recipient lookup failed", "email_id", emailID, "err", err)
+		http.Error(w, "could not store email", http.StatusInternalServerError)
+		return
+	}
 	if !ok {
 		h.logger().Info("resend webhook ignored: no local recipient", "email_id", emailID)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
@@ -318,21 +324,21 @@ func deliveryDetail(data eventData, status string) string {
 		if kind != "" {
 			parts = append(parts, kind)
 		}
-		return mail.SanitizeText(strings.Join(parts, " — "))
+		return mail.SanitizeHeader(strings.Join(parts, " — "))
 	case "failed":
 		if data.Failed == nil {
 			return ""
 		}
-		return mail.SanitizeText(strings.TrimSpace(data.Failed.Reason))
+		return mail.SanitizeHeader(strings.TrimSpace(data.Failed.Reason))
 	default:
 		return ""
 	}
 }
 
-func (h *Handler) resolveRecipient(addrs []string) (store.User, bool) {
+func (h *Handler) resolveRecipient(addrs []string) (store.User, bool, error) {
 	domain := strings.ToLower(strings.TrimSpace(h.cfg.Domain))
 	if domain == "" {
-		return store.User{}, false
+		return store.User{}, false, nil
 	}
 	for _, raw := range addrs {
 		addr := parseAddr(raw)
@@ -345,10 +351,13 @@ func (h *Handler) resolveRecipient(addrs []string) (store.User, bool) {
 		}
 		u, err := h.cfg.Store.UserByUsername(addr[:at])
 		if err == nil {
-			return u, true
+			return u, true, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return store.User{}, false, fmt.Errorf("lookup recipient %q: %w", addr, err)
 		}
 	}
-	return store.User{}, false
+	return store.User{}, false, nil
 }
 
 func (h *Handler) buildInbound(user store.User, emailID string, evt eventData, fetched resend.ReceivedEmail) store.InboundRequest {
@@ -356,7 +365,7 @@ func (h *Handler) buildInbound(user store.User, emailID string, evt eventData, f
 	if subject == "" {
 		subject = strings.TrimSpace(evt.Subject)
 	}
-	subject = mail.SanitizeText(subject)
+	subject = mail.SanitizeHeader(subject)
 	if subject == "" {
 		subject = "(no subject)"
 	}
@@ -384,6 +393,7 @@ func (h *Handler) buildInbound(user store.User, emailID string, evt eventData, f
 	if messageID == "" {
 		messageID = strings.TrimSpace(evt.MessageID)
 	}
+	messageID = mail.SanitizeHeader(messageID)
 
 	receivedAt := parseTimestamp(fetched.CreatedAt)
 	if receivedAt.IsZero() {
@@ -397,8 +407,8 @@ func (h *Handler) buildInbound(user store.User, emailID string, evt eventData, f
 		UserID:          user.ID,
 		ResendID:        emailID,
 		MessageIDHeader: messageID,
-		InReplyTo:       strings.TrimSpace(fetched.Header("In-Reply-To")),
-		Refs:            strings.TrimSpace(fetched.Header("References")),
+		InReplyTo:       mail.SanitizeHeader(strings.TrimSpace(fetched.Header("In-Reply-To"))),
+		Refs:            mail.SanitizeHeader(strings.TrimSpace(fetched.Header("References"))),
 		FromName:        fromName,
 		FromAddr:        fromAddr,
 		ToAddrs:         toAddrs,
@@ -434,9 +444,14 @@ func parseFrom(raw string) (name, addr string) {
 		return "", ""
 	}
 	if a, err := mail.ParseAddress(raw); err == nil {
-		return mail.SanitizeText(strings.TrimSpace(a.Name)), mail.NormalizeAddress(a.Addr)
+		return mail.SanitizeHeader(strings.TrimSpace(a.Name)), mail.NormalizeAddress(a.Addr)
 	}
-	return "", mail.SanitizeText(raw)
+	if a := parseAddr(raw); a != "" {
+		return "", a
+	}
+	// Keep a malformed sender visible in the UI, but never let control
+	// characters or line breaks into stored headers.
+	return "", mail.SanitizeHeader(raw)
 }
 
 func normalizeAddrs(lists ...[]string) []string {

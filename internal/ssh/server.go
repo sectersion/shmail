@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/ssh"
@@ -28,13 +29,17 @@ import (
 // claimed as an account name.
 const RegisterUser = "register"
 
+// RecoverUser is the SSH username reserved for the account-recovery wizard.
+// It accepts any key and redeems a one-time recovery code to enroll it.
+const RecoverUser = "recover"
+
 // SessionHandler builds the Bubble Tea model for an authenticated session.
 // s.PublicKey() is the key that completed the SSH handshake.
 type SessionHandler func(s ssh.Session, st *store.Store, cfg config.Config) (tea.Model, []tea.ProgramOption)
 
 // New builds the Wish server with shmail's auth rules:
 //
-//   - register@ accepts any key (the handshake still proves the client owns it)
+//   - register@ and recover@ accept any key (the handshake still proves the client owns it)
 //   - every other username must present a key fingerprint enrolled on that account
 //   - password and keyboard-interactive auth are always refused
 func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler SessionHandler) (*ssh.Server, error) {
@@ -49,7 +54,7 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 		wish.WithPublicKeyAuth(func(ctx ssh.Context, key ssh.PublicKey) bool {
 			user := ctx.User()
 			fp := gossh.FingerprintSHA256(key)
-			if user == RegisterUser {
+			if user == RegisterUser || user == RecoverUser {
 				return true
 			}
 			ok, err := st.KeyBelongsTo(user, fp)
@@ -57,7 +62,11 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler Sessio
 				logger.Error("ssh auth lookup failed", "user", user, "err", err)
 				return false
 			}
-			if !ok {
+			if ok {
+				if err := st.TouchKeyLastUsed(user, fp, time.Now()); err != nil {
+					logger.Error("update ssh key last used failed", "user", user, "err", err)
+				}
+			} else {
 				logger.Info("ssh auth rejected unknown key", "user", user, "fingerprint", fp, "remote", ctx.RemoteAddr())
 			}
 			return ok

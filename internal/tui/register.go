@@ -28,7 +28,7 @@ var (
 
 var takenUsernames = map[string]bool{
 	"oliver": true, "admin": true, "maya": true, "register": true,
-	"test": true, "postmaster": true, "root": true, "mail": true,
+	"recover": true, "test": true, "postmaster": true, "root": true, "mail": true,
 	"support": true, "abuse": true, "www": true, "api": true, "noreply": true,
 }
 
@@ -555,7 +555,7 @@ func (m Model) registerDoneView(inner int, tiny bool) string {
 
 		warn := st.WarnBox.Width(inner).Render(
 			st.WarnText.Render("No recovery codes yet.") + " " +
-				st.Dim.Render("Add a backup key with :keys add once you're in, so a lost laptop doesn't lock you out."))
+				st.Dim.Render("Add a backup key with :keys add, or generate one-time codes with :recovery once you're in."))
 		b.WriteString(warn + "\n\n")
 	}
 	hint := "enter open inbox · r start over · esc back"

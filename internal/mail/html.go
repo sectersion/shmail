@@ -151,30 +151,32 @@ func isHTMLSpace(c byte) bool {
 }
 
 // indexHTMLClosingTag finds the closing tag for name in s and returns the
-// offset just past it, or -1 when there is none.
+// offset just past it, or -1 when there is none. It scans without lowercasing
+// the whole remainder on every call, so documents with many script/style tags
+// stay linear.
 func indexHTMLClosingTag(s, name string) int {
-	lower := strings.ToLower(s)
-	needle := "</" + name
 	pos := 0
 	for {
-		idx := strings.Index(lower[pos:], needle)
+		idx := strings.Index(s[pos:], "</")
 		if idx < 0 {
 			return -1
 		}
 		idx += pos
-		after := idx + len(needle)
-		if after >= len(lower) {
-			return -1
-		}
-		next := lower[after]
-		if next == '>' || next == ' ' || next == '\t' || next == '\n' || next == '\r' || next == '/' {
-			end := strings.IndexByte(lower[after:], '>')
-			if end < 0 {
-				return -1
+		after := idx + 2
+		if after+len(name) <= len(s) && strings.EqualFold(s[after:after+len(name)], name) {
+			next := after + len(name)
+			if next < len(s) {
+				switch s[next] {
+				case '>', ' ', '\t', '\n', '\r', '/':
+					end := strings.IndexByte(s[next:], '>')
+					if end < 0 {
+						return -1
+					}
+					return next + end + 1
+				}
 			}
-			return after + end + 1
 		}
-		pos = after
+		pos = idx + 2
 	}
 }
 

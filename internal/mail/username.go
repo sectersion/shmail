@@ -29,6 +29,7 @@ var usernameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,29}$`)
 // role addresses, or the signup entry point itself.
 var reservedUsernames = map[string]struct{}{
 	"register":   {},
+	"recover":    {},
 	"admin":      {},
 	"postmaster": {},
 	"abuse":      {},

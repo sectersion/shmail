@@ -75,7 +75,11 @@ func (b inboxBackend) LoadThreads(query string) ([]tui.Thread, error) {
 		if sent {
 			ut.FromName = b.user.Username
 			ut.FromEmail = b.email()
-			if last := smsgs[len(smsgs)-1]; len(last.ToAddrs) > 0 {
+			last := smsgs[len(smsgs)-1]
+			if last.FromName != "" {
+				ut.FromName = last.FromName
+			}
+			if len(last.ToAddrs) > 0 {
 				ut.To = strings.Join(last.ToAddrs, ", ")
 			}
 		} else {
@@ -117,9 +121,9 @@ func (b inboxBackend) SetThreadUnread(id string, unread bool) error {
 		return fmt.Errorf("bad thread id %q: %w", id, err)
 	}
 	if unread {
-		return b.st.MarkThreadUnread(threadID)
+		return b.st.MarkThreadUnread(b.user.ID, threadID)
 	}
-	return b.st.MarkThreadRead(threadID)
+	return b.st.MarkThreadRead(b.user.ID, threadID)
 }
 
 func (b inboxBackend) MintInvite() (tui.InviteInfo, error) {
@@ -151,13 +155,18 @@ func (b inboxBackend) Keys() ([]tui.SSHKeyInfo, error) {
 	}
 	out := make([]tui.SSHKeyInfo, 0, len(keys))
 	for _, k := range keys {
-		out = append(out, tui.SSHKeyInfo{
+		info := tui.SSHKeyInfo{
+			ID:          strconv.FormatInt(k.ID, 10),
 			Label:       k.Comment,
 			Type:        keyTypeLabel(k.KeyType),
 			Fingerprint: k.Fingerprint,
 			Added:       k.CreatedAt,
 			Current:     k.Fingerprint == b.sessionFP,
-		})
+		}
+		if k.LastUsedAt != nil {
+			info.LastUsed = *k.LastUsedAt
+		}
+		out = append(out, info)
 	}
 	return out, nil
 }
@@ -188,10 +197,21 @@ func (b inboxBackend) Send(req tui.SendRequest) (tui.SendOutcome, error) {
 	if body == "" {
 		return tui.SendOutcome{}, errors.New("write a message first")
 	}
+	settings, err := b.st.GetUserSettings(b.user.ID)
+	if err != nil {
+		return tui.SendOutcome{}, errors.New("couldn't load account settings right now — try again")
+	}
+	fromName := settings.DisplayName
+	if fromName == "" {
+		fromName = b.user.Username
+	}
+	if settings.Signature != "" {
+		body += "\n\n-- \n" + settings.Signature
+	}
 
 	outReq := store.OutboundRequest{
 		UserID:   b.user.ID,
-		FromName: b.user.Username,
+		FromName: fromName,
 		FromAddr: b.email(),
 		ToAddrs:  toAddrs,
 		CCAddrs:  ccAddrs,
@@ -269,9 +289,13 @@ func (b inboxBackend) Retry(messageID string) (tui.SendOutcome, error) {
 		ThreadID:  strconv.FormatInt(m.ThreadID, 10),
 		To:        strings.Join(m.ToAddrs, ", "),
 	}
+	fromName := m.FromName
+	if fromName == "" {
+		fromName = b.user.Username
+	}
 	req := store.OutboundRequest{
 		UserID:    b.user.ID,
-		FromName:  b.user.Username,
+		FromName:  fromName,
 		FromAddr:  b.email(),
 		ThreadID:  m.ThreadID,
 		ToAddrs:   m.ToAddrs,
@@ -607,6 +631,9 @@ func (b inboxBackend) SetThreadSpam(id string, isSpam bool) error {
 	}
 	var tokens []string
 	for _, m := range msgs {
+		if m.Direction != "in" {
+			continue
+		}
 		tokens = append(tokens, spam.Tokens(m.FromAddr, m.Subject, m.BodyText)...)
 	}
 	if err := b.st.TrainSpamTokens(b.user.ID, tokens, isSpam); err != nil {

@@ -97,3 +97,46 @@ func (s *Store) UsernameTaken(username string) (bool, error) {
 	}
 	return n > 0, nil
 }
+
+// UserSummary is an account row plus its key and unused recovery-code counts,
+// for the owner's :users list.
+type UserSummary struct {
+	Username      string
+	IsOwner       bool
+	CreatedAt     time.Time
+	KeyCount      int
+	RecoveryCount int
+}
+
+// ListUsers returns every account oldest first with key and recovery counts.
+func (s *Store) ListUsers() ([]UserSummary, error) {
+	rows, err := s.db.Query(
+		`SELECT u.username, u.is_owner, u.created_at,
+		        (SELECT COUNT(*) FROM ssh_keys k WHERE k.user_id = u.id),
+		        (SELECT COUNT(*) FROM recovery_codes r WHERE r.user_id = u.id AND r.used_at IS NULL)
+		 FROM users u ORDER BY u.created_at, u.id`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list users: %w", err)
+	}
+	defer rows.Close()
+
+	var out []UserSummary
+	for rows.Next() {
+		var (
+			u       UserSummary
+			isOwner int
+			created int64
+		)
+		if err := rows.Scan(&u.Username, &isOwner, &created, &u.KeyCount, &u.RecoveryCount); err != nil {
+			return nil, fmt.Errorf("scan user summary: %w", err)
+		}
+		u.IsOwner = isOwner != 0
+		u.CreatedAt = fromUnix(created)
+		out = append(out, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate users: %w", err)
+	}
+	return out, nil
+}

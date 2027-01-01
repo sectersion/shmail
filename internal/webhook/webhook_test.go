@@ -206,6 +206,74 @@ func TestWebhookStoresReceivedEmail(t *testing.T) {
 	}
 }
 
+func TestWebhookSanitizesMalformedSenderAndSubject(t *testing.T) {
+	fetcher := &fakeFetcher{
+		configured: true,
+		email: resend.ReceivedEmail{
+			From:      "Maya\nChen <maya@chen.dev>",
+			To:        []string{"oliver@shmail.test"},
+			Subject:   "hello\nworld\x1b[31m",
+			Text:      "body",
+			MessageID: "<sanitize\n@chen.dev>\x1b[31m",
+			Headers: map[string]string{
+				"In-Reply-To": "<parent\r\n@chen.dev>",
+				"References":  "<ref1@chen.dev>\x1b[2J <ref2@chen.dev>",
+			},
+		},
+	}
+	h, st, owner := newWebhookFixture(t, fetcher, testSecret)
+	rec := signedPost(t, h, eventPayload("email_sanitize_1", nil), webhookNow)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
+	}
+	msgs, err := st.ListUserMessages(owner.ID)
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("messages = %+v, %v", msgs, err)
+	}
+	m := msgs[0]
+	if m.FromName != "Maya Chen" || m.FromAddr != "maya@chen.dev" {
+		t.Fatalf("from = %q <%q>", m.FromName, m.FromAddr)
+	}
+	if m.Subject != "hello world" {
+		t.Fatalf("subject = %q, want hello world", m.Subject)
+	}
+	for name, got := range map[string]string{
+		"message_id":  m.MessageIDHeader,
+		"in_reply_to": m.InReplyTo,
+		"references":  m.Refs,
+	} {
+		if got == "" || strings.ContainsAny(got, "\r\n\x1b") {
+			t.Fatalf("%s = %q, want non-empty and sanitized", name, got)
+		}
+	}
+
+	// A completely malformed sender is still sanitized to one line.
+	fetcher.email = resend.ReceivedEmail{
+		From:      "not-an-email\r\nBcc: evil@example.com",
+		To:        []string{"oliver@shmail.test"},
+		Subject:   "second",
+		Text:      "body",
+		MessageID: "<sanitize2@chen.dev>",
+	}
+	rec = signedPost(t, h, eventPayload("email_sanitize_2", nil), webhookNow)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second status = %d %s", rec.Code, rec.Body.String())
+	}
+	msgs, _ = st.ListUserMessages(owner.ID)
+	if len(msgs) != 2 {
+		t.Fatalf("messages after second = %d", len(msgs))
+	}
+	var bad store.Message
+	for _, msg := range msgs {
+		if msg.ResendID == "email_sanitize_2" {
+			bad = msg
+		}
+	}
+	if strings.ContainsAny(bad.FromAddr, "\r\n\x1b") || bad.FromAddr == "" {
+		t.Fatalf("malformed from addr = %q", bad.FromAddr)
+	}
+}
+
 func TestWebhookDuplicateIsIdempotent(t *testing.T) {
 	fetcher := &fakeFetcher{configured: true, email: resend.ReceivedEmail{
 		From: "maya@chen.dev", To: []string{"oliver@shmail.test"}, Subject: "hello", Text: "hi",

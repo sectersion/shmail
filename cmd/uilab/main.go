@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
@@ -20,9 +21,9 @@ import (
 )
 
 var states = []string{
-	"inbox", "preview", "help", "keys", "invite", "command", "compose",
-	"reply", "search", "disconnected", "register", "register-user",
-	"register-done",
+	"inbox", "preview", "help", "keys", "keys-add", "recovery", "users", "settings", "activity",
+	"invite", "command", "compose", "reply", "search", "disconnected",
+	"register", "register-user", "register-done",
 }
 
 func main() {
@@ -93,6 +94,16 @@ func stateKeys(state string) []string {
 		return []string{"?"}
 	case "keys":
 		return []string{":", "k", "e", "y", "s", "enter"}
+	case "keys-add":
+		return []string{":", "k", "e", "y", "s", " ", "a", "d", "d", "enter"}
+	case "recovery":
+		return []string{":", "r", "e", "c", "o", "v", "e", "r", "y", "enter"}
+	case "users":
+		return []string{":", "u", "s", "e", "r", "s", "enter"}
+	case "settings":
+		return []string{":", "s", "e", "t", "t", "i", "n", "g", "s", "enter"}
+	case "activity":
+		return []string{":", "a", "c", "t", "i", "v", "i", "t", "y", "enter"}
 	case "invite":
 		return []string{":", "i", "n", "v", "i", "t", "e", "enter"}
 	case "command":
@@ -144,8 +155,8 @@ func settle(m tui.Model, cmd tea.Cmd) tui.Model {
 		if c == nil || depth > 16 {
 			return m
 		}
-		msg := c()
-		if msg == nil {
+		msg, ok := runCmd(c)
+		if !ok || msg == nil {
 			return m
 		}
 		if batch, ok := msg.(tea.BatchMsg); ok {
@@ -163,4 +174,17 @@ func settle(m tui.Model, cmd tea.Cmd) tui.Model {
 		return run(next, depth+1)
 	}
 	return run(cmd, 0)
+}
+
+// runCmd runs a command, abandoning timer-backed commands instead of
+// blocking the lab on animation ticks or toast expiries.
+func runCmd(c tea.Cmd) (tea.Msg, bool) {
+	ch := make(chan tea.Msg, 1)
+	go func() { ch <- c() }()
+	select {
+	case msg := <-ch:
+		return msg, true
+	case <-time.After(150 * time.Millisecond):
+		return nil, false
+	}
 }

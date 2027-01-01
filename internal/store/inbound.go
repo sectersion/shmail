@@ -90,7 +90,7 @@ func findInboundThread(q dbtx, userID int64, subject, inReplyTo, refs string) (T
 		var threadID int64
 		err := q.QueryRow(
 			`SELECT thread_id FROM messages
-			 WHERE user_id = ? AND message_id_header IN (`+placeholders+`)
+			 WHERE user_id = ? AND is_spam = 0 AND message_id_header IN (`+placeholders+`)
 			 ORDER BY created_at DESC, id DESC LIMIT 1`,
 			args...,
 		).Scan(&threadID)
@@ -105,7 +105,7 @@ func findInboundThread(q dbtx, userID int64, subject, inReplyTo, refs string) (T
 	if norm != "" {
 		th, err := scanThread(q.QueryRow(
 			`SELECT `+threadColumns+` FROM threads
-			 WHERE user_id = ? AND norm_subject = ?
+			 WHERE user_id = ? AND is_spam = 0 AND norm_subject = ?
 			 ORDER BY last_message_at DESC, id DESC LIMIT 1`,
 			userID, norm,
 		))

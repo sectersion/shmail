@@ -120,6 +120,20 @@ func (m Model) keysModalView() string {
 		b.WriteString("   " + st.Dim.Render(fp) + "\n")
 		b.WriteString("   " + st.Faint.Render(note) + "\n")
 	}
+	renderKey := func(i int, k SSHKeyInfo) {
+		label := k.Label
+		if label == "" {
+			label = fmt.Sprintf("key %d", i+1)
+		}
+		note := "added " + k.Added.Local().Format("Jan 2, 2006")
+		if k.Current {
+			note += " · this session"
+		}
+		if !k.LastUsed.IsZero() {
+			note += " · last used " + k.LastUsed.Local().Format("Jan 2, 2006")
+		}
+		keyLine(i+1, label, k.Type, k.Fingerprint, note)
+	}
 	if m.liveInbox() {
 		switch {
 		case !m.keysLoaded && m.keysErr == "":
@@ -130,16 +144,12 @@ func (m Model) keysModalView() string {
 			b.WriteString(st.Dim.Render("No keys on this account yet."))
 		default:
 			for i, k := range m.sshKeys {
-				label := k.Label
-				if label == "" {
-					label = fmt.Sprintf("key %d", i+1)
-				}
-				note := "added " + k.Added.Local().Format("Jan 2, 2006")
-				if k.Current {
-					note += " · this session"
-				}
-				keyLine(i+1, label, k.Type, k.Fingerprint, note)
+				renderKey(i, k)
 			}
+		}
+	} else if len(m.sshKeys) > 0 {
+		for i, k := range m.sshKeys {
+			renderKey(i, k)
 		}
 	} else {
 		keyLine(1, KeyLabel, KeyType, KeyFP, "added Dec 24, 2026 · this session")
@@ -147,11 +157,16 @@ func (m Model) keysModalView() string {
 	}
 
 	b.WriteString("\n")
-	note := st.WarnBox.Width(inner).Render(st.WarnText.Render("No recovery codes yet.") + " " +
-		st.Dim.Render("If you lose every key on this account you lose access. Add a second key on another machine with :keys add."))
-	b.WriteString(note)
-	b.WriteString("\n\n")
-	b.WriteString(st.ModalHint.Render(":keys add <public key> · esc close"))
+	if m.recoveryCount > 0 {
+		b.WriteString(st.GreenText.Render(fmt.Sprintf("✓ %d unused recovery code%s", m.recoveryCount, plural(m.recoveryCount))) +
+			" " + st.Dim.Render("· each works once at recover@") + "\n")
+		b.WriteString(st.Dim.Render("Run :recovery to replace them with a fresh set.") + "\n\n")
+	} else {
+		note := st.WarnBox.Width(inner).Render(st.WarnText.Render("No recovery codes yet.") + " " +
+			st.Dim.Render("Add a backup key with :keys add, or generate one-time codes with :recovery."))
+		b.WriteString(note + "\n\n")
+	}
+	b.WriteString(st.ModalHint.Render(":keys add · :keys remove <n> · esc close"))
 	return st.ModalBox.Width(w).Render(b.String())
 }
 
@@ -176,7 +191,7 @@ func randomCode() string {
 
 func (m *Model) mintCode() {
 	m.inviteCode = randomCode()
-	m.inviteExpires = time.Time{}
+	m.inviteExpires = time.Now().Add(mail.InviteTTL)
 }
 
 func (m Model) inviteModalView() string {
@@ -201,7 +216,16 @@ func (m Model) inviteModalView() string {
 	b.WriteString("  " + st.Faint.Render("owner only") + "\n\n")
 	expiry := "single use · expires in 15 minutes"
 	if !m.inviteExpires.IsZero() {
-		expiry = "single use · expires at " + m.inviteExpires.Local().Format("3:04 PM")
+		at := m.inviteExpires.Local().Format("3:04 PM")
+		if remaining := time.Until(m.inviteExpires); remaining <= 0 {
+			expiry = "expired — :invite for a new code"
+		} else {
+			total := int(remaining.Round(time.Second).Seconds())
+			if total < 0 {
+				total = 0
+			}
+			expiry = fmt.Sprintf("single use · expires at %s · in %d:%02d", at, total/60, total%60)
+		}
 	}
 	b.WriteString(centerIn(codeStyle.Render(code), inner) + "\n\n")
 	b.WriteString(centerIn(st.Dim.Render(expiry), inner) + "\n\n")
@@ -484,12 +508,78 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 		})
 		return m, tea.Batch(m.spinner.Tick, done)
 	case "keys":
+		if len(fields) > 1 {
+			return m.runKeysCommand(fields)
+		}
 		m.modal = modalKeys
 		if m.liveInbox() {
 			m.keysLoaded = false
 			m.keysErr = ""
 			return m, m.loadKeysCmd()
 		}
+		return m, nil
+	case "recovery":
+		m.modal = modalNone
+		if m.liveInbox() {
+			return m, m.generateRecoveryCodesCmd()
+		}
+		m.recoveryCodes = labRecoveryCodes(8)
+		m.recoveryFor = ""
+		m.recoveryCount = len(m.recoveryCodes)
+		m.modal = modalRecovery
+		return m, nil
+	case "recover":
+		if len(fields) < 2 {
+			m.cmdError = "usage: :recover <username>"
+			m.modal = modalCommand
+			return m, m.cmdInput.Focus()
+		}
+		username := strings.ToLower(strings.TrimSpace(fields[1]))
+		if m.liveInbox() {
+			if !m.account.IsOwner {
+				m.cmdError = "owner only — only the server owner can mint recovery codes"
+				m.modal = modalCommand
+				return m, m.cmdInput.Focus()
+			}
+			m.modal = modalNone
+			m.cmdError = ""
+			return m, m.mintRecoveryForCmd(username)
+		}
+		m.recoveryCodes = labRecoveryCodes(1)
+		m.recoveryFor = username
+		m.modal = modalRecovery
+		return m, nil
+	case "settings":
+		return m.openSettings()
+	case "activity":
+		m.modal = modalActivity
+		m.activityLoaded = false
+		m.activityErr = ""
+		if m.liveInbox() {
+			return m, m.loadActivityCmd()
+		}
+		m.activity = labActivity()
+		m.activityLoaded = true
+		return m, nil
+	case "users":
+		if m.liveInbox() {
+			if !m.account.IsOwner {
+				m.cmdError = "owner only — only the server owner can list accounts"
+				m.modal = modalCommand
+				return m, m.cmdInput.Focus()
+			}
+			m.modal = modalUsers
+			m.usersLoaded = false
+			m.usersErr = ""
+			return m, m.loadUsersCmd()
+		}
+		m.users = []UserInfo{
+			{Username: m.account.Username, IsOwner: true, CreatedAt: time.Now().AddDate(0, 0, -7), KeyCount: 2, RecoveryCount: 0},
+			{Username: "maya", IsOwner: false, CreatedAt: time.Now().AddDate(0, 0, -2), KeyCount: 1, RecoveryCount: 8},
+		}
+		m.usersLoaded = true
+		m.usersErr = ""
+		m.modal = modalUsers
 		return m, nil
 	case "invite":
 		if m.liveInbox() {
@@ -503,8 +593,9 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 			return m, m.mintInviteCmd()
 		}
 		m.mintCode()
+		m.inviteSeq++
 		m.modal = modalInvite
-		return m, nil
+		return m, inviteTickCmd(m.inviteSeq)
 	case "help":
 		m.modal = modalHelp
 		return m, nil
