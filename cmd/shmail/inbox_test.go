@@ -213,7 +213,7 @@ func TestSettingsApplyToOutboundMail(t *testing.T) {
 	rc := newResendCapture(t)
 	cfg, st, b := newOutboundBackend(t, rc, "re_live_key")
 
-	if got, err := b.Settings(); err != nil || got != (tui.SettingsInfo{}) {
+	if got, err := b.Settings(); err != nil || got != (tui.SettingsInfo{Theme: "auto"}) {
 		t.Fatalf("default Settings = %+v, %v", got, err)
 	}
 	if err := b.SaveSettings(tui.SettingsInfo{
@@ -276,6 +276,9 @@ func TestSettingsApplyToOutboundMail(t *testing.T) {
 	// Clearing settings restores the username and removes the signature.
 	if err := b.SaveSettings(tui.SettingsInfo{}); err != nil {
 		t.Fatalf("clear settings: %v", err)
+	}
+	if got, err := b.Settings(); err != nil || got != (tui.SettingsInfo{Theme: "auto"}) {
+		t.Fatalf("cleared Settings = %+v, %v", got, err)
 	}
 	if _, err := b.Send(tui.SendRequest{Mode: "new", To: "maya@chen.dev", Subject: "again", Body: "plain"}); err != nil {
 		t.Fatalf("Send after clear: %v", err)

@@ -250,7 +250,11 @@ func (b inboxBackend) Settings() (tui.SettingsInfo, error) {
 	if err != nil {
 		return tui.SettingsInfo{}, errors.New("couldn't load account settings right now — try again")
 	}
-	return tui.SettingsInfo{DisplayName: s.DisplayName, Signature: s.Signature, Timezone: s.Timezone, Theme: s.Theme}, nil
+	theme := s.Theme
+	if theme == "" {
+		theme = "auto"
+	}
+	return tui.SettingsInfo{DisplayName: s.DisplayName, Signature: s.Signature, Timezone: s.Timezone, Theme: theme}, nil
 }
 
 func (b inboxBackend) SaveSettings(info tui.SettingsInfo) error {
