@@ -42,6 +42,7 @@ All notable changes to shmail. The project is deployed continuously to Hack Club
 - `scripts/deploy.sh` (gofmt, vet, tests, build, fresh timestamped backup, upload with retry, sha256 verification, restart, migration/listener/webhook checks), `scripts/backup-remote.sh`, `scripts/restore-remote.sh`, and `docs/runbook.md`.
 - GitHub Actions CI runs gofmt, vet, tests, Linux build, and a short native fuzz smoke; `scripts/fuzz.sh` runs sanitizer, search parser, mbox parser, spam scoring, webhook verification, and chat normalization fuzz targets locally.
 - Store, mail, mbox, spam, Resend, webhook, presence, SSH, config, TUI, command-mode, public-endpoint, chat-permission, and feature-flow tests against temp SQLite databases and `httptest` servers.
+- Multi-session integration coverage: two real SSH clients chat, observe presence, receive/clear mention unread badges, reconnect, and converge on persisted history; concurrent presence-registry operations are exercised in tests.
 
 ### Accessibility
 - Dark and light palettes tuned to WCAG AA contrast (4.5:1 text roles on normal and selected backgrounds, 3:1 borders/separators), with automated contrast tests.

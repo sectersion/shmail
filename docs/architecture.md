@@ -94,6 +94,6 @@ Mail search parses structured operators (`from:`, `to:`, `subject:`, `is:unread`
 
 ## Testing and verification
 
-- `go test ./... -count=1` and `go test ./... -shuffle=on -count=1 -timeout 180s` cover store, mail, mbox, spam, resend, webhook, presence, ssh routing, TUI models, command mode, public endpoints, chat permissions, and feature-specific flows against temp SQLite databases and `httptest` servers.
+- `go test ./... -count=1` and `go test ./... -shuffle=on -count=1 -timeout 180s` cover store, mail, mbox, spam, resend, webhook, presence, ssh routing, TUI models, command mode, public endpoints, chat permissions, and feature-specific flows against temp SQLite databases and `httptest` servers. A real two-client SSH integration test covers chat delivery, presence, mention unread badges, reconnect, and poll convergence, and a concurrent presence-registry test exercises race-safe add/list/touch/revoke.
 - `go vet ./...` and `gofmt -l .` are expected clean.
 - Deploys use a timestamped backup directory under `/root/shmail/backups/` containing the previous binary and a consistent SQLite backup, then swap the binary and restart `shmail.service`. Verify listeners (`*:2222` and `10.60.5.8:8789`), migration count, webhook GET/POST status codes, and live SSH endpoints after each deploy.

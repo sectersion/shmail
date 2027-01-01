@@ -85,11 +85,12 @@ type outChunk struct {
 }
 
 type testSession struct {
-	t    *testing.T
-	sess *gossh.Session
-	inW  *os.File
-	ch   chan outChunk
-	got  strings.Builder
+	t      *testing.T
+	client *gossh.Client
+	sess   *gossh.Session
+	inW    *os.File
+	ch     chan outChunk
+	got    strings.Builder
 }
 
 func dialSession(t *testing.T, addr, user string, signer gossh.Signer) *testSession {
@@ -124,7 +125,7 @@ func dialSessionSize(t *testing.T, addr, user string, signer gossh.Signer, rows,
 	if err := sess.Shell(); err != nil {
 		t.Fatalf("shell: %v", err)
 	}
-	ts := &testSession{t: t, sess: sess, inW: inW, ch: make(chan outChunk, 64)}
+	ts := &testSession{t: t, client: client, sess: sess, inW: inW, ch: make(chan outChunk, 64)}
 	go func() {
 		b := make([]byte, 4096)
 		for {
