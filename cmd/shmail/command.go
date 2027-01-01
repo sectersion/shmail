@@ -37,10 +37,6 @@ who      list who is online right now (also: ssh who@shmail.vaultless.dev -p 222
 // runCommand serves non-interactive SSH commands after public-key auth.
 func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 	args := s.Command()
-	if len(args) == 0 {
-		commandFail(s, errors.New("missing command — try 'help'"))
-		return
-	}
 	if s.User() == sshserver.WhoUser {
 		if len(args) == 0 || args[0] == "who" || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 			if err := runWhoCommand(s, activePresence); err != nil {
@@ -49,6 +45,10 @@ func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 			return
 		}
 		commandFail(s, fmt.Errorf("unknown command %q — try 'who'", args[0]))
+		return
+	}
+	if len(args) == 0 {
+		commandFail(s, errors.New("missing command — try 'help'"))
 		return
 	}
 	if s.User() == sshserver.RegisterUser || s.User() == sshserver.RecoverUser {

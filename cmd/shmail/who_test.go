@@ -77,6 +77,12 @@ func TestSSHWhoEndpointAndRegisteredWho(t *testing.T) {
 		t.Fatalf("who@ output:\n%s", out)
 	}
 
+	// `ssh who@host` with no command (shell request) also serves the directory.
+	out, errOut, code = runSSHCommand(t, addr, "who", whoSigner, "", "")
+	if code != 0 || errOut != "" || !strings.Contains(out, cfg.Owner) {
+		t.Fatalf("who@ shell exit=%d stderr=%q out=%q", code, errOut, out)
+	}
+
 	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, signer, "who", "")
 	if code != 0 || errOut != "" || !strings.Contains(out, cfg.Owner) {
 		t.Fatalf("registered who exit=%d stderr=%q out=%q", code, errOut, out)
