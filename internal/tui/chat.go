@@ -26,6 +26,7 @@ const (
 
 // ChatChannel is one joined channel in the chat sidebar.
 type ChatChannel struct {
+	Kind         string
 	Name         string
 	Topic        string
 	Modes        string
@@ -93,7 +94,8 @@ func FormatChatExport(exp ChatExport) string {
 		ts := msg.CreatedAt.UTC().Format(time.RFC3339)
 		switch msg.Kind {
 		case "system":
-			b.WriteString(ts + " * " + msg.Body + "\n")
+			body := strings.TrimPrefix(strings.TrimSpace(msg.Body), "* ")
+			b.WriteString(ts + " * " + body + "\n")
 		case "me":
 			b.WriteString(ts + " * " + msg.Username + " " + msg.Body + "\n")
 		default:
@@ -370,6 +372,40 @@ func (m Model) chatExportCmd(channel string) tea.Cmd {
 		exp, err := backend.ChatExport(channel)
 		return chatExportMsg{channel: channel, export: exp, err: err}
 	}
+}
+
+func (m Model) chatDMCmd(target, body string) tea.Cmd {
+	backend := m.chatBackend
+	return func() tea.Msg {
+		if backend == nil {
+			return chatJoinedMsg{err: errors.New("chat is unavailable")}
+		}
+		state, err := backend.ChatJoin(target, "")
+		if err != nil {
+			return chatJoinedMsg{err: err}
+		}
+		if body != "" {
+			if err := backend.ChatSend(target, "msg", body); err != nil {
+				return chatJoinedMsg{err: err}
+			}
+			state, err = backend.ChatState(target)
+			if err != nil {
+				return chatJoinedMsg{err: err}
+			}
+		}
+		return chatJoinedMsg{state: state}
+	}
+}
+
+func normalizeChatTarget(raw string) string {
+	target := strings.TrimSpace(raw)
+	if target == "" || target == "@" {
+		return ""
+	}
+	if !strings.HasPrefix(target, "@") {
+		target = "@" + target
+	}
+	return target
 }
 
 func (m Model) chatJoinCmd(name, key string) tea.Cmd {
@@ -774,7 +810,7 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 		return m, m.closeChat()
 	}
 	if cmd == "/help" {
-		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /who [#channel] · /whois <nick> · /info · /search <query> · /export [#channel] · /quit")
+		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /who [#channel] · /whois <nick> · /query <nick> · /msg <nick> <text> · /info · /search <query> · /export [#channel] · /quit")
 		return m, nil
 	}
 	if cmd == "/search" {
@@ -823,6 +859,26 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.chatWhoisCmd(fields[1])
+	}
+	if cmd == "/query" || cmd == "/msg" {
+		if len(fields) < 2 {
+			m.chat.err = "usage: " + cmd + " <nick>"
+			return m, nil
+		}
+		target := normalizeChatTarget(fields[1])
+		if target == "" {
+			m.chat.err = "usage: " + cmd + " <nick>"
+			return m, nil
+		}
+		if cmd == "/query" {
+			return m, m.chatJoinCmd(target, "")
+		}
+		text := strings.TrimSpace(strings.Join(fields[2:], " "))
+		if text == "" {
+			m.chat.err = "usage: /msg <nick> <text>"
+			return m, nil
+		}
+		return m, m.chatDMCmd(target, text)
 	}
 	if cmd == "/export" {
 		channel := m.chat.active
@@ -1016,7 +1072,8 @@ func (m Model) chatMessagesView(width int) string {
 	for _, msg := range m.chat.state.Messages {
 		switch msg.Kind {
 		case "system":
-			lines = append(lines, st.Faint.Width(width).Render("* "+msg.Body))
+			body := strings.TrimPrefix(strings.TrimSpace(msg.Body), "* ")
+			lines = append(lines, st.Faint.Width(width).Render("* "+body))
 		case "me":
 			line := st.FuchsiaText.Render("* "+msg.Username+" ") + m.chatBodyView(msg.Body)
 			lines = append(lines, lipgloss.NewStyle().Width(width).Render(line))

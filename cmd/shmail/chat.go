@@ -28,6 +28,7 @@ func (b inboxBackend) ChatChannels() ([]tui.ChatChannel, error) {
 	out := make([]tui.ChatChannel, 0, len(channels))
 	for _, ch := range channels {
 		out = append(out, tui.ChatChannel{
+			Kind:         ch.Kind,
 			Name:         ch.Name,
 			Topic:        ch.Topic,
 			Modes:        ch.ModeString(),
@@ -188,6 +189,7 @@ func (b inboxBackend) ChatSearch(query string) ([]tui.ChatSearchHit, error) {
 func (b inboxBackend) chatStateFromStore(state store.ChatChannelState) tui.ChatState {
 	out := tui.ChatState{
 		Channel: tui.ChatChannel{
+			Kind:        state.Channel.Kind,
 			Name:        state.Channel.Name,
 			Topic:       state.Channel.Topic,
 			Modes:       state.Channel.ModeString(),

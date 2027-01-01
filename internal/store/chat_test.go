@@ -365,3 +365,76 @@ func TestExportChatChannelAndDemoSeed(t *testing.T) {
 		t.Fatalf("demo export = %+v, %v", demoMsgs, err)
 	}
 }
+
+func TestChatDirectMessagesPrivacyAndHistory(t *testing.T) {
+	s := openTestStore(t)
+	now := time.Unix(1700000000, 0).UTC()
+	oliver := insertUser(t, s.DB(), "oliver", true)
+	maya := insertUser(t, s.DB(), "maya", false)
+	arjun := insertUser(t, s.DB(), "arjun", false)
+
+	state, err := s.JoinChatChannel(oliver, "@maya", "", now)
+	if err != nil {
+		t.Fatalf("JoinChatChannel @maya: %v", err)
+	}
+	if state.Channel.Name != "@maya" || state.Channel.Kind != "dm" || len(state.Members) != 2 {
+		t.Fatalf("DM state = %+v", state)
+	}
+	if _, err := s.PostChatMessage(oliver, "@maya", "msg", "hey maya", now.Add(time.Second)); err != nil {
+		t.Fatalf("DM post: %v", err)
+	}
+	mayaState, err := s.ChatChannelState(maya, "@oliver")
+	if err != nil || len(mayaState.Messages) != 1 || mayaState.Messages[0].Body != "hey maya" || mayaState.Channel.Name != "@oliver" {
+		t.Fatalf("maya DM state = %+v, %v", mayaState, err)
+	}
+	channels, err := s.ListChatChannels(maya)
+	if err != nil || len(channels) != 1 || channels[0].Name != "@oliver" || channels[0].UnreadCount != 1 || channels[0].Kind != "dm" {
+		t.Fatalf("maya channels = %+v, %v", channels, err)
+	}
+	if _, err := s.PostChatMessage(maya, "@oliver", "msg", "hi oliver", now.Add(2*time.Second)); err != nil {
+		t.Fatalf("maya DM reply: %v", err)
+	}
+	if err := s.MarkChatRead(oliver, "@maya", 99); err != nil {
+		t.Fatalf("MarkChatRead DM: %v", err)
+	}
+	oliverChannels, err := s.ListChatChannels(oliver)
+	if err != nil || len(oliverChannels) != 1 || oliverChannels[0].UnreadCount != 0 {
+		t.Fatalf("oliver channels = %+v, %v", oliverChannels, err)
+	}
+
+	// Another user gets their own separate DM with maya and cannot read this one.
+	if arjunChannels, err := s.ListChatChannels(arjun); err != nil || len(arjunChannels) != 0 {
+		t.Fatalf("arjun channels before query = %+v, %v", arjunChannels, err)
+	}
+	if _, err := s.PostChatMessage(arjun, "@maya", "msg", "hi from arjun", now.Add(3*time.Second)); err != nil {
+		t.Fatalf("arjun DM: %v", err)
+	}
+	mayaChannels, err := s.ListChatChannels(maya)
+	if err != nil || len(mayaChannels) != 2 {
+		t.Fatalf("maya channels after arjun = %+v, %v", mayaChannels, err)
+	}
+	if _, _, err := s.ExportChatChannel(arjun, "dm:1:2"); err == nil {
+		t.Fatal("canonical DM name should not be addressable")
+	}
+	if _, err := s.JoinChatChannel(oliver, "@oliver", "", now); err == nil || !strings.Contains(err.Error(), "can't message yourself") {
+		t.Fatalf("self DM err = %v", err)
+	}
+	if err := s.SetChatTopic(oliver, "@maya", "nope", now); err == nil || !strings.Contains(err.Error(), "direct messages") {
+		t.Fatalf("DM topic err = %v", err)
+	}
+	if err := s.SetChatFlag(oliver, "@maya", "m", true, now); err == nil || !strings.Contains(err.Error(), "direct messages") {
+		t.Fatalf("DM mode err = %v", err)
+	}
+	if err := s.SetChatBan(oliver, "@maya", "x", true, now); err == nil || !strings.Contains(err.Error(), "direct messages") {
+		t.Fatalf("DM ban err = %v", err)
+	}
+
+	hits, err := s.SearchChatMessages(oliver, "hey maya")
+	if err != nil || len(hits) != 1 || hits[0].ChannelName != "@maya" {
+		t.Fatalf("DM search = %+v, %v", hits, err)
+	}
+	ch, msgs, err := s.ExportChatChannel(oliver, "@maya")
+	if err != nil || ch.Name != "@maya" || len(msgs) != 2 {
+		t.Fatalf("DM export = %+v, %+v, %v", ch, msgs, err)
+	}
+}

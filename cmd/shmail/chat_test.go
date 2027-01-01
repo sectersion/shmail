@@ -186,3 +186,35 @@ func TestChatBackendExport(t *testing.T) {
 	}
 	_ = st
 }
+
+func TestChatBackendDirectMessages(t *testing.T) {
+	_, st, b := newOutboundBackend(t, nil, "")
+	maya, err := st.CreateUser("maya", false, time.Now())
+	if err != nil {
+		t.Fatalf("CreateUser maya: %v", err)
+	}
+	mayaBackend := inboxBackend{st: st, user: maya, cfg: b.cfg}
+	if err := b.ChatSend("@maya", "msg", "hello dm"); err != nil {
+		t.Fatalf("ChatSend DM: %v", err)
+	}
+	channels, err := b.ChatChannels()
+	if err != nil {
+		t.Fatalf("ChatChannels: %v", err)
+	}
+	found := false
+	for _, ch := range channels {
+		if ch.Name == "@maya" && ch.Kind == "dm" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("DM missing from channels: %+v", channels)
+	}
+	state, err := mayaBackend.ChatState("@oliver")
+	if err != nil || len(state.Messages) != 1 || state.Messages[0].Body != "hello dm" {
+		t.Fatalf("maya DM state = %+v, %v", state, err)
+	}
+	if err := b.ChatSetTopic("@maya", "nope"); err == nil {
+		t.Fatal("DM topic should fail")
+	}
+}

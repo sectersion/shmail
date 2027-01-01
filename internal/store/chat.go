@@ -37,6 +37,7 @@ var (
 // ChatChannel is a channel row plus per-viewer stats for the channel list.
 type ChatChannel struct {
 	ID            int64
+	Kind          string
 	Name          string
 	Topic         string
 	TopicBy       string
@@ -48,6 +49,8 @@ type ChatChannel struct {
 	NoExternal    bool
 	InviteOnly    bool
 	Key           string
+	DMA           int64
+	DMB           int64
 	MemberCount   int
 	UnreadCount   int
 	MentionCount  int
@@ -167,7 +170,7 @@ func NormalizeChatChannelName(raw string) (string, error) {
 	return name, nil
 }
 
-const chatChannelColumns = `id, name, topic, topic_by, topic_at, created_by, created_at, moderated, topic_lock, no_external, invite_only, channel_key`
+const chatChannelColumns = `id, kind, name, topic, topic_by, topic_at, created_by, created_at, moderated, topic_lock, no_external, invite_only, channel_key, dm_a, dm_b`
 
 func scanChatChannel(row interface{ Scan(...any) error }) (ChatChannel, error) {
 	var (
@@ -175,9 +178,10 @@ func scanChatChannel(row interface{ Scan(...any) error }) (ChatChannel, error) {
 		topicAt, created            int64
 		moderated, topicLock, noExt int
 		inviteOnly                  int
+		dmA, dmB                    sql.NullInt64
 	)
-	if err := row.Scan(&c.ID, &c.Name, &c.Topic, &c.TopicBy, &topicAt, &c.CreatedBy, &created,
-		&moderated, &topicLock, &noExt, &inviteOnly, &c.Key); err != nil {
+	if err := row.Scan(&c.ID, &c.Kind, &c.Name, &c.Topic, &c.TopicBy, &topicAt, &c.CreatedBy, &created,
+		&moderated, &topicLock, &noExt, &inviteOnly, &c.Key, &dmA, &dmB); err != nil {
 		return ChatChannel{}, err
 	}
 	c.TopicAt = fromUnix(topicAt)
@@ -186,6 +190,77 @@ func scanChatChannel(row interface{ Scan(...any) error }) (ChatChannel, error) {
 	c.TopicLock = topicLock != 0
 	c.NoExternal = noExt != 0
 	c.InviteOnly = inviteOnly != 0
+	if dmA.Valid {
+		c.DMA = dmA.Int64
+	}
+	if dmB.Valid {
+		c.DMB = dmB.Int64
+	}
+	return c, nil
+}
+
+func isDMName(raw string) bool {
+	return strings.HasPrefix(strings.TrimSpace(raw), "@")
+}
+
+func dmDisplayName(q dbtx, c ChatChannel, viewerID int64) (string, error) {
+	peerID := c.DMB
+	if c.DMA != viewerID {
+		peerID = c.DMA
+	}
+	name, err := chatUsername(q, peerID)
+	if err != nil {
+		return "", err
+	}
+	return "@" + name, nil
+}
+
+// chatChannelForUser resolves a channel name or an @peer DM buffer. DM
+// conversations are created on demand and always include both participants.
+func chatChannelForUser(q dbtx, userID int64, rawName string, now time.Time) (ChatChannel, error) {
+	raw := strings.TrimSpace(rawName)
+	if !isDMName(raw) {
+		name, err := NormalizeChatChannelName(raw)
+		if err != nil {
+			return ChatChannel{}, err
+		}
+		return chatChannelByName(q, name)
+	}
+	peerRaw := strings.TrimPrefix(raw, "@")
+	peerID, peer, err := chatUserByName(q, peerRaw)
+	if err != nil {
+		return ChatChannel{}, err
+	}
+	if peerID == userID {
+		return ChatChannel{}, errors.New("you can't message yourself")
+	}
+	a, b := userID, peerID
+	if a > b {
+		a, b = b, a
+	}
+	canonical := fmt.Sprintf("dm:%d:%d", a, b)
+	if _, err := q.Exec(
+		`INSERT OR IGNORE INTO chat_channels (kind, name, created_by, created_at, dm_a, dm_b) VALUES ('dm', ?, ?, ?, ?, ?)`,
+		canonical, userID, now.Unix(), a, b,
+	); err != nil {
+		return ChatChannel{}, fmt.Errorf("create direct message: %w", err)
+	}
+	c, err := scanChatChannel(q.QueryRow(`SELECT `+chatChannelColumns+` FROM chat_channels WHERE name = ?`, canonical))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ChatChannel{}, ErrChatChannelNotFound
+		}
+		return ChatChannel{}, fmt.Errorf("lookup direct message: %w", err)
+	}
+	for _, uid := range []int64{a, b} {
+		if _, err := q.Exec(
+			`INSERT OR IGNORE INTO chat_members (channel_id, user_id, rank, joined_at, last_read_id) VALUES (?, ?, 0, ?, 0)`,
+			c.ID, uid, now.Unix(),
+		); err != nil {
+			return ChatChannel{}, fmt.Errorf("add direct message member: %w", err)
+		}
+	}
+	c.Name = "@" + peer
 	return c, nil
 }
 
@@ -289,6 +364,12 @@ func insertChatSystemMessage(q dbtx, channelID, actorID int64, body string, now 
 // JoinChatChannel joins a channel, creating it (with the joiner as founder)
 // when it does not exist. It enforces bans, keys, and invite-only mode.
 func (s *Store) JoinChatChannel(userID int64, rawName, key string, now time.Time) (ChatChannelState, error) {
+	if isDMName(rawName) {
+		if _, err := chatChannelForUser(s.db, userID, rawName, now); err != nil {
+			return ChatChannelState{}, err
+		}
+		return s.ChatChannelState(userID, rawName)
+	}
 	name, err := NormalizeChatChannelName(rawName)
 	if err != nil {
 		return ChatChannelState{}, err
@@ -371,6 +452,9 @@ func (s *Store) JoinChatChannel(userID int64, rawName, key string, now time.Time
 
 // PartChatChannel leaves a channel; empty channels are removed.
 func (s *Store) PartChatChannel(userID int64, rawName string, now time.Time) error {
+	if isDMName(rawName) {
+		return nil
+	}
 	name, err := NormalizeChatChannelName(rawName)
 	if err != nil {
 		return err
@@ -455,10 +539,11 @@ func (s *Store) ListChatChannels(userID int64) ([]ChatChannel, error) {
 			topicAt, created, last      int64
 			moderated, topicLock, noExt int
 			inviteOnly                  int
+			dmA, dmB                    sql.NullInt64
 			memberCount, unread         int
 		)
-		if err := rows.Scan(&c.ID, &c.Name, &c.Topic, &c.TopicBy, &topicAt, &c.CreatedBy, &created,
-			&moderated, &topicLock, &noExt, &inviteOnly, &c.Key, &memberCount, &unread, &last); err != nil {
+		if err := rows.Scan(&c.ID, &c.Kind, &c.Name, &c.Topic, &c.TopicBy, &topicAt, &c.CreatedBy, &created,
+			&moderated, &topicLock, &noExt, &inviteOnly, &c.Key, &dmA, &dmB, &memberCount, &unread, &last); err != nil {
 			return nil, fmt.Errorf("scan chat channel: %w", err)
 		}
 		c.TopicAt = fromUnix(topicAt)
@@ -468,12 +553,28 @@ func (s *Store) ListChatChannels(userID int64) ([]ChatChannel, error) {
 		c.TopicLock = topicLock != 0
 		c.NoExternal = noExt != 0
 		c.InviteOnly = inviteOnly != 0
+		if dmA.Valid {
+			c.DMA = dmA.Int64
+		}
+		if dmB.Valid {
+			c.DMB = dmB.Int64
+		}
 		c.MemberCount = memberCount
 		c.UnreadCount = unread
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate chat channels: %w", err)
+	}
+	_ = rows.Close()
+	for i := range out {
+		if out[i].Kind == "dm" {
+			name, err := dmDisplayName(s.db, out[i], userID)
+			if err != nil {
+				return nil, err
+			}
+			out[i].Name = name
+		}
 	}
 	username, err := chatUsername(s.db, userID)
 	if err != nil {
@@ -515,11 +616,17 @@ func (s *Store) ListChatChannels(userID int64) ([]ChatChannel, error) {
 
 // ChatChannelState returns a member's view of a channel.
 func (s *Store) ChatChannelState(userID int64, rawName string) (ChatChannelState, error) {
-	name, err := NormalizeChatChannelName(rawName)
-	if err != nil {
-		return ChatChannelState{}, err
+	var ch ChatChannel
+	var err error
+	if isDMName(rawName) {
+		ch, err = chatChannelForUser(s.db, userID, rawName, time.Now())
+	} else {
+		var name string
+		name, err = NormalizeChatChannelName(rawName)
+		if err == nil {
+			ch, err = chatChannelByName(s.db, name)
+		}
 	}
-	ch, err := chatChannelByName(s.db, name)
 	if err != nil {
 		return ChatChannelState{}, err
 	}
@@ -625,15 +732,30 @@ func (s *Store) ChatChannelState(userID int64, rawName string) (ChatChannelState
 
 // MarkChatRead advances a member's read marker for a channel.
 func (s *Store) MarkChatRead(userID int64, rawName string, lastID int64) error {
-	name, err := NormalizeChatChannelName(rawName)
-	if err != nil {
-		return err
+	var chID int64
+	if isDMName(rawName) {
+		ch, err := chatChannelForUser(s.db, userID, rawName, time.Now())
+		if err != nil {
+			return err
+		}
+		chID = ch.ID
+	} else {
+		name, err := NormalizeChatChannelName(rawName)
+		if err != nil {
+			return err
+		}
+		if err := s.db.QueryRow(`SELECT id FROM chat_channels WHERE name = ?`, name).Scan(&chID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrChatChannelNotFound
+			}
+			return fmt.Errorf("lookup chat channel: %w", err)
+		}
 	}
 	res, err := s.db.Exec(
 		`UPDATE chat_members
 		 SET last_read_id = CASE WHEN ? > last_read_id THEN ? ELSE last_read_id END
-		 WHERE user_id = ? AND channel_id = (SELECT id FROM chat_channels WHERE name = ?)`,
-		lastID, lastID, userID, name,
+		 WHERE user_id = ? AND channel_id = ?`,
+		lastID, lastID, userID, chID,
 	)
 	if err != nil {
 		return fmt.Errorf("mark chat read: %w", err)
@@ -651,10 +773,6 @@ func (s *Store) MarkChatRead(userID int64, rawName string, lastID int64) error {
 // PostChatMessage stores a channel message after enforcing membership and
 // moderated mode (+m).
 func (s *Store) PostChatMessage(userID int64, rawName, kind, body string, now time.Time) (ChatMessage, error) {
-	name, err := NormalizeChatChannelName(rawName)
-	if err != nil {
-		return ChatMessage{}, err
-	}
 	if kind != "me" {
 		kind = "msg"
 	}
@@ -671,7 +789,16 @@ func (s *Store) PostChatMessage(userID int64, rawName, kind, body string, now ti
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	ch, err := chatChannelByName(tx, name)
+	var ch ChatChannel
+	if isDMName(rawName) {
+		ch, err = chatChannelForUser(tx, userID, rawName, now)
+	} else {
+		var name string
+		name, err = NormalizeChatChannelName(rawName)
+		if err == nil {
+			ch, err = chatChannelByName(tx, name)
+		}
+	}
 	if err != nil {
 		return ChatMessage{}, err
 	}
@@ -712,6 +839,9 @@ func (s *Store) PostChatMessage(userID int64, rawName, kind, body string, now ti
 
 // SetChatTopic changes a channel topic. With +t, halfops and above may set it.
 func (s *Store) SetChatTopic(userID int64, rawName, topic string, now time.Time) error {
+	if isDMName(rawName) {
+		return errors.New("topics aren't available in direct messages")
+	}
 	name, err := NormalizeChatChannelName(rawName)
 	if err != nil {
 		return err
@@ -755,6 +885,9 @@ func (s *Store) SetChatTopic(userID int64, rawName, topic string, now time.Time)
 
 // SetChatFlag toggles +m, +t, +n, or +i. Requires op or above.
 func (s *Store) SetChatFlag(userID int64, rawName, flag string, enabled bool, now time.Time) error {
+	if isDMName(rawName) {
+		return errors.New("channel modes aren't available in direct messages")
+	}
 	name, err := NormalizeChatChannelName(rawName)
 	if err != nil {
 		return err
@@ -812,6 +945,9 @@ func (s *Store) SetChatFlag(userID int64, rawName, flag string, enabled bool, no
 
 // SetChatKey sets or clears a channel key (+k). Requires op or above.
 func (s *Store) SetChatKey(userID int64, rawName, key string, now time.Time) error {
+	if isDMName(rawName) {
+		return errors.New("channel keys aren't available in direct messages")
+	}
 	name, err := NormalizeChatChannelName(rawName)
 	if err != nil {
 		return err
@@ -858,6 +994,9 @@ func (s *Store) SetChatKey(userID int64, rawName, key string, now time.Time) err
 
 // SetChatBan adds or removes a username mask ban (+b). Requires op or above.
 func (s *Store) SetChatBan(userID int64, rawName, mask string, banned bool, now time.Time) error {
+	if isDMName(rawName) {
+		return errors.New("bans aren't available in direct messages")
+	}
 	name, err := NormalizeChatChannelName(rawName)
 	if err != nil {
 		return err
@@ -913,6 +1052,9 @@ func (s *Store) SetChatBan(userID int64, rawName, mask string, banned bool, now 
 // SetChatRank grants or revokes a channel rank (+v/+h/+o/+a/+q). Requires op
 // or above, and the actor cannot change ranks above their own.
 func (s *Store) SetChatRank(userID int64, rawName, targetUsername string, newRank int, now time.Time) error {
+	if isDMName(rawName) {
+		return errors.New("ranks aren't available in direct messages")
+	}
 	name, err := NormalizeChatChannelName(rawName)
 	if err != nil {
 		return err
@@ -969,6 +1111,9 @@ func (s *Store) SetChatRank(userID int64, rawName, targetUsername string, newRan
 // KickChatMember removes a member. Requires halfop or above and a target at or
 // below the actor's rank.
 func (s *Store) KickChatMember(userID int64, rawName, targetUsername, reason string, now time.Time) error {
+	if isDMName(rawName) {
+		return errors.New("kicks aren't available in direct messages")
+	}
 	name, err := NormalizeChatChannelName(rawName)
 	if err != nil {
 		return err
@@ -1023,6 +1168,9 @@ func (s *Store) KickChatMember(userID int64, rawName, targetUsername, reason str
 
 // InviteChatUser records an invite for +i channels. Any member may invite.
 func (s *Store) InviteChatUser(userID int64, rawName, targetUsername string, now time.Time) error {
+	if isDMName(rawName) {
+		return errors.New("invites aren't available in direct messages")
+	}
 	name, err := NormalizeChatChannelName(rawName)
 	if err != nil {
 		return err
@@ -1080,7 +1228,11 @@ func (s *Store) SearchChatMessages(userID int64, query string) ([]ChatSearchHit,
 		return nil, nil
 	}
 	rows, err := s.db.Query(
-		`SELECT m.id, m.channel_id, c.name, u.username, m.kind, m.body,
+		`SELECT m.id, m.channel_id,
+		        CASE WHEN c.kind = 'dm'
+		             THEN '@' || (SELECT u2.username FROM users u2 WHERE u2.id = CASE WHEN c.dm_a = ? THEN c.dm_b ELSE c.dm_a END)
+		             ELSE c.name END,
+		        u.username, m.kind, m.body,
 		        snippet(chat_message_fts, 0, '', '', '…', 16), m.created_at
 		 FROM chat_message_fts
 		 JOIN chat_messages m ON m.id = chat_message_fts.rowid
@@ -1090,7 +1242,7 @@ func (s *Store) SearchChatMessages(userID int64, query string) ([]ChatSearchHit,
 		 WHERE chat_message_fts MATCH ?
 		 ORDER BY bm25(chat_message_fts), m.id DESC
 		 LIMIT 50`,
-		userID, match,
+		userID, userID, match,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("search chat messages: %w", err)
@@ -1144,7 +1296,7 @@ func (s *Store) ListChatDirectory() ([]ChatDirectoryEntry, error) {
 	rows, err := s.db.Query(
 		`SELECT c.name, c.topic, c.moderated, c.topic_lock, c.no_external, c.invite_only, c.channel_key,
 		        (SELECT COUNT(*) FROM chat_members m WHERE m.channel_id = c.id)
-		 FROM chat_channels c ORDER BY c.name`,
+		 FROM chat_channels c WHERE c.kind = 'channel' ORDER BY c.name`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list chat directory: %w", err)
@@ -1253,11 +1405,17 @@ func (s *Store) SharedChatChannels(viewerID int64, targetUsername string) ([]str
 // ExportChatChannel returns a channel and all of its messages in order for a
 // member. Non-members get ErrChatNotMember.
 func (s *Store) ExportChatChannel(userID int64, rawName string) (ChatChannel, []ChatMessage, error) {
-	name, err := NormalizeChatChannelName(rawName)
-	if err != nil {
-		return ChatChannel{}, nil, err
+	var ch ChatChannel
+	var err error
+	if isDMName(rawName) {
+		ch, err = chatChannelForUser(s.db, userID, rawName, time.Now())
+	} else {
+		var name string
+		name, err = NormalizeChatChannelName(rawName)
+		if err == nil {
+			ch, err = chatChannelByName(s.db, name)
+		}
 	}
-	ch, err := chatChannelByName(s.db, name)
 	if err != nil {
 		return ChatChannel{}, nil, err
 	}

@@ -504,3 +504,29 @@ func TestLabChatWorkspaceOpens(t *testing.T) {
 		t.Fatalf("lab chat search missing result:\n%s", view)
 	}
 }
+
+func TestChatDirectMessageCommands(t *testing.T) {
+	m, fake := newChatTestModel(t)
+	m, cmd := press(t, m, ":", "i", "r", "c", "enter")
+	m = settleCmd(t, m, cmd)
+
+	m.chat.input.SetValue("/msg maya hello dm")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if m.chat.active != "@maya" {
+		t.Fatalf("active after /msg = %q", m.chat.active)
+	}
+	if !containsCall(fake.calls, "join @maya ") || !containsCall(fake.calls, "send @maya msg hello dm") {
+		t.Fatalf("calls = %v", fake.calls)
+	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "hello dm") || !strings.Contains(view, "@maya") {
+		t.Fatalf("DM view missing content:\n%s", view)
+	}
+
+	m.chat.input.SetValue("/query arjun")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if m.chat.active != "@arjun" || !containsCall(fake.calls, "join @arjun ") {
+		t.Fatalf("query active=%q calls=%v", m.chat.active, fake.calls)
+	}
+}
