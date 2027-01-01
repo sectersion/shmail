@@ -1,6 +1,6 @@
 # shmail — plan
 
-**Email over SSH.** `ssh register@shmail.vaultless.dev` with your SSH key to claim a username; `ssh oliver@shmail.vaultless.dev` to read and send real email from a Bubble Tea TUI. No passwords, no browser, no app install — and no web UI at all.
+**Email over SSH.** `ssh register@shmail.vaultless.dev -p 2222` with your SSH key to claim a username; `ssh oliver@shmail.vaultless.dev -p 2222` to read and send real email from a Bubble Tea TUI. No passwords, no browser, no app install — and no web UI at all.
 
 Built for **Hack Club Clanker** — open source, live link, ship by **January 15** (~16 days, 4 h minimum target). Hosted on **Hack Club Nest** (Oliver's container `oliverbigbee`, reached over IPv6), email through **Resend's free tier**.
 
@@ -20,7 +20,7 @@ Built for **Hack Club Clanker** — open source, live link, ship by **January 15
 
 - **Register over SSH**: any key can connect to `register@`; enter a single-use invite code minted by the owner (15-minute TTL) → pick a username → account created and the key is stored as the credential.
 - **Owner bootstrap**: on first run (empty DB) the owner username (`SHMAIL_OWNER`, default `oliver`) can register without a code; after that every registration needs a code.
-- **Login over SSH**: `ssh <user>@shmail.vaultless.dev`, public-key auth checked against stored fingerprints.
+- **Login over SSH**: `ssh <user>@shmail.vaultless.dev -p 2222`, public-key auth checked against stored fingerprints.
 - **Owner minting**: `:invite` in the TUI (owner only) generates one single-use code valid for 15 minutes and shows it in a modal — no separate admin CLI.
 - **Account safety**: `:keys` lists keys with fingerprints, labels, and last-used times; `:keys add` enrolls a second public key (paste an authorized-key line), `:keys remove` revokes one (never the last), `:keys label` renames. One-time recovery codes (`:recovery`, hashed at rest) and `recover@` add a new key from a locked-out machine; the owner can mint a one-time code with `:recover <username>`. `:settings` edits the display name, mail signature, IANA timezone, theme (`auto` follows the terminal, or force `dark`/`light`; the address is always the authenticated account; timestamps use the chosen timezone), terminal notifications, and public directory visibility (`finger@`/`whois@`/`who@`). `:activity` shows the account's recent security log: logins, key changes, recovery actions, and settings updates. `:delete` permanently removes a non-owner account after username confirmation (keys, mail, drafts, rules, recovery codes, and activity cascade; owner protected).
 - **Receive real email**: mail to `<user>@shmail.vaultless.dev` lands in the inbox (Resend Receiving + webhook).
@@ -127,7 +127,7 @@ Public-key auth is handled by the SSH handshake itself — the server never sees
 
 1. **Client side**: the user already has a keypair (`ssh-keygen -t ed25519`, default `~/.ssh/id_ed25519`). The private key stays on their machine; the public key is offered on connect.
 2. **Server challenge**: `wish.WithPublicKeyAuth(handler)` decides whether to accept the offered public key. If it returns true, the SSH server sends a challenge; the client signs it with the private key and the server verifies the signature against the offered public key. Returning true therefore proves the client holds the matching private key.
-3. **Who is connecting**: `ctx.User()` is the username from `ssh <user>@shmail.vaultless.dev`; `ssh.FingerprintSHA256(key)` is the key's stable ID. The handler logic:
+3. **Who is connecting**: `ctx.User()` is the username from `ssh <user>@shmail.vaultless.dev -p 2222`; `ssh.FingerprintSHA256(key)` is the key's stable ID. The handler logic:
    - `register` → return true for **any** key (signup accepts all keys; the handshake still proves the client owns it).
    - `<username>` → return true only if `(username, fingerprint)` exists in `ssh_keys`.
 4. **Storing the key**: in the register wizard, save `fingerprint` (SHA-256), the authorized-key line (`ssh.MarshalAuthorizedKey(key)`), the key type, and the comment. From then on, connecting as `ssh <username>@…` with that private key authenticates the session as that user. Only public keys and fingerprints are stored.
@@ -172,7 +172,7 @@ func teaHandler(s ssh.Session) (tea.Model, []tea.ProgramOption) {
 
 **Backup keys.** At registration the offered key is stored; from the inbox, `:keys add` enrolls another public key (paste a line from `~/.ssh/id_ed25519.pub` or a fresh `ssh-keygen`), `:keys remove` revokes one while refusing the last key, and `:keys label` renames. Keys show their fingerprint, added date, and last-used date. The register success screen warns that there is no password reset and points at `:keys add` and `:recovery`.
 
-**One-time recovery codes.** `:recovery` generates eight random codes, shows them once, and stores only SHA-256 hashes. `ssh recover@shmail.vaultless.dev` asks for username + one code (the SSH handshake proves ownership of the new key), enrolls the session's key, and burns the code atomically. The owner can also mint a one-time code for a locked-out user with `:recover <username>`, and list accounts with `:users`. Generating a fresh set revokes the user's unused codes; used codes stay as an audit trail.
+**One-time recovery codes.** `:recovery` generates eight random codes, shows them once, and stores only SHA-256 hashes. `ssh recover@shmail.vaultless.dev -p 2222` asks for username + one code (the SSH handshake proves ownership of the new key), enrolls the session's key, and burns the code atomically. The owner can also mint a one-time code for a locked-out user with `:recover <username>`, and list accounts with `:users`. Generating a fresh set revokes the user's unused codes; used codes stay as an audit trail.
 
 **Never:** email-based recovery (you'd be emailing the mailbox that's locked), security questions, or password fallback — passwords are the thing this project removes.
 
@@ -188,7 +188,7 @@ Two interactive mockups live under `design/` (gitignored, local reference only):
 - **`:invite`**: owner-only; mints a single-use code valid for 15 minutes and shows it in a modal (`SH-7K2Q-9FMA`, "single use · expires in 15 minutes"). Non-owners get an "owner only" error in the command bar.
 - **Compose**: `bubbles/textinput` (To, Subject) + `bubbles/textarea` (body); `Tab` cycles fields, `Ctrl+D` sends, `Esc` cancels; validation, sending spinner, error banner.
 - **Help**: `bubbles/help` full view, driven by the same `key.Binding` map as the handlers.
-- **Register wizard** (`design/register-mockup.html`): shows the offered key (`ed25519 SHA256:…`) and a live 15-minute countdown; invite step rejects empty, malformed, expired, and already-used codes (`SH-7K2Q-9FMA` format) → username step with live validation, availability spinner, and a taken-name suggestion → success screen with the `ssh <user>@shmail.vaultless.dev` command, key added, invite used, and the backup-key reminder (`:keys add`).
+- **Register wizard** (`design/register-mockup.html`): shows the offered key (`ed25519 SHA256:…`) and a live 15-minute countdown; invite step rejects empty, malformed, expired, and already-used codes (`SH-7K2Q-9FMA` format) → username step with live validation, availability spinner, and a taken-name suggestion → success screen with the `ssh <user>@shmail.vaultless.dev -p 2222` command, key added, invite used, and the backup-key reminder (`:keys add`).
 - **Colors** (Oliver's Coolors palette — Light Coral `#EF767A`, Baltic Blue `#456990`, Ocean Mist `#49BEAA`, Turquoise `#49DCB1`, Sunlit Clay `#EEB868`; every role has a light/dark adaptive tint or shade in `internal/tui/styles.go`): primary interactive (from:, links, keys) baltic `#8FB6D9` dark / `#3D6188` light; accent markers, unread dots, active labels turquoise `#49DCB1` / `#0F7463`; success/connected ocean mist `#49BEAA` / `#1F7466`; errors coral `#F48A8D` / `#BE3C44`; warnings clay `#EEB868` / `#8C5817`; ink `#EAF0F4` / `#1E2832`, dim `#95A7B4` / `#586672`, faint `#738593` / `#596874`, selection `#1F3D52` / `#E4EEF0`, border `#486B85` / `#7F939E`; logo = cream `#F5F2EA` on baltic `#456990`. Text roles meet WCAG AA contrast (4.5:1) on dark/light backgrounds and selected rows; borders/separators meet 3:1.
 - **Safety**: strip ANSI/control characters from inbound mail before rendering (terminal escape injection); wrap and truncate long subjects.
 
