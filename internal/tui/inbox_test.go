@@ -65,6 +65,9 @@ type fakeInboxBackend struct {
 	scheduledCalls       int
 	scheduledErr         error
 	onScheduled          func() ([]ScheduledMessageInfo, error)
+	messageUnreadCalls   []string
+	messageUnreadErr     error
+	onSetMessageUnread   func(string, string, bool) error
 	cancelScheduledCalls []string
 	cancelScheduledErr   error
 	onCancelScheduled    func(string) error
@@ -600,6 +603,18 @@ func (f *fakeInboxBackend) SetThreadUnread(id string, unread bool) error {
 	}
 	f.unreadCall = append(f.unreadCall, id+":"+state)
 	return f.unreadErr
+}
+
+func (f *fakeInboxBackend) SetMessageUnread(threadID, messageID string, unread bool) error {
+	state := "read"
+	if unread {
+		state = "unread"
+	}
+	f.messageUnreadCalls = append(f.messageUnreadCalls, threadID+":"+messageID+":"+state)
+	if f.onSetMessageUnread != nil {
+		return f.onSetMessageUnread(threadID, messageID, unread)
+	}
+	return f.messageUnreadErr
 }
 
 func (f *fakeInboxBackend) MintInvite() (InviteInfo, error) {

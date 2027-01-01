@@ -92,6 +92,12 @@ type SavedSearchInfo struct {
 	Query string
 }
 
+// MessageReadStore persists per-message read markers for backends that
+// support message-level unread state.
+type MessageReadStore interface {
+	SetMessageUnread(threadID, messageID string, unread bool) error
+}
+
 // ScheduledMessageInfo is one pending scheduled outbound message.
 type ScheduledMessageInfo struct {
 	ID       string
@@ -260,6 +266,13 @@ type threadUnreadMsg struct {
 	id     string
 	unread bool
 	err    error
+}
+
+type messageUnreadMsg struct {
+	threadID  string
+	messageID string
+	unread    bool
+	err       error
 }
 
 type inviteMintedMsg struct {
@@ -508,6 +521,16 @@ func (m Model) setUnreadCmd(id string, unread bool) tea.Cmd {
 	}
 	return func() tea.Msg {
 		return threadUnreadMsg{id: id, unread: unread, err: backend.SetThreadUnread(id, unread)}
+	}
+}
+
+func (m Model) setMessageUnreadCmd(threadID, messageID string, unread bool) tea.Cmd {
+	store, ok := m.inboxBackend.(MessageReadStore)
+	if !ok {
+		return nil
+	}
+	return func() tea.Msg {
+		return messageUnreadMsg{threadID: threadID, messageID: messageID, unread: unread, err: store.SetMessageUnread(threadID, messageID, unread)}
 	}
 }
 
@@ -930,8 +953,9 @@ func (m Model) blockSender(addr string, blocked bool) (tea.Model, tea.Cmd) {
 func (m Model) markAllRead() (tea.Model, tea.Cmd) {
 	if !m.liveInbox() {
 		for i := range m.threads {
-			m.threads[i].Unread = false
+			applyThreadReadState(&m.threads[i], false)
 		}
+		m.refreshPreview()
 		m.toastNow("All conversations marked read", false)
 		return m, m.toastCmd()
 	}
@@ -947,11 +971,20 @@ func (m Model) finishMarkAllRead(msg markAllReadMsg) (tea.Model, tea.Cmd) {
 		return m, m.toastCmd()
 	}
 	for i := range m.threads {
-		m.threads[i].Unread = false
+		applyThreadReadState(&m.threads[i], false)
 	}
 	m.refreshPreview()
 	m.toastNow("All conversations marked read", false)
 	return m, m.toastCmd()
+}
+
+func (m *Model) scrollPreviewToFirstUnread(t Thread) {
+	for i, msg := range t.Messages {
+		if msg.Unread && i < len(m.previewMsgLines) {
+			m.viewport.SetYOffset(m.previewMsgLines[i])
+			return
+		}
+	}
 }
 
 func (m *Model) jumpNextUnread() tea.Cmd {
@@ -965,6 +998,24 @@ func (m *Model) jumpNextUnread() tea.Cmd {
 			m.selected = pos
 			m.focus = focusList
 			m.refreshPreview()
+			m.scrollPreviewToFirstUnread(m.threads[idx[pos]])
+			return nil
+		}
+	}
+	m.toastNow("No unread conversations", false)
+	return m.toastCmd()
+}
+
+// jumpFirstUnread selects the first unread conversation from the top and
+// scrolls its preview to the first unread message.
+func (m *Model) jumpFirstUnread() tea.Cmd {
+	idx := m.visibleIdx()
+	for pos, ti := range idx {
+		if m.threads[ti].Unread {
+			m.selected = pos
+			m.focus = focusList
+			m.refreshPreview()
+			m.scrollPreviewToFirstUnread(m.threads[ti])
 			return nil
 		}
 	}
@@ -1264,10 +1315,35 @@ func (m Model) finishThreadUnread(msg threadUnreadMsg) (tea.Model, tea.Cmd) {
 	}
 	for i := range m.threads {
 		if m.threads[i].ID == msg.id {
-			m.threads[i].Unread = !msg.unread
+			applyThreadReadState(&m.threads[i], !msg.unread)
 			break
 		}
 	}
+	m.refreshPreview()
+	m.toastNow("Couldn't update read state — try again", true)
+	return m, m.toastCmd()
+}
+
+func (m Model) finishMessageUnread(msg messageUnreadMsg) (tea.Model, tea.Cmd) {
+	if msg.err == nil {
+		return m, nil
+	}
+	for i := range m.threads {
+		if m.threads[i].ID != msg.threadID {
+			continue
+		}
+		t := &m.threads[i]
+		for j := range t.Messages {
+			if t.Messages[j].ID == msg.messageID {
+				t.Messages[j].Unread = !msg.unread
+				break
+			}
+		}
+		t.UnreadCount = countUnreadMessages(*t)
+		t.Unread = t.UnreadCount > 0
+		break
+	}
+	m.refreshPreview()
 	m.toastNow("Couldn't update read state — try again", true)
 	return m, m.toastCmd()
 }

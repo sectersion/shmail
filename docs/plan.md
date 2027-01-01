@@ -54,7 +54,7 @@ ssh client ──▶ shmail.vaultless.dev:2222  (Cloudflare AAAA → container I
                 │    └─ who@ / finger@ / whois@ / status@ / help@ → public read-only endpoints
                 ├─ HTTP 10.60.5.8:8789/webhooks/resend
                 │      ◀── Nest domain proxy (https://shmail.oliverbigbee.hackclub.app) ◀── Resend
-                ├─ SQLite (24 migrations: mail, chat, search history, templates, draft revisions, events, directory visibility, outbound queue, scheduled sends) (~/shmail/data)
+                ├─ SQLite (25 migrations: mail, chat, search history, templates, draft revisions, events, directory visibility, outbound queue, scheduled sends, per-message read markers) (~/shmail/data)
                 └─ Resend API: send mail + fetch received mail content
 ```
 
@@ -96,7 +96,7 @@ How shmail stays comfortably inside it:
 
 ### Data model
 
-The schema now spans 24 embedded migrations; see [architecture.md](architecture.md) for the full table list and flows. The original core tables remain:
+The schema now spans 25 embedded migrations; see [architecture.md](architecture.md) for the full table list and flows. The original core tables remain:
 
 ```sql
 -- migrations in internal/store/migrations; timestamps are Unix seconds (UTC),
@@ -114,7 +114,7 @@ messages(id, thread_id, user_id, direction CHECK(in|out),
 -- unique partial index on messages(resend_id) WHERE resend_id <> '' (webhook dedupe)
 ```
 
-Later migrations add drafts + draft revisions, allow/block rules, spam learner state, recovery codes, account events/settings, FTS5 indexes (`message_fts`, `chat_message_fts`), chat channels/members/messages/bans/invites/audit, saved searches + history, compose templates, notification preferences, public-directory visibility, outbound queue state, and scheduled sends.
+Later migrations add drafts + draft revisions, allow/block rules, spam learner state, recovery codes, account events/settings, FTS5 indexes (`message_fts`, `chat_message_fts`), chat channels/members/messages/bans/invites/audit, saved searches + history, compose templates, notification preferences, public-directory visibility, outbound queue state, scheduled sends, and per-message read markers.
 
 - Reserved usernames: `register, admin, postmaster, abuse, root, mail, support, noreply, no-reply, www, api`.
 - Username rules: 3–30 chars, `[a-z0-9._-]`, starts with a letter or digit.
@@ -239,7 +239,7 @@ deploy/docker-compose.yml  # optional self-hosting elsewhere (shmail + Caddy)
 ## 7. Testing
 
 - `go test ./...` and shuffled runs — mail threading/address/sanitizer, mbox parsing, webhook Svix verification + dedupe, invite single-use/expiry/owner-only, spam, presence/revocation, chat permissions/modes/DMs/search/edit audit, saved searches, templates, draft history, sessions, activity filters, notifications, command mode, `status@`/`help@`/`who@`, and TUI models.
-- Store tests run against a temp SQLite DB and assert the migration count (22).
+- Store tests run against a temp SQLite DB and assert the migration count (25).
 - Manual: Resend test addresses (`delivered@resend.dev`), Gmail round trip, register with a fresh `ssh-keygen` key.
 - **Try-command test:** from a phone/another network (with IPv6), `ssh register@shmail.vaultless.dev -p 2222`, register with a fresh `:invite` code, send + receive one mail; check the Resend dashboard shows the counts within 100/day.
 - `vhs` tape for the README demo GIF.

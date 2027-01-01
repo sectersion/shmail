@@ -59,6 +59,7 @@ type Message struct {
 	NextAttemptAt   time.Time
 	IdempotencyKey  string
 	ScheduledAt     time.Time
+	ReadAt          time.Time
 }
 
 // dbtx is the query surface shared by *sql.DB and *sql.Tx.
@@ -327,7 +328,7 @@ func escapeLike(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
-const messageColumns = `id, thread_id, user_id, direction, message_id_header, in_reply_to, refs, from_name, from_addr, to_addrs, cc_addrs, bcc_addrs, subject, body_text, body_html, snippet, created_at, status, resend_id, error_text, delivery_status, delivery_error, is_spam, spam_score, spam_reason, attempts, next_attempt_at, idempotency_key, scheduled_at`
+const messageColumns = `id, thread_id, user_id, direction, message_id_header, in_reply_to, refs, from_name, from_addr, to_addrs, cc_addrs, bcc_addrs, subject, body_text, body_html, snippet, created_at, status, resend_id, error_text, delivery_status, delivery_error, is_spam, spam_score, spam_reason, attempts, next_attempt_at, idempotency_key, scheduled_at, read_at`
 
 func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 	var (
@@ -337,12 +338,13 @@ func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 		isSpam      int
 		nextAttempt int64
 		scheduled   int64
+		readAt      int64
 	)
 	if err := row.Scan(&m.ID, &m.ThreadID, &m.UserID, &m.Direction, &m.MessageIDHeader,
 		&m.InReplyTo, &m.Refs, &m.FromName, &m.FromAddr, &to, &cc, &bcc, &m.Subject,
 		&m.BodyText, &m.BodyHTML, &m.Snippet, &created, &m.Status, &m.ResendID, &m.ErrorText,
 		&m.DeliveryStatus, &m.DeliveryError, &isSpam, &m.SpamScore, &m.SpamReason,
-		&m.Attempts, &nextAttempt, &m.IdempotencyKey, &scheduled); err != nil {
+		&m.Attempts, &nextAttempt, &m.IdempotencyKey, &scheduled, &readAt); err != nil {
 		return Message{}, err
 	}
 	m.ToAddrs = decodeList(to)
@@ -355,6 +357,9 @@ func scanMessage(row interface{ Scan(...any) error }) (Message, error) {
 	}
 	if scheduled > 0 {
 		m.ScheduledAt = fromUnix(scheduled)
+	}
+	if readAt > 0 {
+		m.ReadAt = fromUnix(readAt)
 	}
 	return m, nil
 }
@@ -441,8 +446,14 @@ func (s *Store) SetThreadSpam(userID, threadID int64, spam bool) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	if _, err := tx.Exec(`UPDATE messages SET is_spam = ? WHERE thread_id = ? AND user_id = ?`, flag, threadID, userID); err != nil {
-		return fmt.Errorf("set message spam: %w", err)
+	if spam {
+		if _, err := tx.Exec(`UPDATE messages SET is_spam = 1, read_at = CASE WHEN read_at = 0 THEN created_at ELSE read_at END WHERE thread_id = ? AND user_id = ?`, threadID, userID); err != nil {
+			return fmt.Errorf("set message spam: %w", err)
+		}
+	} else {
+		if _, err := tx.Exec(`UPDATE messages SET is_spam = 0 WHERE thread_id = ? AND user_id = ?`, threadID, userID); err != nil {
+			return fmt.Errorf("set message spam: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit set thread spam: %w", err)
@@ -479,41 +490,162 @@ func (s *Store) DeleteThread(userID, threadID int64) error {
 	return nil
 }
 
-// MarkThreadRead clears a thread's unread count. It returns ErrNotFound when
-// the thread is not owned by userID.
+// MarkThreadRead marks every inbound message in a thread read and clears its
+// unread count. It returns ErrNotFound when the thread is not owned by userID.
 func (s *Store) MarkThreadRead(userID, threadID int64) error {
-	return markThread(s.db, `UPDATE threads SET unread_count = 0 WHERE id = ? AND user_id = ?`, threadID, userID)
-}
-
-// MarkAllThreadsRead clears the unread count on every thread owned by userID.
-func (s *Store) MarkAllThreadsRead(userID int64) error {
-	if _, err := s.db.Exec(`UPDATE threads SET unread_count = 0 WHERE user_id = ?`, userID); err != nil {
-		return fmt.Errorf("mark all threads read: %w", err)
-	}
-	return nil
-}
-
-// MarkThreadUnread flags a thread as having unread mail. It returns
-// ErrNotFound when the thread is not owned by userID.
-func (s *Store) MarkThreadUnread(userID, threadID int64) error {
-	return markThread(s.db,
-		`UPDATE threads SET unread_count = CASE WHEN unread_count > 0 THEN unread_count ELSE 1 END WHERE id = ? AND user_id = ?`,
-		threadID, userID)
-}
-
-func markThread(q dbtx, query string, threadID, userID int64) error {
-	res, err := q.Exec(query, threadID, userID)
+	tx, err := s.db.Begin()
 	if err != nil {
-		return fmt.Errorf("update thread unread: %w", err)
+		return fmt.Errorf("begin mark thread read: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(`UPDATE threads SET unread_count = 0 WHERE id = ? AND user_id = ?`, threadID, userID)
+	if err != nil {
+		return fmt.Errorf("mark thread read: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("update thread unread: %w", err)
+		return fmt.Errorf("mark thread read: %w", err)
 	}
 	if n == 0 {
 		return ErrNotFound
 	}
+	if _, err := tx.Exec(
+		`UPDATE messages SET read_at = CASE WHEN read_at = 0 THEN created_at ELSE read_at END
+		 WHERE thread_id = ? AND user_id = ? AND direction = 'in'`,
+		threadID, userID,
+	); err != nil {
+		return fmt.Errorf("mark thread messages read: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit mark thread read: %w", err)
+	}
 	return nil
+}
+
+// MarkAllThreadsRead marks every inbound message read and clears every unread
+// count for userID.
+func (s *Store) MarkAllThreadsRead(userID int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin mark all read: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(
+		`UPDATE messages SET read_at = CASE WHEN read_at = 0 THEN created_at ELSE read_at END
+		 WHERE user_id = ? AND direction = 'in' AND read_at = 0`,
+		userID,
+	); err != nil {
+		return fmt.Errorf("mark all messages read: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE threads SET unread_count = 0 WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("mark all threads read: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit mark all read: %w", err)
+	}
+	return nil
+}
+
+// MarkThreadUnread marks the newest inbound message in a thread unread and
+// recomputes the thread's unread count. Threads with no inbound mail keep the
+// legacy thread-level flag so outbound-only conversations can still be flagged.
+// It returns ErrNotFound when the thread is not owned by userID.
+func (s *Store) MarkThreadUnread(userID, threadID int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin mark thread unread: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var exists int
+	err = tx.QueryRow(`SELECT 1 FROM threads WHERE id = ? AND user_id = ?`, threadID, userID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lookup thread unread: %w", err)
+	}
+	var msgID int64
+	err = tx.QueryRow(
+		`SELECT id FROM messages WHERE thread_id = ? AND user_id = ? AND direction = 'in'
+		 ORDER BY created_at DESC, id DESC LIMIT 1`,
+		threadID, userID,
+	).Scan(&msgID)
+	switch {
+	case err == nil:
+		if _, err := tx.Exec(`UPDATE messages SET read_at = 0 WHERE id = ?`, msgID); err != nil {
+			return fmt.Errorf("mark message unread: %w", err)
+		}
+		if _, err := recomputeThreadUnread(tx, threadID); err != nil {
+			return err
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		if _, err := tx.Exec(`UPDATE threads SET unread_count = CASE WHEN unread_count > 0 THEN unread_count ELSE 1 END WHERE id = ?`, threadID); err != nil {
+			return fmt.Errorf("mark outbound thread unread: %w", err)
+		}
+	default:
+		return fmt.Errorf("find newest inbound message: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit mark thread unread: %w", err)
+	}
+	return nil
+}
+
+// SetMessageRead marks one inbound message read or unread and recomputes its
+// thread's unread count so the two stay consistent. It returns the message's
+// thread id and the new thread unread count. Outbound mail and messages the
+// user does not own return ErrNotFound.
+func (s *Store) SetMessageRead(userID, messageID int64, read bool) (int64, int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, 0, fmt.Errorf("begin set message read: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var (
+		threadID  int64
+		direction string
+	)
+	err = tx.QueryRow(`SELECT thread_id, direction FROM messages WHERE id = ? AND user_id = ?`, messageID, userID).Scan(&threadID, &direction)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, 0, fmt.Errorf("lookup message read: %w", err)
+	}
+	if direction != "in" {
+		return 0, 0, ErrNotFound
+	}
+	if read {
+		if _, err := tx.Exec(`UPDATE messages SET read_at = CASE WHEN read_at = 0 THEN created_at ELSE read_at END WHERE id = ?`, messageID); err != nil {
+			return 0, 0, fmt.Errorf("mark message read: %w", err)
+		}
+	} else {
+		if _, err := tx.Exec(`UPDATE messages SET read_at = 0 WHERE id = ?`, messageID); err != nil {
+			return 0, 0, fmt.Errorf("mark message unread: %w", err)
+		}
+	}
+	unread, err := recomputeThreadUnread(tx, threadID)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, fmt.Errorf("commit set message read: %w", err)
+	}
+	return threadID, unread, nil
+}
+
+func recomputeThreadUnread(q dbtx, threadID int64) (int, error) {
+	var unread int
+	if err := q.QueryRow(
+		`SELECT COUNT(*) FROM messages WHERE thread_id = ? AND direction = 'in' AND read_at = 0 AND is_spam = 0`,
+		threadID,
+	).Scan(&unread); err != nil {
+		return 0, fmt.Errorf("count thread unread: %w", err)
+	}
+	if _, err := q.Exec(`UPDATE threads SET unread_count = ? WHERE id = ?`, unread, threadID); err != nil {
+		return 0, fmt.Errorf("update thread unread: %w", err)
+	}
+	return unread, nil
 }
 
 func insertThread(q dbtx, userID int64, subject string, participants []string, lastMessageAt time.Time) (Thread, error) {
@@ -588,6 +720,13 @@ func insertMessage(q dbtx, m Message) (Message, error) {
 	if !m.ScheduledAt.IsZero() {
 		scheduledAt = m.ScheduledAt.Unix()
 	}
+	readAt := int64(0)
+	switch {
+	case m.Direction == "out" || m.IsSpam:
+		readAt = created
+	case !m.ReadAt.IsZero():
+		readAt = m.ReadAt.Unix()
+	}
 	isSpam := 0
 	if m.IsSpam {
 		isSpam = 1
@@ -596,13 +735,13 @@ func insertMessage(q dbtx, m Message) (Message, error) {
 		`INSERT INTO messages (thread_id, user_id, direction, message_id_header, in_reply_to, refs,
 		   from_name, from_addr, to_addrs, cc_addrs, bcc_addrs, subject, body_text, body_html, snippet,
 		   created_at, status, resend_id, error_text, delivery_status, delivery_error,
-		   is_spam, spam_score, spam_reason, attempts, next_attempt_at, idempotency_key, scheduled_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   is_spam, spam_score, spam_reason, attempts, next_attempt_at, idempotency_key, scheduled_at, read_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ThreadID, m.UserID, m.Direction, m.MessageIDHeader, m.InReplyTo, m.Refs,
 		m.FromName, m.FromAddr, encodeList(m.ToAddrs), encodeList(m.CCAddrs), encodeList(m.BCCAddrs), m.Subject,
 		m.BodyText, m.BodyHTML, m.Snippet, created, m.Status, m.ResendID, m.ErrorText,
 		m.DeliveryStatus, m.DeliveryError, isSpam, m.SpamScore, m.SpamReason,
-		m.Attempts, nextAttempt, m.IdempotencyKey, scheduledAt,
+		m.Attempts, nextAttempt, m.IdempotencyKey, scheduledAt, readAt,
 	)
 	if err != nil {
 		if isForeignKeyErr(err) {
@@ -618,7 +757,7 @@ func insertMessage(q dbtx, m Message) (Message, error) {
 		return Message{}, fmt.Errorf("insert message: %w", err)
 	}
 	unread := 0
-	if m.Direction == "in" && !m.IsSpam {
+	if m.Direction == "in" && !m.IsSpam && readAt == 0 {
 		unread = 1
 	}
 	if _, err := q.Exec(
@@ -633,6 +772,9 @@ func insertMessage(q dbtx, m Message) (Message, error) {
 	}
 	m.ID = id
 	m.CreatedAt = fromUnix(created)
+	if readAt > 0 {
+		m.ReadAt = fromUnix(readAt)
+	}
 	return m, nil
 }
 

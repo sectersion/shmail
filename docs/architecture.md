@@ -51,14 +51,14 @@ The only HTTP route is `/webhooks/resend`. Everything users touch is SSH. The bi
 
 ## Data model
 
-SQLite runs in WAL mode with foreign keys enabled. Migrations are numbered SQL files in `internal/store/migrations/` embedded in the binary and applied at startup. There are 24 migrations; `internal/store/store_test.go` asserts the applied count.
+SQLite runs in WAL mode with foreign keys enabled. Migrations are numbered SQL files in `internal/store/migrations/` embedded in the binary and applied at startup. There are 25 migrations; `internal/store/store_test.go` asserts the applied count.
 
 Core tables:
 
 - `users` — username, owner flag, settings (display name, signature, timezone, theme, `notifications` opt-out, `directory_visible` opt-out), timestamps.
 - `ssh_keys` — public key, type, fingerprint, label, added/last-used timestamps.
 - `invites`, `recovery_codes`, `account_events` — registration, recovery, and the security activity log.
-- `threads`, `messages` — one timeline per account; inbound and outbound messages, threading headers, delivery state/error, spam score/reason, raw message, Resend id (unique when present), plus outbound queue fields (`attempts`, `next_attempt_at`, `idempotency_key`, `scheduled_at`).
+- `threads`, `messages` — one timeline per account; inbound and outbound messages, threading headers, delivery state/error, spam score/reason, raw message, Resend id (unique when present), plus outbound queue fields (`attempts`, `next_attempt_at`, `idempotency_key`, `scheduled_at`) and per-message read markers (`read_at`; outbound and spam mail are stored read).
 - `drafts`, `draft_revisions` — saved compose drafts and immutable snapshots for history/restore.
 - `allowed_senders`, `blocked_senders`, `spam_tokens`, `spam_feedback` — rules and per-user Bayesian state.
 - `search_history`, `saved_searches`, `compose_templates` — persisted query history, named searches, and reusable compose bodies.
@@ -85,6 +85,7 @@ Mail search parses structured operators (`from:`, `to:`, `subject:`, `is:unread`
 
 ## Notifications, presence, and links
 
+- Unread state lives on inbound messages (`messages.read_at`); `threads.unread_count` is recomputed whenever a thread or message is marked read or unread. The TUI shows per-message unread markers, lets `u` toggle the current incoming message in preview, and uses `N`/`:first-unread` to jump to the first unread conversation and message.
 - Terminal notifications ring the bell and update the window title for new unread mail and new chat mentions; `:settings` stores an opt-out in `users.notifications`.
 - `internal/presence` tracks per-session last activity (idle after 2 minutes), away messages, and current chat channel. `who@`, `finger@`, `whois@`, and chat members read it; `:sessions` lists the account's own sessions. `finger@`/`whois@` list only directory-visible accounts and public `#channels`.
 - TUI link rendering underlines URLs everywhere and emits OSC 8 hyperlinks for live sessions. The UI lab keeps plain underlined links so golden/dump output stays stable.

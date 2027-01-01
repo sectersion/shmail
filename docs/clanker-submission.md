@@ -25,7 +25,7 @@ Repo: https://github.com/sectersion/shmail
 ## What it does
 
 - **Email over SSH:** register with any public key and an owner-minted single-use invite code; no passwords, no keyboard-interactive auth, no web surface.
-- **One timeline:** incoming threads show `from:`, outgoing show `to:`, threaded by `In-Reply-To`/`References` with subject fallback; quoted blocks collapse, long threads jump with `[`/`]`, and links are clickable OSC 8 hyperlinks in terminals that support them.
+- **One timeline:** incoming threads show `from:`, outgoing show `to:`, threaded by `In-Reply-To`/`References` with subject fallback; quoted blocks collapse, long threads jump with `[`/`]`, per-message unread markers show new mail with `N`/`:first-unread` jumping to the first unread message, and links are clickable OSC 8 hyperlinks in terminals that support them.
 - **Compose and organize:** compose, reply, reply-all, forward, CC/BCC, saved drafts with version history and restore, reusable compose templates, and recipient autocomplete from mail history.
 - **Real delivery through Resend:** queued/sent/failed states, a persistent retry queue with idempotency keys, scheduled sends, `:retry`, and delivery events; inbound mail arrives through a Svix-verified, idempotent Resend `email.received` webhook and is sanitized before rendering.
 - **Search:** SQLite FTS5 full-text search ranked with BM25, highlighted matches, structured operators (`from:`, `to:`, `subject:`, `is:unread`, `is:spam`, `before:`, `after:`), persisted query history, and saved searches.
@@ -38,7 +38,7 @@ Repo: https://github.com/sectersion/shmail
 
 ## How it was built
 
-Go + Charm v2 (`wish/v2`, `ssh`, `bubbletea/v2`, `bubbles/v2`, `lipgloss/v2`), pure-Go SQLite with 24 embedded migrations, Resend for outbound and inbound mail, deployed as a static Linux binary under systemd on Hack Club Nest. The only HTTP surface is the Resend webhook; everything users touch is SSH.
+Go + Charm v2 (`wish/v2`, `ssh`, `bubbletea/v2`, `bubbles/v2`, `lipgloss/v2`), pure-Go SQLite with 25 embedded migrations, Resend for outbound and inbound mail, deployed as a static Linux binary under systemd on Hack Club Nest. The only HTTP surface is the Resend webhook; everything users touch is SSH.
 
 ## Screenshot / demo
 

@@ -78,6 +78,7 @@ func (b inboxBackend) LoadThreads(query string) ([]tui.Thread, error) {
 			Subject:      th.Subject,
 			Time:         tui.FormatListTimeIn(th.LastMessageAt, now, loc),
 			Unread:       th.UnreadCount > 0,
+			UnreadCount:  th.UnreadCount,
 			IsSpam:       th.IsSpam,
 			MatchSnippet: mail.Snippet(th.MatchSnippet, 92),
 		}
@@ -125,6 +126,7 @@ func (b inboxBackend) LoadThreads(query string) ([]tui.Thread, error) {
 				SpamScore:     m.SpamScore,
 				SpamReason:    m.SpamReason,
 				ScheduledAt:   m.ScheduledAt,
+				Unread:        m.Direction == "in" && m.ReadAt.IsZero(),
 			})
 		}
 		out = append(out, ut)
@@ -253,6 +255,24 @@ func (b inboxBackend) buildOutboundRequest(req tui.SendRequest) (store.OutboundR
 		}
 	}
 	return outReq, toAddrs, nil
+}
+
+// SetMessageUnread persists one inbound message's read/unread marker and
+// keeps the thread's unread count in sync.
+func (b inboxBackend) SetMessageUnread(threadID, messageID string, unread bool) error {
+	tid, err := strconv.ParseInt(threadID, 10, 64)
+	if err != nil {
+		return errors.New("that message can't be updated — try :refresh")
+	}
+	mid, err := strconv.ParseInt(messageID, 10, 64)
+	if err != nil {
+		return errors.New("that message can't be updated — try :refresh")
+	}
+	gotThread, _, err := b.st.SetMessageRead(b.user.ID, mid, !unread)
+	if err != nil || gotThread != tid {
+		return errors.New("that message can't be updated — try :refresh")
+	}
+	return nil
 }
 
 // Send stores the message as queued and delivers it through Resend. The

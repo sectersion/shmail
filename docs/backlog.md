@@ -38,7 +38,7 @@ If the run has more time, continue with the **Deep projects** below in priority 
 
 - [x] **Search relevance ranking + highlighted matches** — 2–3 h. FTS5 bm25 ordering for free-text queries, match highlighting in list/preview, operator compatibility tests.
 - [x] **Saved searches + search history** — 1.5–2 h. Persist recent queries and named saved searches per user; command palette integration; tests.
-- [ ] **Jump to first unread + message-level unread** — 1.5 h. `n`/`N` or `:first-unread`, per-message read markers, thread unread count consistency; tests.
+- [x] **Jump to first unread + message-level unread** — 1.5 h. `n`/`N` or `:first-unread`, per-message read markers, thread unread count consistency; tests. Shipped: migration 25 (`messages.read_at`), `u` toggles the current message in preview, `N`/`:first-unread` scrolls to the first unread message.
 - [x] **Compose templates/snippets** — 1.5 h. `:templates` list/add/delete; insert into compose; sanitize; tests.
 - [x] **Draft history/versioning** — 1.5–2 h. Keep previous draft snapshots on save, restore/delete; schema + tests.
 - [x] **Rules management modal** — 1.5–2 h. View/add/remove allow/block entries without remembering commands; validation; tests.

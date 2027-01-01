@@ -351,6 +351,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case threadUnreadMsg:
 		return m.finishThreadUnread(msg)
 
+	case messageUnreadMsg:
+		return m.finishMessageUnread(msg)
+
 	case inviteMintedMsg:
 		return m.finishInviteMinted(msg)
 
@@ -717,13 +720,58 @@ func (m *Model) jumpSelection(last bool) {
 	m.refreshPreview()
 }
 
+func isOutgoingMessage(msg Message) bool {
+	switch msg.Status {
+	case "queued", "sent", "failed":
+		return true
+	}
+	return false
+}
+
+func countUnreadMessages(t Thread) int {
+	n := 0
+	for _, msg := range t.Messages {
+		if msg.Unread {
+			n++
+		}
+	}
+	return n
+}
+
+// applyThreadReadState updates a thread and its message markers together so
+// the list badge, preview markers, and persisted unread count stay aligned.
+func applyThreadReadState(t *Thread, unread bool) {
+	for i := range t.Messages {
+		t.Messages[i].Unread = false
+	}
+	if !unread {
+		t.Unread = false
+		t.UnreadCount = 0
+		return
+	}
+	marked := false
+	for i := len(t.Messages) - 1; i >= 0; i-- {
+		if !isOutgoingMessage(t.Messages[i]) {
+			t.Messages[i].Unread = true
+			marked = true
+			break
+		}
+	}
+	t.Unread = true
+	if marked {
+		t.UnreadCount = countUnreadMessages(*t)
+	} else {
+		t.UnreadCount = 1
+	}
+}
+
 func (m *Model) openSelected() tea.Cmd {
 	i := m.selectedThreadIdx()
 	if i < 0 {
 		return nil
 	}
 	wasUnread := m.threads[i].Unread
-	m.threads[i].Unread = false
+	applyThreadReadState(&m.threads[i], false)
 	m.focus = focusPreview
 	m.refreshPreview()
 	m.viewport.GotoTop()
@@ -738,14 +786,64 @@ func (m *Model) toggleUnread() tea.Cmd {
 	if i < 0 {
 		return nil
 	}
-	m.threads[i].Unread = !m.threads[i].Unread
-	if m.threads[i].Unread {
+	next := !m.threads[i].Unread
+	applyThreadReadState(&m.threads[i], next)
+	m.refreshPreview()
+	if next {
 		m.toastNow("Marked unread", false)
 	} else {
 		m.toastNow("Marked read", false)
 	}
 	if m.liveInbox() {
-		return m.setUnreadCmd(m.threads[i].ID, m.threads[i].Unread)
+		return m.setUnreadCmd(m.threads[i].ID, next)
+	}
+	return nil
+}
+
+func (m *Model) currentPreviewMessageIndex() int {
+	if len(m.previewMsgLines) == 0 {
+		return -1
+	}
+	cur := 0
+	for i, line := range m.previewMsgLines {
+		if line <= m.viewport.YOffset() {
+			cur = i
+		} else {
+			break
+		}
+	}
+	return cur
+}
+
+// togglePreviewMessageRead flips the current message's read marker in the
+// preview pane and persists it for live sessions.
+func (m *Model) togglePreviewMessageRead() tea.Cmd {
+	i := m.selectedThreadIdx()
+	if i < 0 {
+		return nil
+	}
+	t := &m.threads[i]
+	idx := m.currentPreviewMessageIndex()
+	if idx < 0 || idx >= len(t.Messages) {
+		return nil
+	}
+	msg := &t.Messages[idx]
+	if isOutgoingMessage(*msg) {
+		m.toastNow("Only incoming mail can be marked unread", true)
+		return nil
+	}
+	msg.Unread = !msg.Unread
+	unread := msg.Unread
+	t.UnreadCount = countUnreadMessages(*t)
+	t.Unread = t.UnreadCount > 0
+	m.refreshPreview()
+	if unread {
+		m.toastNow("Marked message unread", false)
+	} else {
+		m.toastNow("Marked message read", false)
+	}
+	if m.liveInbox() && msg.ID != "" {
+		return m.setMessageUnreadCmd(t.ID, msg.ID, unread)
 	}
 	return nil
 }
@@ -943,8 +1041,15 @@ func (m Model) handleInboxKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case key.Matches(msg, m.keys.NextUnread):
 		return m, m.jumpNextUnread()
+	case key.Matches(msg, m.keys.FirstUnread):
+		return m, m.jumpFirstUnread()
 	case key.Matches(msg, m.keys.ToggleRead):
-		cmd := m.toggleUnread()
+		var cmd tea.Cmd
+		if m.focus == focusPreview {
+			cmd = m.togglePreviewMessageRead()
+		} else {
+			cmd = m.toggleUnread()
+		}
 		return m, tea.Batch(cmd, m.toastCmd())
 	case key.Matches(msg, m.keys.Open):
 		return m, m.openSelected()
@@ -1471,13 +1576,9 @@ func (m *Model) jumpMessage(delta int) tea.Cmd {
 	if len(m.previewMsgLines) == 0 {
 		return nil
 	}
-	cur := 0
-	for i, line := range m.previewMsgLines {
-		if line <= m.viewport.YOffset() {
-			cur = i
-		} else {
-			break
-		}
+	cur := m.currentPreviewMessageIndex()
+	if cur < 0 {
+		cur = 0
 	}
 	next := cur + delta
 	if next < 0 {
@@ -1528,6 +1629,9 @@ func (m Model) previewContentLines(t Thread, width int) (string, []int) {
 		b.WriteString(highlightStyled(msg.FromName, terms, st.PreviewFrom, st.SearchMatch))
 		b.WriteString(" ")
 		b.WriteString(highlightStyled("<"+msg.FromEmail+">", terms, st.PreviewAddr, st.SearchMatch))
+		if msg.Unread {
+			b.WriteString("  " + st.Dot.Render("●") + " " + st.FromUnread.Render("unread"))
+		}
 		b.WriteString("\n")
 		meta := "to " + msg.To
 		if msg.CC != "" {

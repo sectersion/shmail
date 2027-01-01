@@ -45,6 +45,7 @@ type Message struct {
 	SpamScore     int
 	SpamReason    string
 	ScheduledAt   time.Time
+	Unread        bool
 }
 
 // Thread is a conversation. Sent threads have To set; incoming threads do not.
@@ -56,6 +57,7 @@ type Thread struct {
 	Subject      string
 	Time         string
 	Unread       bool
+	UnreadCount  int
 	IsSpam       bool
 	MatchSnippet string
 	Messages     []Message

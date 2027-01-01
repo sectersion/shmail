@@ -544,6 +544,9 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 	case "read-all":
 		m.modal = modalNone
 		return m.markAllRead()
+	case "first-unread", "first":
+		m.modal = modalNone
+		return m, m.jumpFirstUnread()
 	case "contacts":
 		m.modal = modalNone
 		return m.openContacts()
