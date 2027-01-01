@@ -1039,3 +1039,73 @@ func (s *Store) InviteChatUser(userID int64, rawName, targetUsername string, now
 	}
 	return tx.Commit()
 }
+
+// ChatSearchHit is one chat message matching a full-text query.
+type ChatSearchHit struct {
+	ID          int64
+	ChannelID   int64
+	ChannelName string
+	Username    string
+	Kind        string
+	Body        string
+	Snippet     string
+	CreatedAt   time.Time
+}
+
+// SearchChatMessages searches message bodies across channels userID belongs to.
+// Results are ordered by FTS5 relevance and limited to 50 hits.
+func (s *Store) SearchChatMessages(userID int64, query string) ([]ChatSearchHit, error) {
+	match := chatFTSQuery(query)
+	if match == "" {
+		return nil, nil
+	}
+	rows, err := s.db.Query(
+		`SELECT m.id, m.channel_id, c.name, u.username, m.kind, m.body,
+		        snippet(chat_message_fts, 0, '', '', '…', 16), m.created_at
+		 FROM chat_message_fts
+		 JOIN chat_messages m ON m.id = chat_message_fts.rowid
+		 JOIN chat_channels c ON c.id = m.channel_id
+		 JOIN chat_members cm ON cm.channel_id = c.id AND cm.user_id = ?
+		 JOIN users u ON u.id = m.user_id
+		 WHERE chat_message_fts MATCH ?
+		 ORDER BY bm25(chat_message_fts), m.id DESC
+		 LIMIT 50`,
+		userID, match,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("search chat messages: %w", err)
+	}
+	defer rows.Close()
+	var out []ChatSearchHit
+	for rows.Next() {
+		var (
+			h       ChatSearchHit
+			created int64
+		)
+		if err := rows.Scan(&h.ID, &h.ChannelID, &h.ChannelName, &h.Username, &h.Kind, &h.Body, &h.Snippet, &created); err != nil {
+			return nil, fmt.Errorf("scan chat search hit: %w", err)
+		}
+		h.CreatedAt = fromUnix(created)
+		h.Snippet = strings.Join(strings.Fields(h.Snippet), " ")
+		out = append(out, h)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate chat search hits: %w", err)
+	}
+	return out, nil
+}
+
+func chatFTSQuery(query string) string {
+	fields := strings.Fields(query)
+	if len(fields) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(fields))
+	for _, field := range fields {
+		if !hasSearchWord(field) {
+			continue
+		}
+		parts = append(parts, ftsPhrase(field))
+	}
+	return strings.Join(parts, " ")
+}

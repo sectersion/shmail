@@ -10,10 +10,11 @@ import (
 )
 
 type fakeChatBackend struct {
-	channels []ChatChannel
-	state    ChatState
-	calls    []string
-	err      error
+	channels   []ChatChannel
+	state      ChatState
+	calls      []string
+	err        error
+	searchHits []ChatSearchHit
 }
 
 func (f *fakeChatBackend) note(s string) { f.calls = append(f.calls, s) }
@@ -90,6 +91,14 @@ func (f *fakeChatBackend) ChatKick(name, target, reason string) error {
 func (f *fakeChatBackend) ChatInvite(name, target string) error {
 	f.note("invite " + name + " " + target)
 	return f.err
+}
+
+func (f *fakeChatBackend) ChatSearch(query string) ([]ChatSearchHit, error) {
+	f.note("search " + query)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.searchHits, nil
 }
 
 func newChatTestModel(t *testing.T) (Model, *fakeChatBackend) {
@@ -307,4 +316,36 @@ func rawFromCmd(cmd tea.Cmd) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func TestChatSearchShowsSnippetsAndClears(t *testing.T) {
+	m, fake := newChatTestModel(t)
+	fake.searchHits = []ChatSearchHit{
+		{ID: 9, Channel: "#general", Username: "maya", Body: "a searchable phrase", Snippet: "a searchable phrase"},
+		{ID: 10, Channel: "#dev", Username: "arjun", Body: "another match", Snippet: "another match"},
+	}
+	m, cmd := press(t, m, ":", "i", "r", "c", "enter")
+	m = settleCmd(t, m, cmd)
+
+	m.chat.input.SetValue("/search searchable")
+	m, cmd = press(t, m, "enter")
+	m = settleCmd(t, m, cmd)
+	if !containsCall(fake.calls, "search searchable") {
+		t.Fatalf("calls = %v", fake.calls)
+	}
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"search: searchable", "2 results", "#general", "<maya>", "a searchable phrase", "#dev"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("search view missing %q:\n%s", want, view)
+		}
+	}
+
+	// esc clears search instead of leaving chat.
+	m, _ = press(t, m, "esc")
+	if m.screen != screenChat || m.chat.searchQuery != "" {
+		t.Fatalf("esc should clear search: screen=%v query=%q", m.screen, m.chat.searchQuery)
+	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "hello from chat") {
+		t.Fatalf("messages should return after clearing search:\n%s", view)
+	}
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -195,5 +196,66 @@ func TestChatListTracksUnreadMentions(t *testing.T) {
 	}
 	if channels[0].MentionCount != 0 || channels[0].UnreadCount != 0 {
 		t.Fatalf("after read channels = %+v", channels)
+	}
+}
+
+func TestChatFTSSearchTracksChangesAndMembership(t *testing.T) {
+	s := openTestStore(t)
+	now := time.Unix(1700000000, 0).UTC()
+	oliver := insertUser(t, s.DB(), "oliver", true)
+	maya := insertUser(t, s.DB(), "maya", false)
+	arjun := insertUser(t, s.DB(), "arjun", false)
+
+	if _, err := s.JoinChatChannel(oliver, "#general", "", now); err != nil {
+		t.Fatalf("oliver join: %v", err)
+	}
+	if _, err := s.JoinChatChannel(maya, "#general", "", now); err != nil {
+		t.Fatalf("maya join: %v", err)
+	}
+	if _, err := s.JoinChatChannel(arjun, "#private", "", now); err != nil {
+		t.Fatalf("arjun join: %v", err)
+	}
+	msg, err := s.PostChatMessage(maya, "#general", "msg", "a searchable phrase at a café", now.Add(time.Second))
+	if err != nil {
+		t.Fatalf("PostChatMessage: %v", err)
+	}
+
+	hits, err := s.SearchChatMessages(oliver, "searchable")
+	if err != nil || len(hits) != 1 || hits[0].ChannelName != "#general" || hits[0].Username != "maya" {
+		t.Fatalf("SearchChatMessages = %+v, %v", hits, err)
+	}
+	if !strings.Contains(hits[0].Snippet, "searchable") {
+		t.Fatalf("snippet = %q", hits[0].Snippet)
+	}
+	if hits, err := s.SearchChatMessages(oliver, "cafe"); err != nil || len(hits) != 1 {
+		t.Fatalf("diacritic search = %+v, %v", hits, err)
+	}
+	if hits, err := s.SearchChatMessages(arjun, "searchable"); err != nil || len(hits) != 0 {
+		t.Fatalf("non-member search = %+v, %v", hits, err)
+	}
+	if hits, err := s.SearchChatMessages(oliver, `"; DROP TABLE chat_messages; --`); err != nil || len(hits) != 0 {
+		t.Fatalf("hostile query = %+v, %v", hits, err)
+	}
+
+	if _, err := s.DB().Exec(`UPDATE chat_messages SET body = ? WHERE id = ?`, "replacement body", msg.ID); err != nil {
+		t.Fatalf("update chat message: %v", err)
+	}
+	if hits, err := s.SearchChatMessages(oliver, "searchable"); err != nil || len(hits) != 0 {
+		t.Fatalf("old body still searchable = %+v, %v", hits, err)
+	}
+	if hits, err := s.SearchChatMessages(oliver, "replacement"); err != nil || len(hits) != 1 {
+		t.Fatalf("new body search = %+v, %v", hits, err)
+	}
+	if _, err := s.DB().Exec(`INSERT INTO chat_message_fts(chat_message_fts) VALUES('rebuild')`); err != nil {
+		t.Fatalf("rebuild chat fts: %v", err)
+	}
+	if hits, err := s.SearchChatMessages(oliver, "replacement"); err != nil || len(hits) != 1 {
+		t.Fatalf("search after rebuild = %+v, %v", hits, err)
+	}
+	if _, err := s.DB().Exec(`DELETE FROM chat_messages WHERE id = ?`, msg.ID); err != nil {
+		t.Fatalf("delete chat message: %v", err)
+	}
+	if hits, err := s.SearchChatMessages(oliver, "replacement"); err != nil || len(hits) != 0 {
+		t.Fatalf("deleted message still searchable = %+v, %v", hits, err)
 	}
 }

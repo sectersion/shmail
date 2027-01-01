@@ -164,6 +164,27 @@ func (b inboxBackend) ChatInvite(name, target string) error {
 	return chatFriendlyErr(b.st.InviteChatUser(b.user.ID, name, target, time.Now()))
 }
 
+func (b inboxBackend) ChatSearch(query string) ([]tui.ChatSearchHit, error) {
+	b.TouchPresence()
+	hits, err := b.st.SearchChatMessages(b.user.ID, query)
+	if err != nil {
+		return nil, errors.New("couldn't search chat right now — try again")
+	}
+	out := make([]tui.ChatSearchHit, 0, len(hits))
+	for _, h := range hits {
+		out = append(out, tui.ChatSearchHit{
+			ID:        h.ID,
+			Channel:   h.ChannelName,
+			Username:  h.Username,
+			Kind:      h.Kind,
+			Body:      h.Body,
+			Snippet:   h.Snippet,
+			CreatedAt: h.CreatedAt,
+		})
+	}
+	return out, nil
+}
+
 func (b inboxBackend) chatStateFromStore(state store.ChatChannelState) tui.ChatState {
 	out := tui.ChatState{
 		Channel: tui.ChatChannel{

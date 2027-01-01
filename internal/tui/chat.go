@@ -52,6 +52,17 @@ type ChatMessage struct {
 	CreatedAt time.Time
 }
 
+// ChatSearchHit is one matching chat message with a context snippet.
+type ChatSearchHit struct {
+	ID        int64
+	Channel   string
+	Username  string
+	Kind      string
+	Body      string
+	Snippet   string
+	CreatedAt time.Time
+}
+
 // ChatState is the active channel's full state.
 type ChatState struct {
 	Channel  ChatChannel
@@ -72,6 +83,7 @@ type ChatBackend interface {
 	ChatSetMode(name, modes string) error
 	ChatKick(name, target, reason string) error
 	ChatInvite(name, target string) error
+	ChatSearch(query string) ([]ChatSearchHit, error)
 }
 
 type chatState struct {
@@ -85,6 +97,8 @@ type chatState struct {
 	err          string
 	mentionTotal int
 	mentionInit  bool
+	searchQuery  string
+	searchHits   []ChatSearchHit
 }
 
 type chatChannelsMsg struct {
@@ -115,6 +129,12 @@ type chatActionResult struct {
 
 type chatTickMsg struct {
 	seq int
+}
+
+type chatSearchMsg struct {
+	query string
+	hits  []ChatSearchHit
+	err   error
 }
 
 func newChatState(st Styles) chatState {
@@ -202,6 +222,17 @@ func (m Model) chatStateCmd(channel string) tea.Cmd {
 			_ = backend.ChatMarkRead(channel, state.Messages[len(state.Messages)-1].ID)
 		}
 		return chatStateMsg{channel: channel, state: state, err: err}
+	}
+}
+
+func (m Model) chatSearchCmd(query string) tea.Cmd {
+	backend := m.chatBackend
+	return func() tea.Msg {
+		if backend == nil {
+			return chatSearchMsg{query: query, err: errors.New("chat is unavailable")}
+		}
+		hits, err := backend.ChatSearch(query)
+		return chatSearchMsg{query: query, hits: hits, err: err}
 	}
 }
 
@@ -303,6 +334,22 @@ func (m Model) finishChatState(msg chatStateMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) finishChatSearch(msg chatSearchMsg) (tea.Model, tea.Cmd) {
+	if msg.query != m.chat.searchQuery {
+		return m, nil
+	}
+	if msg.err != nil {
+		m.chat.err = msg.err.Error()
+		return m, nil
+	}
+	m.chat.err = ""
+	m.chat.searchHits = msg.hits
+	m.chat.follow = false
+	m.refreshChatViewport()
+	m.chat.viewport.GotoTop()
+	return m, nil
+}
+
 func (m Model) finishChatJoined(msg chatJoinedMsg) (tea.Model, tea.Cmd) {
 	if msg.err != nil {
 		m.chat.err = msg.err.Error()
@@ -359,6 +406,14 @@ func (m Model) handleChatKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	switch k {
 	case "esc":
+		if m.chat.searchQuery != "" {
+			m.chat.searchQuery = ""
+			m.chat.searchHits = nil
+			m.chat.err = ""
+			m.chat.follow = true
+			m.refreshChatViewport()
+			return m, nil
+		}
 		return m, m.closeChat()
 	case "tab", "shift+tab":
 		if len(m.chat.channels) > 1 {
@@ -422,8 +477,23 @@ func (m Model) handleChatCommand(line string) (tea.Model, tea.Cmd) {
 		return m, m.closeChat()
 	}
 	if cmd == "/help" {
-		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /quit")
+		m.chatNotice("commands: /join [#channel] [key] · /part · /topic [text] · /mode <modes> · /op|/deop <nick> · /voice|/devoice <nick> · /halfop|/dehalfop <nick> · /kick <nick> [reason] · /ban|/unban <mask> · /invite <nick> · /me <text> · /names · /list · /search <query> · /quit")
 		return m, nil
+	}
+	if cmd == "/search" {
+		query := strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
+		if query == "" {
+			m.chat.searchQuery = ""
+			m.chat.searchHits = nil
+			m.chat.err = ""
+			m.chat.follow = true
+			m.refreshChatViewport()
+			return m, nil
+		}
+		m.chat.searchQuery = query
+		m.chat.searchHits = nil
+		m.chat.err = ""
+		return m, m.chatSearchCmd(query)
 	}
 	if cmd == "/join" {
 		if len(fields) < 2 {
@@ -614,6 +684,9 @@ func (m *Model) refreshChatViewport() {
 
 func (m Model) chatMessagesView(width int) string {
 	st := m.styles
+	if m.chat.searchQuery != "" {
+		return m.chatSearchView(width)
+	}
 	if len(m.chat.state.Messages) == 0 {
 		if m.chat.active == "" {
 			return st.Dim.Render("Join a channel with /join #general")
@@ -637,6 +710,28 @@ func (m Model) chatMessagesView(width int) string {
 			line := st.IndigoText.Bold(true).Render("<"+nick+"> ") + m.chatBodyView(msg.Body)
 			lines = append(lines, lipgloss.NewStyle().Width(width).Render(line))
 		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m Model) chatSearchView(width int) string {
+	st := m.styles
+	word := "results"
+	if len(m.chat.searchHits) == 1 {
+		word = "result"
+	}
+	lines := []string{st.Faint.Width(width).Render(fmt.Sprintf("search: %s · %d %s", m.chat.searchQuery, len(m.chat.searchHits), word))}
+	if len(m.chat.searchHits) == 0 {
+		lines = append(lines, st.Dim.Render("No messages matched — esc clears search."))
+		return strings.Join(lines, "\n")
+	}
+	for _, hit := range m.chat.searchHits {
+		snippet := hit.Snippet
+		if snippet == "" {
+			snippet = strings.Join(strings.Fields(hit.Body), " ")
+		}
+		line := st.IndigoText.Render(hit.Channel+" ") + st.FuchsiaText.Render("<"+hit.Username+"> ") + st.PreviewBody.Render(snippet)
+		lines = append(lines, lipgloss.NewStyle().Width(width).Render(line))
 	}
 	return strings.Join(lines, "\n")
 }

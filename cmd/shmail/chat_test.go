@@ -119,3 +119,21 @@ func TestChatBackendPresenceMarkers(t *testing.T) {
 		}
 	}
 }
+
+func TestChatBackendSearch(t *testing.T) {
+	_, st, b := newOutboundBackend(t, nil, "")
+	if _, err := b.ChatChannels(); err != nil {
+		t.Fatalf("ChatChannels: %v", err)
+	}
+	if err := b.ChatSend("#general", "msg", "a searchable backend phrase"); err != nil {
+		t.Fatalf("ChatSend: %v", err)
+	}
+	hits, err := b.ChatSearch("searchable")
+	if err != nil || len(hits) != 1 || hits[0].Channel != "#general" || !strings.Contains(hits[0].Snippet, "searchable") {
+		t.Fatalf("ChatSearch = %+v, %v", hits, err)
+	}
+	if hits, err := b.ChatSearch("missingterm"); err != nil || len(hits) != 0 {
+		t.Fatalf("missing search = %+v, %v", hits, err)
+	}
+	_ = st
+}
