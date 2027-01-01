@@ -149,6 +149,19 @@ func TestPublicFingerAndWhoisEndpoints(t *testing.T) {
 	if !strings.Contains(out, "oliver") || strings.Contains(out, "maya") {
 		t.Fatalf("who@ should omit hidden users:\n%s", out)
 	}
+	out, errOut, code = runSSHCommand(t, addr, "who", anon, "who --json", "")
+	if code != 0 || errOut != "" {
+		t.Fatalf("who --json exit=%d stderr=%q", code, errOut)
+	}
+	var hiddenWhoJSON []whoOutput
+	if err := json.Unmarshal([]byte(out), &hiddenWhoJSON); err != nil {
+		t.Fatalf("who --json: %v\n%s", err, out)
+	}
+	for _, entry := range hiddenWhoJSON {
+		if entry.Username == "maya" {
+			t.Fatalf("hidden user in who --json: %+v", hiddenWhoJSON)
+		}
+	}
 	out, errOut, code = runSSHCommand(t, addr, cfg.Owner, ownerSigner, "who", "")
 	if code != 0 || errOut != "" {
 		t.Fatalf("registered who exit=%d stderr=%q", code, errOut)
