@@ -94,7 +94,7 @@ func main() {
 	signal.Notify(done, os.Interrupt, syscall.SIGTERM)
 
 	go func() {
-		logger.Info("shmail ssh server listening", "addr", cfg.SSHAddr, "domain", cfg.Domain, "owner", cfg.Owner, "try", "ssh -p 2222 register@localhost")
+		logger.Info("shmail ssh server listening", "addr", cfg.SSHAddr, "domain", cfg.Domain, "owner", cfg.Owner, "try", "ssh -p "+sshPortFromAddr(cfg.SSHAddr)+" register@localhost")
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, ssh.ErrServerClosed) {
 			logger.Error("ssh server stopped", "err", err)
 			os.Exit(1)
@@ -271,6 +271,8 @@ func (b registerBackend) KeyInfo() (keyType, fingerprint string) {
 
 func (b registerBackend) Domain() string { return b.cfg.Domain }
 
+func (b registerBackend) Port() string { return sshPortFromAddr(b.cfg.SSHAddr) }
+
 func (b registerBackend) CheckInvite(code string) error {
 	if code == "" {
 		n, err := b.st.CountUsers()
@@ -343,9 +345,9 @@ func (b registerBackend) Register(code, username string) (tui.Account, error) {
 
 func insertWelcomeMessage(st *store.Store, u store.User, cfg config.Config, now time.Time) error {
 	addr := u.Username + "@" + cfg.Domain
-	body := fmt.Sprintf("you're in — ssh %s -p 2222\n\n"+
+	body := fmt.Sprintf("you're in — ssh %s -p %s\n\n"+
 		"Try :help for the key map. Add a backup SSH key with :keys add, and generate one-time recovery codes with :recovery — there is no password reset.\n\n"+
-		"— shmail", addr)
+		"— shmail", addr, sshPortFromAddr(cfg.SSHAddr))
 	_, _, err := st.InsertInbound(store.InboundRequest{
 		UserID:     u.ID,
 		ResendID:   "local-welcome-" + u.Username,

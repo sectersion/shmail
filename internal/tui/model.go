@@ -191,6 +191,7 @@ type Model struct {
 
 	inboxBackend   InboxBackend
 	chatBackend    ChatBackend
+	sshPortValue   string
 	chat           chatState
 	compose        composeState
 	reg            registerState

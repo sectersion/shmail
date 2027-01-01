@@ -15,12 +15,6 @@ import (
 // tints that stay readable on dark, the light-terminal values are shades that
 // hold contrast on white.
 const (
-	hexCoral  = "#EF767A"
-	hexBaltic = "#456990"
-	hexMist   = "#49BEAA"
-	hexTurq   = "#49DCB1"
-	hexClay   = "#EEB868"
-
 	hexIndigo        = "#3D6188"
 	hexIndigoDark    = "#8FB6D9"
 	hexIndigoBrightL = "#294A69"

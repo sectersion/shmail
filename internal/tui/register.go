@@ -72,6 +72,9 @@ func NewRegisterSession(backend RegisterBackend) Model {
 	m.account = Account{}
 	m.regBackend = backend
 	m.regDomain = backend.Domain()
+	if p, ok := backend.(interface{ Port() string }); ok {
+		m.sshPortValue = p.Port()
+	}
 	m.reg = NewRegisterState(m.styles)
 	m.reg.keyType, m.reg.keyFP = backend.KeyInfo()
 	m.screen = screenRegister
@@ -530,7 +533,7 @@ func (m Model) registerDoneView(inner int, tiny bool) string {
 	if i := strings.Index(acct.Email, "@"); i >= 0 {
 		domain = acct.Email[i+1:]
 	}
-	cmd := "ssh " + acct.Username + "@" + domain + " -p " + SSHPort
+	cmd := "ssh " + acct.Username + "@" + domain + " -p " + m.sshPort()
 	b.WriteString(st.CommandBox.Width(inner).Render("$ "+st.IndigoText.Render(cmd)) + "\n\n")
 
 	keyType, keyFP := KeyType, KeyFP

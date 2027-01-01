@@ -56,7 +56,7 @@ func directoryUserLine(u directoryUserOutput, reg *presence.Registry) string {
 	return fmt.Sprintf("%s\t%s\t%s\t%s\t%s", whoField(u.Username), status, idle, whoField(u.Away), channels)
 }
 
-func runFingerCommand(w io.Writer, st *store.Store, reg *presence.Registry, args []string) error {
+func runFingerCommand(w io.Writer, st *store.Store, reg *presence.Registry, domain, port string, args []string) error {
 	if len(args) > 0 && strings.EqualFold(args[0], "finger") {
 		args = args[1:]
 	}
@@ -67,7 +67,7 @@ func runFingerCommand(w io.Writer, st *store.Store, reg *presence.Registry, args
 	if len(rest) == 1 {
 		switch strings.ToLower(rest[0]) {
 		case "help", "-h", "--help":
-			_, err := io.WriteString(w, "usage: ssh finger@shmail.vaultless.dev -p 2222 \"finger [--json] [username]\"\n\nLists public directory users and their presence. Accounts can opt out with :settings public directory off.\n")
+			_, err := fmt.Fprintf(w, "usage: ssh finger@%s -p %s \"finger [--json] [username]\"\n\nLists public directory users and their presence. Accounts can opt out with :settings public directory off.\n", domain, port)
 			return err
 		}
 		user, err := st.PublicUserByName(rest[0])
@@ -154,7 +154,7 @@ func whoisMember(username string, rank int, reg *presence.Registry) whoisMemberO
 	return out
 }
 
-func runWhoisCommand(w io.Writer, st *store.Store, reg *presence.Registry, args []string) error {
+func runWhoisCommand(w io.Writer, st *store.Store, reg *presence.Registry, domain, port string, args []string) error {
 	if len(args) > 0 && strings.EqualFold(args[0], "whois") {
 		args = args[1:]
 	}
@@ -232,7 +232,7 @@ func runWhoisCommand(w io.Writer, st *store.Store, reg *presence.Registry, args 
 		return nil
 	}
 	if len(rest) == 1 {
-		_, err := io.WriteString(w, "usage: ssh whois@shmail.vaultless.dev -p 2222 \"whois [--json] [#channel|username]\"\n\nLists public channels, or shows a public channel's topic/modes/members or a visible user's presence.\n")
+		_, err := fmt.Fprintf(w, "usage: ssh whois@%s -p %s \"whois [--json] [#channel|username]\"\n\nLists public channels, or shows a public channel's topic/modes/members or a visible user's presence.\n", domain, port)
 		return err
 	}
 	dir, err := st.ListChatDirectory()

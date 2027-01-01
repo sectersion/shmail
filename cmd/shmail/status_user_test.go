@@ -7,6 +7,23 @@ import (
 	"time"
 )
 
+func TestSSHPortFromAddr(t *testing.T) {
+	cases := map[string]string{
+		":2222":          "2222",
+		"0.0.0.0:2200":   "2200",
+		"[::]:2022":      "2022",
+		"localhost:2222": "2222",
+		"":               "2222",
+		"nope":           "2222",
+		"0.0.0.0:0":      "2222",
+	}
+	for addr, want := range cases {
+		if got := sshPortFromAddr(addr); got != want {
+			t.Errorf("sshPortFromAddr(%q) = %q, want %q", addr, got, want)
+		}
+	}
+}
+
 func TestSSHStatusAndHelpEndpoints(t *testing.T) {
 	cfg, st, addr := newTestServer(t)
 	now := time.Now()

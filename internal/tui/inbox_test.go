@@ -1015,7 +1015,7 @@ func TestLiveInboxInviteOwnerOnly(t *testing.T) {
 
 	// Recovery status is shown in the keys modal when codes exist.
 	backend.recoveryCount = 3
-	m, cmd = press(t, m, "esc")
+	m, _ = press(t, m, "esc")
 	m, cmd = press(t, m, ":", "k", "e", "y", "s", "enter")
 	m = settleCmd(t, m, cmd)
 	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "3 unused recovery codes") || strings.Contains(v, "No recovery codes yet") {

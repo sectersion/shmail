@@ -41,6 +41,22 @@ func runSSHCommand(t *testing.T, addr, user string, signer gossh.Signer, command
 	return out.String(), errOut.String(), exitCode
 }
 
+func TestCommandUsageTextUsesConfiguredDomainAndPort(t *testing.T) {
+	got := commandUsageText("mail.example.com", "2200")
+	for _, want := range []string{
+		"ssh <user>@mail.example.com -p 2200 \"search [--json] [query]\"",
+		"ssh status@mail.example.com -p 2200",
+		"ssh who@mail.example.com -p 2200",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("usage missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "vaultless.dev") || strings.Contains(got, "-p 2222") {
+		t.Fatalf("usage still contains deployment defaults:\n%s", got)
+	}
+}
+
 func TestSSHCommandSearchReadExport(t *testing.T) {
 	cfg, st, addr := newTestServer(t)
 	now := time.Now()

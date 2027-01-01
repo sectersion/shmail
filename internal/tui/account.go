@@ -797,7 +797,7 @@ func (m Model) recoveryModalView() string {
 		w = 30
 	}
 	inner := w - 6
-	cmd := "ssh recover@" + m.mailDomain() + " -p " + SSHPort
+	cmd := "ssh recover@" + m.mailDomain() + " -p " + m.sshPort()
 
 	var b strings.Builder
 	if m.recoveryFor == "" {

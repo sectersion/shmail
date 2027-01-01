@@ -47,6 +47,8 @@ func (b inboxBackend) TouchPresence() {
 
 func (b inboxBackend) email() string { return b.user.Username + "@" + b.cfg.Domain }
 
+func (b inboxBackend) Port() string { return sshPortFromAddr(b.cfg.SSHAddr) }
+
 func (b inboxBackend) LoadThreads(query string) ([]tui.Thread, error) {
 	threads, err := b.st.SearchThreads(b.user.ID, query)
 	if err != nil {

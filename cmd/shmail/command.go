@@ -61,6 +61,12 @@ finger@  public user directory with presence (respects directory opt-out)
 whois@   public channel directory and visible-user lookups
 `
 
+// commandUsageText renders commandUsage with the configured domain and SSH
+// port so help stays accurate when the deployment domain changes.
+func commandUsageText(domain, port string) string {
+	return strings.NewReplacer("shmail.vaultless.dev", domain, "-p 2222", "-p "+port).Replace(commandUsage)
+}
+
 // runCommand serves non-interactive SSH commands after public-key auth.
 func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 	args := s.Command()
@@ -82,13 +88,13 @@ func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 		return
 	}
 	if s.User() == sshserver.FingerUser {
-		if err := runFingerCommand(s, st, activePresence, args); err != nil {
+		if err := runFingerCommand(s, st, activePresence, cfg.Domain, sshPortFromAddr(cfg.SSHAddr), args); err != nil {
 			commandFail(s, err)
 		}
 		return
 	}
 	if s.User() == sshserver.WhoisUser {
-		if err := runWhoisCommand(s, st, activePresence, args); err != nil {
+		if err := runWhoisCommand(s, st, activePresence, cfg.Domain, sshPortFromAddr(cfg.SSHAddr), args); err != nil {
 			commandFail(s, err)
 		}
 		return
@@ -144,7 +150,7 @@ func runCommand(s ssh.Session, st *store.Store, cfg config.Config) {
 
 	switch args[0] {
 	case "help", "-h", "--help":
-		_, _ = io.WriteString(s, commandUsage)
+		_, _ = io.WriteString(s, commandUsageText(cfg.Domain, sshPortFromAddr(cfg.SSHAddr)))
 	case "search":
 		err = runSearchCommand(s, backend, args[1:])
 	case "read":

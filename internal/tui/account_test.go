@@ -59,7 +59,7 @@ func TestLiveInboxKeyManagement(t *testing.T) {
 	m, _ = press(t, m, "esc")
 
 	// :keys add opens the paste modal, sanitizes pasted text, and enrolls.
-	m, cmd = press(t, m, ":", "k", "e", "y", "s", " ", "a", "d", "d", "enter")
+	m, _ = press(t, m, ":", "k", "e", "y", "s", " ", "a", "d", "d", "enter")
 	if m.modal != modalKeyAdd {
 		t.Fatalf("modal = %v, want key add", m.modal)
 	}
@@ -474,6 +474,7 @@ func TestLiveInboxDeleteAccount(t *testing.T) {
 
 type fakeRecoverBackend struct {
 	domain     string
+	port       string
 	checkErr   error
 	recoverErr error
 	account    Account
@@ -509,6 +510,8 @@ func (f *fakeRecoverBackend) Domain() string {
 	}
 	return "shmail.test"
 }
+
+func (f *fakeRecoverBackend) Port() string { return f.port }
 
 func TestPasteIntoComposeSearchAndCommand(t *testing.T) {
 	m := newTestLab(120, 34)

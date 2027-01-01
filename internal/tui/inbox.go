@@ -431,6 +431,9 @@ func NewInboxSession(account Account, backend InboxBackend) Model {
 		m.applyPalette(true)
 	}
 	m.inboxBackend = backend
+	if p, ok := backend.(interface{ Port() string }); ok {
+		m.sshPortValue = p.Port()
+	}
 	m.hyperlinks = true
 	if cb, ok := backend.(ChatBackend); ok {
 		m.chatBackend = cb

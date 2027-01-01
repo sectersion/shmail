@@ -231,7 +231,7 @@ func (m Model) inviteModalView() string {
 	b.WriteString(centerIn(codeStyle.Render(code), inner) + "\n\n")
 	b.WriteString(centerIn(st.Dim.Render(expiry), inner) + "\n\n")
 
-	cmd := "ssh register@" + m.mailDomain() + " -p " + SSHPort
+	cmd := "ssh register@" + m.mailDomain() + " -p " + m.sshPort()
 	b.WriteString(st.FieldLabel.Render("share with one person, they run:"))
 	b.WriteString("\n")
 	b.WriteString("  " + st.IndigoText.Render(ansi.Truncate(cmd, inner-2, "…")))
@@ -891,6 +891,13 @@ func (m Model) runCommand(raw string) (tea.Model, tea.Cmd) {
 	m.cmdError = "unknown command: " + name
 	m.modal = modalCommand
 	return m, m.cmdInput.Focus()
+}
+
+func (m Model) sshPort() string {
+	if m.sshPortValue != "" {
+		return m.sshPortValue
+	}
+	return SSHPort
 }
 
 // mailDomain is the domain part of the signed-in address, falling back to

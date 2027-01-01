@@ -589,12 +589,12 @@ func TestLayoutFitsAllStates(t *testing.T) {
 
 type fakeRegisterBackend struct {
 	domain    string
+	port      string
 	inviteErr error
 	userErr   error
 	regErr    error
 
 	lastCode   string
-	lastUser   string
 	registered string
 }
 
@@ -624,6 +624,22 @@ func (f *fakeRegisterBackend) Domain() string {
 		return f.domain
 	}
 	return Domain
+}
+
+func (f *fakeRegisterBackend) Port() string { return f.port }
+
+func TestWizardSessionsUseBackendPort(t *testing.T) {
+	reg := NewRegisterSession(&fakeRegisterBackend{port: "2200"})
+	if reg.sshPort() != "2200" {
+		t.Fatalf("register port = %q, want 2200", reg.sshPort())
+	}
+	rec := NewRecoverSession(&fakeRecoverBackend{port: "2201"})
+	if rec.sshPort() != "2201" {
+		t.Fatalf("recover port = %q, want 2201", rec.sshPort())
+	}
+	if fallback := NewRegisterSession(&fakeRegisterBackend{}); fallback.sshPort() != SSHPort {
+		t.Fatalf("register fallback port = %q, want %q", fallback.sshPort(), SSHPort)
+	}
 }
 
 // settleCmd runs async commands returned by Update so backend checks resolve.

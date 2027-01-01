@@ -69,6 +69,9 @@ func NewRecoverSession(backend RecoverBackend) Model {
 	m.account = Account{}
 	m.recoverBackend = backend
 	m.recoverDomain = backend.Domain()
+	if p, ok := backend.(interface{ Port() string }); ok {
+		m.sshPortValue = p.Port()
+	}
 	m.recover = NewRecoverState(m.styles)
 	m.recover.keyType, m.recover.keyFP = backend.KeyInfo()
 	m.screen = screenRecover
@@ -366,7 +369,7 @@ func (m Model) recoverDoneView(inner int, tiny bool) string {
 	if i := strings.Index(acct.Email, "@"); i >= 0 {
 		domain = acct.Email[i+1:]
 	}
-	cmd := "ssh " + acct.Username + "@" + domain + " -p " + SSHPort
+	cmd := "ssh " + acct.Username + "@" + domain + " -p " + m.sshPort()
 
 	var b strings.Builder
 	b.WriteString(st.GreenText.Bold(true).Render("✓ Account recovered") + "\n\n")

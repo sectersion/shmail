@@ -331,7 +331,7 @@ func TestChatChannelSwitchAndJoin(t *testing.T) {
 		t.Fatal("chat tick should reschedule")
 	}
 	m, _ = press(t, m, "esc")
-	nm, tickCmd = m.Update(chatTickMsg{seq: m.chat.seq})
+	_, tickCmd = m.Update(chatTickMsg{seq: m.chat.seq})
 	if tickCmd != nil {
 		t.Fatal("chat tick should stop after leaving chat")
 	}

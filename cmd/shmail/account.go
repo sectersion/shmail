@@ -347,6 +347,8 @@ func (b recoverBackend) KeyInfo() (keyType, fingerprint string) {
 
 func (b recoverBackend) Domain() string { return b.cfg.Domain }
 
+func (b recoverBackend) Port() string { return sshPortFromAddr(b.cfg.SSHAddr) }
+
 func (b recoverBackend) CheckRecoverUsername(username string) error {
 	username = mail.NormalizeUsername(username)
 	if username == "" {
