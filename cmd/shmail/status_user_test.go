@@ -91,8 +91,11 @@ func TestSSHStatusAndHelpEndpoints(t *testing.T) {
 		"ssh register@" + cfg.Domain + " -p 2222",
 		"ssh who@" + cfg.Domain + " -p 2222",
 		"ssh status@" + cfg.Domain + " -p 2222",
+		"ssh finger@" + cfg.Domain + " -p 2222",
+		"ssh whois@" + cfg.Domain + " -p 2222",
 		"ssh <user>@" + cfg.Domain + " -p 2222 \"help\"",
 		"public keys only",
+		"finger@, and whois@ accept",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("help@ output missing %q:\n%s", want, out)

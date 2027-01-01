@@ -167,9 +167,9 @@ command mode (no TUI):
   ssh <user>@%s -p %s "schedule list"
   ssh <user>@%s -p %s "chat list"
 
-auth: register@, recover@, who@, status@, and help@ accept any key; every
-other username must present an enrolled public key. Password and
-keyboard-interactive auth are refused.
+auth: register@, recover@, who@, status@, help@, finger@, and whois@ accept
+any key; every other username must present an enrolled public key. Password
+and keyboard-interactive auth are refused.
 `, domain, port,
 		domain, port, domain, port, domain, port,
 		domain, port, domain, port, domain, port, domain, port,

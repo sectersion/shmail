@@ -65,7 +65,8 @@ type CommandHandler func(s ssh.Session, st *store.Store, cfg config.Config)
 
 // New builds the Wish server with shmail's auth rules:
 //
-//   - register@ and recover@ accept any key (the handshake still proves the client owns it)
+//   - register@, recover@, who@, status@, help@, finger@, and whois@ accept any key
+//     (the handshake still proves the client owns it)
 //   - every other username must present a key fingerprint enrolled on that account
 //   - password and keyboard-interactive auth are always refused
 func New(cfg config.Config, st *store.Store, logger *slog.Logger, handler SessionHandler, commands CommandHandler) (*ssh.Server, error) {
