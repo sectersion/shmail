@@ -11,7 +11,7 @@ shmail runs on [Hack Club Nest](https://hackclub.com/nest/), so SSH uses port `2
 
 ![shmail demo — inbox, reply, recovery codes, settings, compose](docs/demo.gif)
 
-Screenshots from the real Bubble Tea TUI over local demo data (`go run ./cmd/uilab`): [inbox](docs/screenshots/inbox.png) · [reply](docs/screenshots/reply.png) · [recovery codes](docs/screenshots/recovery.png) · [settings](docs/screenshots/settings.png) · [compose](docs/screenshots/compose.png).
+Screenshots from the real Bubble Tea TUI over local demo data (`go run ./cmd/uilab`): [inbox](docs/screenshots/inbox.png) · [reply](docs/screenshots/reply.png) · [recovery codes](docs/screenshots/recovery.png) · [settings](docs/screenshots/settings.png) · [activity](docs/screenshots/activity.png) · [delete account](docs/screenshots/delete.png) · [compose](docs/screenshots/compose.png).
 
 ## What you can do
 
