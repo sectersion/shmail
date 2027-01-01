@@ -254,7 +254,7 @@ func (b inboxBackend) Settings() (tui.SettingsInfo, error) {
 	if theme == "" {
 		theme = "auto"
 	}
-	return tui.SettingsInfo{DisplayName: s.DisplayName, Signature: s.Signature, Timezone: s.Timezone, Theme: theme}, nil
+	return tui.SettingsInfo{DisplayName: s.DisplayName, Signature: s.Signature, Timezone: s.Timezone, Theme: theme, NotificationsOff: s.NotificationsOff}, nil
 }
 
 func (b inboxBackend) SaveSettings(info tui.SettingsInfo) error {
@@ -284,10 +284,10 @@ func (b inboxBackend) SaveSettings(info tui.SettingsInfo) error {
 	default:
 		return errors.New("theme must be auto, dark, or light")
 	}
-	if err := b.st.UpdateUserSettings(b.user.ID, store.UserSettings{DisplayName: name, Signature: sig, Timezone: tz, Theme: theme}); err != nil {
+	if err := b.st.UpdateUserSettings(b.user.ID, store.UserSettings{DisplayName: name, Signature: sig, Timezone: tz, Theme: theme, NotificationsOff: info.NotificationsOff}); err != nil {
 		return errors.New("couldn't save account settings right now — try again")
 	}
-	b.logEvent("settings_changed", "updated display name, signature, timezone, and theme")
+	b.logEvent("settings_changed", "updated display name, signature, timezone, theme, and notifications")
 	return nil
 }
 

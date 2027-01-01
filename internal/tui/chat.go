@@ -528,7 +528,7 @@ func (m Model) finishChatChannels(msg chatChannelsMsg) (tea.Model, tea.Cmd) {
 	if m.chat.active != "" {
 		cmds = append(cmds, m.chatStateCmd(m.chat.active))
 	}
-	if notify {
+	if notify && !m.account.NotificationsOff {
 		cmds = append(cmds, chatMentionNotifyCmd(totalMentions))
 	}
 	if len(cmds) == 0 {

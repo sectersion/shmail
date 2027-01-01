@@ -9,17 +9,22 @@ import (
 // UserSettings is optional profile data shown on outbound mail and used for
 // timestamp display.
 type UserSettings struct {
-	DisplayName string
-	Signature   string
-	Timezone    string
-	Theme       string
+	DisplayName      string
+	Signature        string
+	Timezone         string
+	Theme            string
+	NotificationsOff bool
 }
 
 // GetUserSettings returns the user's display name, signature, timezone, and
 // theme preference.
 func (s *Store) GetUserSettings(userID int64) (UserSettings, error) {
-	var out UserSettings
-	err := s.db.QueryRow(`SELECT display_name, signature, timezone, theme FROM users WHERE id = ?`, userID).Scan(&out.DisplayName, &out.Signature, &out.Timezone, &out.Theme)
+	var (
+		out    UserSettings
+		notify int
+	)
+	err := s.db.QueryRow(`SELECT display_name, signature, timezone, theme, notifications FROM users WHERE id = ?`, userID).Scan(&out.DisplayName, &out.Signature, &out.Timezone, &out.Theme, &notify)
+	out.NotificationsOff = notify == 0
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserSettings{}, ErrNotFound
 	}
@@ -32,9 +37,13 @@ func (s *Store) GetUserSettings(userID int64) (UserSettings, error) {
 // UpdateUserSettings stores the user's display name, signature, timezone, and
 // theme preference.
 func (s *Store) UpdateUserSettings(userID int64, settings UserSettings) error {
+	notify := 1
+	if settings.NotificationsOff {
+		notify = 0
+	}
 	res, err := s.db.Exec(
-		`UPDATE users SET display_name = ?, signature = ?, timezone = ?, theme = ? WHERE id = ?`,
-		settings.DisplayName, settings.Signature, settings.Timezone, settings.Theme, userID,
+		`UPDATE users SET display_name = ?, signature = ?, timezone = ?, theme = ?, notifications = ? WHERE id = ?`,
+		settings.DisplayName, settings.Signature, settings.Timezone, settings.Theme, notify, userID,
 	)
 	if err != nil {
 		return fmt.Errorf("update user settings: %w", err)

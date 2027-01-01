@@ -205,13 +205,14 @@ func sessionHandler(s ssh.Session, st *store.Store, cfg config.Config) (tea.Mode
 		settings = store.UserSettings{}
 	}
 	acct := tui.Account{
-		Username: u.Username,
-		Email:    u.Username + "@" + cfg.Domain,
-		IsOwner:  u.IsOwner,
-		KeyType:  keyType,
-		KeyFP:    shortFingerprint(fp),
-		Timezone: settings.Timezone,
-		Theme:    settings.Theme,
+		Username:         u.Username,
+		Email:            u.Username + "@" + cfg.Domain,
+		IsOwner:          u.IsOwner,
+		KeyType:          keyType,
+		KeyFP:            shortFingerprint(fp),
+		Timezone:         settings.Timezone,
+		Theme:            settings.Theme,
+		NotificationsOff: settings.NotificationsOff,
 	}
 	backend := inboxBackend{
 		st:        st,

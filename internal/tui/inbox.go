@@ -207,10 +207,11 @@ type UserInfo struct {
 // SettingsInfo is the signed-in user's display name, mail signature, and
 // IANA timezone (empty means server local time).
 type SettingsInfo struct {
-	DisplayName string
-	Signature   string
-	Timezone    string
-	Theme       string
+	DisplayName      string
+	Signature        string
+	Timezone         string
+	Theme            string
+	NotificationsOff bool
 }
 
 // ActivityInfo is one account security/activity log entry.
@@ -1060,11 +1061,24 @@ func (m Model) finishThreadsLoaded(msg threadsLoadedMsg) (tea.Model, tea.Cmd) {
 	}
 	m.clampSelection()
 	m.refreshPreview()
+	var notifyCmd tea.Cmd
+	if m.liveInbox() && msg.query == "" && !m.spamView {
+		total := 0
+		for _, t := range m.threads {
+			if t.Unread {
+				total++
+			}
+		}
+		notifyCmd = m.mailUnreadNotification(total)
+	}
 	if wasRefresh {
 		m.toastNow(fmt.Sprintf("Inbox synced · %d thread%s", len(m.threads), plural(len(m.threads))), false)
+		if notifyCmd != nil {
+			return m, tea.Batch(m.toastCmd(), notifyCmd)
+		}
 		return m, m.toastCmd()
 	}
-	return m, nil
+	return m, notifyCmd
 }
 
 func (m Model) finishThreadUnread(msg threadUnreadMsg) (tea.Model, tea.Cmd) {

@@ -120,8 +120,10 @@ func (m Model) handlePaste(msg tea.PasteMsg) (tea.Model, tea.Cmd) {
 			m.settingsSig, cmd = m.settingsSig.Update(tea.PasteMsg{Content: pasted})
 		case 2:
 			m.settingsTZ, cmd = m.settingsTZ.Update(tea.PasteMsg{Content: pasted})
-		default:
+		case 3:
 			m.settingsTheme, cmd = m.settingsTheme.Update(tea.PasteMsg{Content: pasted})
+		default:
+			m.settingsNotify, cmd = m.settingsNotify.Update(tea.PasteMsg{Content: pasted})
 		}
 		m.settingsErr = ""
 		return m, cmd
@@ -466,6 +468,7 @@ func (m *Model) setSettingsFocus(focus int) tea.Cmd {
 	m.settingsSig.Blur()
 	m.settingsTZ.Blur()
 	m.settingsTheme.Blur()
+	m.settingsNotify.Blur()
 	switch focus {
 	case 0:
 		return m.settingsName.Focus()
@@ -473,8 +476,10 @@ func (m *Model) setSettingsFocus(focus int) tea.Cmd {
 		return m.settingsSig.Focus()
 	case 2:
 		return m.settingsTZ.Focus()
-	default:
+	case 3:
 		return m.settingsTheme.Focus()
+	default:
+		return m.settingsNotify.Focus()
 	}
 }
 
@@ -486,6 +491,10 @@ func (m Model) openSettings() (tea.Model, tea.Cmd) {
 	m.settingsSig.SetValue("")
 	m.settingsTZ.SetValue("")
 	m.settingsTheme.SetValue("")
+	m.settingsNotify.SetValue("on")
+	if m.account.NotificationsOff {
+		m.settingsNotify.SetValue("off")
+	}
 	focusCmd := m.setSettingsFocus(0)
 	if m.liveInbox() {
 		return m, tea.Batch(focusCmd, m.loadSettingsCmd())
@@ -494,6 +503,7 @@ func (m Model) openSettings() (tea.Model, tea.Cmd) {
 	m.settingsSig.SetValue("Sent from shmail — ssh shmail.vaultless.dev")
 	m.settingsTZ.SetValue("America/Chicago")
 	m.settingsTheme.SetValue("auto")
+	m.settingsNotify.SetValue("on")
 	return m, focusCmd
 }
 
@@ -508,12 +518,13 @@ func (m Model) updateSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.settingsSig.Blur()
 		m.settingsTZ.Blur()
 		m.settingsTheme.Blur()
+		m.settingsNotify.Blur()
 		m.settingsErr = ""
 		return m, nil
 	case "tab":
-		return m, m.setSettingsFocus((m.settingsFocus + 1) % 4)
+		return m, m.setSettingsFocus((m.settingsFocus + 1) % 5)
 	case "shift+tab":
-		return m, m.setSettingsFocus((m.settingsFocus + 3) % 4)
+		return m, m.setSettingsFocus((m.settingsFocus + 4) % 5)
 	case "enter":
 		return m.submitSettings()
 	}
@@ -525,8 +536,10 @@ func (m Model) updateSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.settingsSig, cmd = m.settingsSig.Update(msg)
 	case 2:
 		m.settingsTZ, cmd = m.settingsTZ.Update(msg)
-	default:
+	case 3:
 		m.settingsTheme, cmd = m.settingsTheme.Update(msg)
+	default:
+		m.settingsNotify, cmd = m.settingsNotify.Update(msg)
 	}
 	m.settingsErr = ""
 	return m, cmd
@@ -542,15 +555,29 @@ func (m Model) submitSettings() (tea.Model, tea.Cmd) {
 	if info.Theme == "" {
 		info.Theme = "auto"
 	}
+	switch strings.ToLower(strings.TrimSpace(m.settingsNotify.Value())) {
+	case "", "on", "true", "yes", "1":
+	case "off", "false", "no", "0":
+		info.NotificationsOff = true
+	default:
+		m.settingsErr = "notifications must be on or off"
+		return m, nil
+	}
 	if !m.liveInbox() {
 		m.modal = modalNone
 		m.settingsName.Blur()
 		m.settingsSig.Blur()
 		m.settingsTZ.Blur()
 		m.settingsTheme.Blur()
+		m.settingsNotify.Blur()
 		m.settingsErr = ""
 		m.account.Timezone = info.Timezone
 		m.account.Theme = info.Theme
+		m.account.NotificationsOff = info.NotificationsOff
+		if info.NotificationsOff {
+			m.mailNotifyInit = false
+			m.mailUnreadTotal = 0
+		}
 		switch info.Theme {
 		case "light":
 			m.applyPalette(false)
@@ -598,6 +625,11 @@ func (m Model) finishSettingsLoaded(msg settingsLoadedMsg) (tea.Model, tea.Cmd) 
 		m.settingsSig.SetValue(msg.settings.Signature)
 		m.settingsTZ.SetValue(msg.settings.Timezone)
 		m.settingsTheme.SetValue(msg.settings.Theme)
+		if msg.settings.NotificationsOff {
+			m.settingsNotify.SetValue("off")
+		} else {
+			m.settingsNotify.SetValue("on")
+		}
 		m.settingsErr = ""
 	}
 	return m, nil
@@ -614,9 +646,15 @@ func (m Model) finishSettingsSaved(msg settingsSavedMsg) (tea.Model, tea.Cmd) {
 	m.settingsSig.Blur()
 	m.settingsTZ.Blur()
 	m.settingsTheme.Blur()
+	m.settingsNotify.Blur()
 	m.settingsErr = ""
 	m.account.Timezone = msg.settings.Timezone
 	m.account.Theme = msg.settings.Theme
+	m.account.NotificationsOff = msg.settings.NotificationsOff
+	if m.account.NotificationsOff {
+		m.mailNotifyInit = false
+		m.mailUnreadTotal = 0
+	}
 	cmd := m.toastCmd()
 	switch strings.ToLower(strings.TrimSpace(msg.settings.Theme)) {
 	case "light":
@@ -674,6 +712,7 @@ func (m Model) settingsModalView() string {
 	}
 	field(tzLabel, 2, m.settingsTZ)
 	field("theme (auto, dark, light)", 3, m.settingsTheme)
+	field("terminal notifications (on/off)", 4, m.settingsNotify)
 	switch {
 	case m.settingsBusy:
 		b.WriteString(st.Dim.Render("saving…") + "\n")

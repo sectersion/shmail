@@ -152,6 +152,7 @@ type Model struct {
 	settingsSig    textinput.Model
 	settingsTZ     textinput.Model
 	settingsTheme  textinput.Model
+	settingsNotify textinput.Model
 	settingsFocus  int
 	settingsBusy   bool
 	settingsErr    string
@@ -184,6 +185,9 @@ type Model struct {
 	toastSeq int
 
 	uid int
+
+	mailUnreadTotal int
+	mailNotifyInit  bool
 }
 
 // NewLab builds the fake-data UI lab model.
@@ -219,6 +223,7 @@ func NewLab() Model {
 		spinner:       sp,
 		uid:           100,
 	}
+	m.settingsNotify = newInput(st, "on or off", 8)
 	return m
 }
 
@@ -576,6 +581,7 @@ func (m *Model) applyStylesToInputs() {
 	m.settingsSig.SetStyles(st.Input)
 	m.settingsTZ.SetStyles(st.Input)
 	m.settingsTheme.SetStyles(st.Input)
+	m.settingsNotify.SetStyles(st.Input)
 	m.deleteInput.SetStyles(st.Input)
 	m.recover.username.SetStyles(st.Input)
 	m.recover.code.SetStyles(st.Input)
