@@ -34,7 +34,6 @@ func newTestWorker(st *store.Store, mailer *resend.Client, policy outboundPolicy
 		},
 		pollInterval: 10 * time.Millisecond,
 		now:          now,
-		wake:         make(chan struct{}, 1),
 		logger:       logger,
 	}
 }

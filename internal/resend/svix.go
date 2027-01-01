@@ -84,9 +84,7 @@ func parseWebhookSecret(secret string) ([]byte, error) {
 	if secret == "" {
 		return nil, ErrWebhookSecret
 	}
-	if strings.HasPrefix(secret, "whsec_") {
-		secret = strings.TrimPrefix(secret, "whsec_")
-	}
+	secret = strings.TrimPrefix(secret, "whsec_")
 	key, err := base64.StdEncoding.DecodeString(secret)
 	if err != nil {
 		if key2, err2 := base64.RawStdEncoding.DecodeString(secret); err2 == nil {

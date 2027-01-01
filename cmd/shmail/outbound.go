@@ -191,7 +191,6 @@ type outboundWorker struct {
 	delivery     outboundDelivery
 	pollInterval time.Duration
 	now          func() time.Time
-	wake         chan struct{}
 	logger       *slog.Logger
 }
 
@@ -208,13 +207,12 @@ func newOutboundWorker(st *store.Store, mailer *resend.Client, logger *slog.Logg
 		},
 		pollInterval: outboundPollInterval,
 		now:          time.Now,
-		wake:         make(chan struct{}, 1),
 		logger:       logger,
 	}
 }
 
-// Run drains due queued mail immediately, then on a ticker or wake signal
-// until ctx is canceled.
+// Run drains due queued mail immediately, then on a ticker until ctx is
+// canceled.
 func (w *outboundWorker) Run(ctx context.Context) {
 	interval := w.pollInterval
 	if interval <= 0 {
@@ -229,17 +227,7 @@ func (w *outboundWorker) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			w.drain(ctx)
-		case <-w.wake:
-			w.drain(ctx)
 		}
-	}
-}
-
-// wakeWorker nudges Run to check the queue soon without blocking.
-func (w *outboundWorker) wakeWorker() {
-	select {
-	case w.wake <- struct{}{}:
-	default:
 	}
 }
 

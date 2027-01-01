@@ -74,6 +74,7 @@ func TestMessageReadMarkersAndThreadConsistency(t *testing.T) {
 	}
 	unread, msgs := threadUnreadConsistent(t, s, uid, th.ID)
 	if unread != 2 || msgs[1].ReadAt.IsZero() || !msgs[0].ReadAt.IsZero() || !msgs[2].ReadAt.IsZero() {
+		t.Fatalf("after marking middle read: unread=%d msgs=%+v", unread, msgs)
 	}
 	// Mark it unread again; count returns to 3.
 	_, count, err = s.SetMessageRead(uid, ids[1], false)
